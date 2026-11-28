@@ -1873,14 +1873,19 @@ async function boot() {
   renderBookmarks(await invoke("bookmark_list"));
 
   for (const button of document.querySelectorAll("[data-window]")) {
-    button.addEventListener("click", () => invoke("window_control", { action: button.dataset.window }));
+    button.addEventListener("click", () =>
+      act("window_control", { action: button.dataset.window }),
+    );
   }
   for (const button of document.querySelectorAll("[data-nav]")) {
-    button.addEventListener("click", () => invoke("tab_nav", { action: button.dataset.nav }));
+    // Back, forward, reload and stop all reach a webview that may be gone: `tab_nav` answers
+    // `Ok(())` when there is none, but a webview that exists and refuses (a destroyed
+    // controller, a page in the middle of unloading) is a real error and was unhandled here.
+    button.addEventListener("click", () => act("tab_nav", { action: button.dataset.nav }));
   }
   const reopen = document.getElementById("reopen");
   if (reopen) {
-    reopen.addEventListener("click", () => invoke("tab_reopen", {}).catch(() => {}));
+    reopen.addEventListener("click", () => act("tab_reopen", {}));
   }
   for (const handle of document.querySelectorAll("[data-resize]")) {
     handle.addEventListener("mousedown", (event) => {
