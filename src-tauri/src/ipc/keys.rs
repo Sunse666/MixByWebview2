@@ -36,6 +36,15 @@ const FROM_A_PAGE: &[&str] = &[
     // combination has to be able to reach it - the strip never sees a key pressed inside a
     // page. It only moves focus, so it is not something a site can use to act on its own.
     "focus_url",
+    // F11 and F12. Both were on the "window" side of this line at first, and blocking them
+    // was wrong: the injected script is the only way a keystroke inside a page reaches the
+    // app, so refusing them made the keys dead on every site - a regression a reader would
+    // notice immediately. Fullscreen is a view state, and the developer tools are the
+    // reader's own tool; neither lets a page act on anything of its own. What stays refused
+    // is the set that changes the window's existence or hides it: close, minimise, maximise,
+    // a new window, the print dialog.
+    "fullscreen",
+    "devtools",
     "open_home",
     "open_history",
     "open_bookmarks",
@@ -326,13 +335,11 @@ mod tests {
     #[test]
     fn a_page_may_not_act_on_the_window() {
         // These are the ones that made this list necessary: a site could close the window,
-        // hide it, or open developer tools in the reader's face.
+        // hide it, or open another one in the reader's face.
         for action in [
             "close_window",
             "minimize",
             "maximize",
-            "fullscreen",
-            "devtools",
             "new_window",
             "new_incognito",
             "print",
@@ -340,14 +347,25 @@ mod tests {
             "group_tab",
             "close_other_tabs",
             "reopen_tab",
-            "open_settings",
         ] {
-            // `open_settings` is a deliberate member of the list: it opens a page of the
-            // app's own, which is harmless to reach. The rest are not.
-            if action == "open_settings" {
-                continue;
-            }
             assert!(!page_may(action), "should be refused: {action}");
+        }
+    }
+
+    #[test]
+    fn the_keys_a_reader_presses_inside_a_page_still_work() {
+        // The injected script is the only path a keystroke inside a page has to the app, so
+        // anything it emits and this list refuses is a key that does nothing on every site.
+        // F11 and F12 were refused once, and that is exactly how they failed.
+        for action in [
+            "fullscreen",
+            "devtools",
+            "reload",
+            "find",
+            "zoom_in",
+            "close_tab",
+        ] {
+            assert!(page_may(action), "a page presses this: {action}");
         }
     }
 
