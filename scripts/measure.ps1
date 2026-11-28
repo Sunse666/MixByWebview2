@@ -193,7 +193,11 @@ $md += ''
 $md += 'Each row restores a session.json written by this script; if the session format'
 $md += 'changes again the run fails instead of reporting one tab three times.'
 
-$path = Join-Path $repo $OutFile
+# An absolute path is taken as it stands; a relative one is read against the repository.
+# `Join-Path` does not do that - it concatenates, so an absolute `-OutFile` produced a path
+# like `D:\repo\C:\temp\x.md` and WriteAllText refused it. The default value is relative,
+# which is why the failure only appeared when the output was aimed somewhere else.
+$path = if ([IO.Path]::IsPathRooted($OutFile)) { $OutFile } else { Join-Path $repo $OutFile }
 [IO.File]::WriteAllText($path, ($md -join [Environment]::NewLine), (New-Object System.Text.UTF8Encoding($false)))
 Write-Host "wrote $path"
 $rows | Format-Table -AutoSize | Out-String | Write-Host
