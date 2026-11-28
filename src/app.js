@@ -410,7 +410,7 @@ function groupChip(group) {
   count.className = "group-count" + (group.collapsed ? " on" : "");
   count.textContent = String(group.members.length);
   el.append(dot, label, count);
-  el.addEventListener("click", () => invoke("group_toggle", { id: group.id }).catch(() => {}));
+  el.addEventListener("click", () => act("group_toggle", { id: group.id }));
   el.addEventListener("contextmenu", (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -426,7 +426,7 @@ function groupChip(group) {
     event.preventDefault();
     el.classList.remove("drop-target");
     if (!dragging) return;
-    invoke("group_add", { id: dragging, groupId: group.id }).catch(() => {});
+    act("group_add", { id: dragging, groupId: group.id });
   });
   return el;
 }
@@ -565,7 +565,7 @@ function onDragEnd(event) {
     return;
   }
   if (under.dataset.group) {
-    invoke("group_add", { id: held.id, groupId: under.dataset.group }).catch(() => {});
+    act("group_add", { id: held.id, groupId: under.dataset.group });
     return;
   }
   const target = under.dataset.tab;
@@ -604,7 +604,7 @@ function audioClick(id) {
     if (id !== selected) invoke("tab_select", { id }).catch(() => {});
     return;
   }
-  invoke("tab_mute", { id, muted: !Boolean(tabById(id).muted) }).catch(() => {});
+  act("tab_mute", { id, muted: !Boolean(tabById(id).muted) });
 }
 
 /// Draws one tab, reusing the nodes it already has.
@@ -1447,7 +1447,7 @@ function renderBookmarks(list) {
         if (!source || source === bookmark.url) return;
         // The index is the page's position in the bookmark list, not in the bar: a folder
         // stands for several entries, so the two do not line up any more.
-        invoke("bookmark_move", { from: source, to: items.indexOf(bookmark) }).catch(() => {});
+        act("bookmark_move", { from: source, to: items.indexOf(bookmark) });
       });
       return chip;
     }),
@@ -1544,6 +1544,24 @@ function showToast(text) {
   showToast.timer = setTimeout(() => {
     toast.hidden = true;
   }, 7000);
+}
+
+/**
+ * Runs a command the reader asked for, and says so when it fails.
+ *
+ * The chrome's own calls mostly end in `.catch(() => {})`, which is right for the ones that
+ * only redraw something - but wrong for the ones the reader started, because the only symptom
+ * of a failure is that nothing happens. Dragging a tab into a group, pinning a bookmark or
+ * dropping a link on the bar all write something down, so a rejection deserves a word.
+ *
+ * Silent callers keep using `.catch(() => {})`; this is for the deliberate actions.
+ */
+function act(command, args) {
+  return invoke(command, args).catch((error) => {
+    const reason = (error && (error.message || error.code)) || String(error);
+    showToast(`${t("That did not work")}: ${t(reason) || reason}`);
+    return undefined;
+  });
 }
 
 window.__mixTranslateFailed = (message) => {
@@ -1847,7 +1865,7 @@ async function boot() {
     bar.classList.remove("drop-target");
     const url = event.dataTransfer.getData("text/plain");
     if (!url || !url.startsWith("http")) return;
-    invoke("bookmark_add", { url, title: url }).catch(() => {});
+    act("bookmark_add", { url, title: url });
   });
 
   renderDownloads(await invoke("download_list"), false);

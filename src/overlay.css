@@ -454,6 +454,18 @@ body.has-sub #app-menu .row[data-sub].open {
 
 .row.muted { opacity: 0.5; }
 
+/* A row whose action failed keeps the menu open and says why in its hint. The colour is the
+   same one the theme editor uses for a bad theme file, so "something went wrong" reads the
+   same way in both places. */
+.row.failed .hint {
+  color: #ff6b6b;
+  opacity: 1;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .panel {
   overflow-y: auto;
   gap: 8px;

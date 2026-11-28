@@ -169,8 +169,39 @@ async function bootAppMenu() {
     return button;
   };
 
-  const act = (fn) => async () => {
-    await fn();
+  /// Puts the reason on the row that was clicked.
+  ///
+  /// The row is where the reader is already looking, and replacing its hint cannot change
+  /// the panel's height - which matters here because the overlay is measured by its content
+  /// and a new line would need a resize before it could be read.
+  const failedOn = (button, reason) => {
+    const hint = button.querySelector(".hint");
+    if (hint) hint.textContent = reason;
+    button.classList.add("failed");
+    button.title = reason;
+  };
+
+  /// Runs a menu action, and says so when it fails.
+  ///
+  /// This used to be `await fn(); await close();`, so a command that rejected left the panel
+  /// open with nothing said: the exception went nowhere, `close` never ran, and the menu
+  /// looked exactly as it had before the click. Several of these actions are the only way to
+  /// reach a thing - opening a folder, printing, the developer tools - so "it did nothing"
+  /// was the whole of the feedback, and the only trace was a log line nobody reads.
+  const act = (fn) => async (event) => {
+    const button = event && event.currentTarget;
+    try {
+      await fn();
+    } catch (error) {
+      const reason = (error && (error.message || error.code)) || String(error);
+      report(`menu action failed: ${reason}`);
+      if (button) {
+        failedOn(button, t(reason) || reason);
+        return;
+      }
+      await close().catch(() => {});
+      return;
+    }
     await close();
   };
 

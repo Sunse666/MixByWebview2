@@ -123,6 +123,12 @@ const DICT = {
     "Show in folder": "在文件夹中显示",
     "finished": "已完成",
     "started": "下载中",
+    "That did not work": "没有成功",
+    "no_tab": "没有这个标签页",
+    "no_group": "没有这个分组",
+    "bad_dir": "未知的目录",
+    "bad_url": "这个地址不支持",
+    "clipboard": "无法访问剪贴板",
     "Waiting for a slot": "排队中",
     // Why a download failed. The backend returns these as the reason on the row.
     "this server needs you to sign in first": "这个网站需要先登录",

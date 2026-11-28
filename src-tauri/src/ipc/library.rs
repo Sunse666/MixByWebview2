@@ -376,7 +376,11 @@ pub async fn bookmark_toggle(
             .and_then(|id| core.tabs.iter().find(|tab| &tab.id == id))
         {
             Some(tab) => (tab.url.clone(), tab.title.clone()),
-            None => return Ok(false),
+            // `Ok(false)` here was indistinguishable from "the bookmark was removed", which is
+            // the other thing this command reports. With no page to bookmark the caller got a
+            // false and logged "bookmark -> false", and the reader saw the menu close as
+            // though something had happened.
+            None => return Err(AppError::new("no_tab", "there is no page to bookmark")),
         }
     };
 
@@ -433,16 +437,23 @@ pub async fn bookmark_move(
     state: State<'_, AppState>,
     from: String,
     to: usize,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     require_trusted(&webview)?;
-    let snapshot = {
+    let (moved, snapshot) = {
         let mut bookmarks = state.bookmarks_mut();
-        move_bookmark(&mut bookmarks, &from, to);
-        bookmarks.clone()
+        let moved = move_bookmark(&mut bookmarks, &from, to);
+        (moved, bookmarks.clone())
     };
+    if !moved {
+        // Nothing was written, so nothing is saved and nothing is announced: a drag that ends
+        // where it started is not a failure, and writing the file again for it would be a
+        // disk write per attempt. Saying which it was is the point - the caller could not tell
+        // "already there" from "no such bookmark" before, because both were a silent `()`.
+        return Ok(false);
+    }
     crate::library::save_bookmarks(&state.dirs.bookmarks_file, &snapshot)?;
     let _ = app.emit("bookmarks:changed", false);
-    Ok(())
+    Ok(true)
 }
 
 fn move_bookmark(bookmarks: &mut Vec<Bookmark>, from: &str, to: usize) -> bool {
