@@ -23,6 +23,7 @@ pub fn install(app: &mut tauri::App) {
     bili_test(app.handle());
     download_states_test(app.handle());
     queue_test(app.handle());
+    frame_test(app.handle());
     retry_credentials_test(app.handle());
     if armed() {
         if let Ok(kind) = std::env::var("MIX_OPEN_ON_START") {
@@ -373,6 +374,90 @@ fn queue_test(app: &tauri::AppHandle) {
             })
             .unwrap_or_default();
         crate::logging::info(&format!("queue test final: {}", summary.join(" ")));
+    });
+}
+
+/// Debug hook: does the injected script reach iframes? (M0 experiment E3)
+///
+/// `MIX_FRAME_TEST=1` opens a page with a same-origin iframe that itself holds a nested
+/// iframe, then asks each document whether `window.__mixKeys` is set. The builder installs
+/// the forwarder with `initialization_script`, which only runs in the main frame, and the
+/// userscripts with `initialization_script_for_all_frames`. That asymmetry is invisible until
+/// somebody presses a key inside a frame - a captcha, a payment form, an embedded player -
+/// and nothing happens, so it is worth measuring rather than reasoning about.
+fn frame_test(app: &tauri::AppHandle) {
+    if !armed() {
+        return;
+    }
+    if std::env::var("MIX_FRAME_TEST").is_err() {
+        return;
+    }
+    let handle = app.clone();
+    let base = std::env::var("MIX_FRAME_URL")
+        .unwrap_or_else(|_| "http://tauri.localhost/pages/newtab.html".to_string());
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        let Some(win) = handle.get_window(PRIMARY) else {
+            return;
+        };
+        std::thread::sleep(std::time::Duration::from_millis(0));
+        let target = handle.clone();
+        let page = base.clone();
+        let _ = handle.run_on_main_thread(move || {
+            let state = target.state::<AppState>();
+            let call = crate::ipc::tab_new(target.clone(), win, state, Some(page), None, None);
+            let _ = tauri::async_runtime::block_on(call);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(3500));
+
+        // How many frames the page has, and whether the marker is in each. `Runtime.evaluate`
+        // runs in the main frame only, so the children are asked through `document` access
+        // from the parent - which works because the page built them same-origin.
+        let expr = r#"JSON.stringify((function(){
+            var out = {
+                href: location.href,
+                main: !!window.__mixKeys,
+                frames: [],
+                // The M0 probe extension sets this attribute from a content script at
+                // document_start, so its presence is the whole of "MV3 content scripts run".
+                contentScript: document.documentElement.getAttribute("data-m0-probe"),
+                // A content script cannot see `chrome.runtime` from the page's world, but it
+                // can hand it over; the probe extension also reports whether it got one.
+                runtimeId: document.documentElement.getAttribute("data-m0-runtime"),
+            };
+            function probe(doc, depth) {
+                var list = doc.querySelectorAll ? doc.querySelectorAll("iframe,frame") : [];
+                for (var i = 0; i < list.length; i++) {
+                    var f = list[i];
+                    var seen = false;
+                    try { seen = !!f.contentWindow.__mixKeys; } catch (e) { seen = "blocked"; }
+                    out.frames.push({ depth: depth, keys: seen });
+                    try { probe(f.contentDocument, depth + 1); } catch (e) {}
+                }
+            }
+            try { probe(document, 1); } catch (e) {}
+            return out;
+        })())"#;
+        let params = format!(
+            r#"{{"expression":{},"returnByValue":true}}"#,
+            serde_json::to_string(expr).unwrap_or_default()
+        );
+        let answer = handle.try_state::<AppState>().and_then(|state| {
+            let label = crate::ipc::selected_label(&state, &handle.get_window(PRIMARY)?);
+            handle.get_webview(&label)
+        });
+        let answer = answer.and_then(|webview| {
+            crate::screenshot::call_timeout(
+                &webview,
+                "Runtime.evaluate",
+                &params,
+                std::time::Duration::from_secs(4),
+            )
+        });
+        match answer {
+            Some(json) => crate::logging::info(&format!("frame test {base}: {json}")),
+            None => crate::logging::warn(&format!("frame test {base}: no answer")),
+        }
     });
 }
 
