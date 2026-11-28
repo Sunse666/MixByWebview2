@@ -164,7 +164,23 @@ async function bootAppMenu() {
     key.textContent = hint || (options.page ? "\u203a" : "");
 
     button.append(icon, text, key);
-    if (run) button.addEventListener("click", run);
+    if (run) {
+      // Every menu row goes through here, so guarding it covers the many handlers that are
+      // written inline rather than through `act`. A rejection lands in the hint, which is
+      // existing text: the panel keeps its measured height and stays open so the reason can
+      // be read. `act` still closes on success, which is the difference between the two.
+      button.addEventListener("click", async (event) => {
+        try {
+          await run(event);
+        } catch (error) {
+          const reason = (error && (error.message || error.code)) || String(error);
+          report(`menu row failed: ${reason}`);
+          key.textContent = t(reason) || reason;
+          button.classList.add("failed");
+          button.title = reason;
+        }
+      });
+    }
     appMenu.append(button);
     return button;
   };
@@ -694,17 +710,29 @@ async function bootAppMenu() {
       side.className = "hint";
       side.textContent = hint || "";
       button.append(icon, text, side);
-      button.addEventListener("click", run);
+      // A row whose action rejects used to close nothing and say nothing, because the
+      // promise had no handler. The hint is existing text, so the reason can go there
+      // without changing the measured height.
+      button.addEventListener("click", async (event) => {
+        try {
+          await run(event);
+        } catch (error) {
+          const reason = (error && (error.message || error.code)) || String(error);
+          report(`row action failed: ${reason}`);
+          side.textContent = t(reason) || reason;
+          button.classList.add("failed");
+          button.title = reason;
+        }
+      });
       list.append(button);
     };
 
     add("\u2318", "Developer tools", "F12", () => invoke("shortcut", { action: "devtools" }));
-    add("\u2691", "Export diagnostics", "", async () => {
+    add("\u2691", "Export diagnostics", "", act(async () => {
       const path = await invoke("diag_export");
       report("diagnostics saved to " + path);
       await invoke("open_dir", { which: "diag" });
-      await close();
-    });
+    }));
     add("\u26a0", "Open log file", "", () => invoke("open_dir", { which: "logs" }));
     add("\u2261", "Profile folder", "", () => invoke("open_dir", { which: "userdata" }));
     add("\u2699", "Diagnose super drag", "", () => invoke("drag_probe"));
@@ -787,9 +815,9 @@ async function bootAppMenu() {
         level.textContent = Math.round(value * 100) + "%";
       };
       paint(zoom);
-      minus.addEventListener("click", async () => paint(await invoke("zoom_step", { delta: -0.1 })));
-      plus.addEventListener("click", async () => paint(await invoke("zoom_step", { delta: 0.1 })));
-      level.addEventListener("click", async () => paint(await invoke("zoom_step", { delta: 1 - zoom })));
+      minus.addEventListener("click", async () => paint(await invoke("zoom_step", { delta: -0.1 }).catch(() => null)));
+      plus.addEventListener("click", async () => paint(await invoke("zoom_step", { delta: 0.1 }).catch(() => null)));
+      level.addEventListener("click", async () => paint(await invoke("zoom_step", { delta: 1 - zoom }).catch(() => null)));
       const controls = document.createElement("div");
       controls.className = "zoom-controls";
       controls.append(minus, level, plus);
@@ -819,16 +847,12 @@ async function bootAppMenu() {
         await invoke("translate_page", { target: null }).catch((error) => report(String(error)));
         await close();
       });
-      row("\u2717", "Clear browsing data", "Ctrl+Shift+Del", async () => {
-        await invoke("app_clear_data");
-        await close();
-      });
+      row("\u2717", "Clear browsing data", "Ctrl+Shift+Del", act(() => invoke("app_clear_data")));
       divider();
-      row("\u2606", "Bookmark this page", "Ctrl+D", async () => {
+      row("\u2606", "Bookmark this page", "Ctrl+D", act(async () => {
         const added = await invoke("bookmark_toggle");
         report("bookmark toggled -> " + added);
-        await close();
-      });
+      }));
       rowMenu("\u2606", "Bookmarks", "", (panel) => buildBookmarksSub(panel));
       // The visits open beside the row while the pointer is on it: reading the last few
       // should not cost a click, and the page is still at the bottom of the list for the
@@ -909,8 +933,17 @@ async function bootAppMenu() {
           const next = new Set(hidden);
           if (next.has(ext.name)) next.delete(ext.name);
           else next.add(ext.name);
-          await invoke("settings_set", { patch: { hidden_extensions: [...next] } });
-          await render("extensions");
+          // Re-read rather than guess: the set is only published once the write landed, so a
+          // refused write leaves the checkbox where it was instead of showing a change that
+          // will be gone on the next open.
+          const saved = await invoke("settings_set", {
+            patch: { hidden_extensions: [...next] },
+          }).catch((error) => {
+            hint.textContent = (error && error.message) || String(error);
+            item.classList.add("failed");
+            return null;
+          });
+          if (saved) await render("extensions");
         });
         appMenu.append(item);
       }
@@ -935,10 +968,7 @@ async function bootAppMenu() {
       entries.forEach((entry, index) => {
         const label = entry.title || entry.url.replace(/^https?:\/\//, "");
         const short = label.length > 58 ? label.slice(0, 57) + "\u2026" : label;
-        const button = row("\u21ba", short, index === 0 ? "Ctrl+Shift+T" : "", async () => {
-          await invoke("tab_reopen", { index });
-          await close();
-        });
+        const button = row("\u21ba", short, index === 0 ? "Ctrl+Shift+T" : "", act(() => invoke("tab_reopen", { index })));
         button.title = entry.url;
       });
     },
@@ -947,12 +977,11 @@ async function bootAppMenu() {
       header("More tools");
       row("\u2318", "Developer tools", "F12", act(() => invoke("shortcut", { action: "devtools" })));      row("\u26a0", "Open log file", "", act(() => invoke("open_dir", { which: "logs" })));
       row("\u2261", "Profile folder", "", act(() => invoke("open_dir", { which: "userdata" })));
-      row("\u2691", "Export diagnostics", "", async () => {
+      row("\u2691", "Export diagnostics", "", act(async () => {
         const path = await invoke("diag_export");
         report("diagnostics saved to " + path);
         await invoke("open_dir", { which: "diag" });
-        await close();
-      });
+      }));
     },
 
     language: async () => {
@@ -1199,8 +1228,14 @@ async function bootSuggest() {
       }
       row.append(icon, label, host);
       row.addEventListener("click", async () => {
-        await invoke("tab_navigate", { url: item.url });
-        await invoke("overlay_close");
+        // A suggestion is how the address bar commits, so a navigation that fails has to say
+        // why instead of leaving the panel open with the same list still showing.
+        const moved = await invoke("tab_navigate", { url: item.url }).catch((error) => {
+          host.textContent = (error && error.message) || String(error);
+          row.classList.add("failed");
+          return false;
+        });
+        if (moved !== false) await invoke("overlay_close").catch(() => {});
       });
       menu.append(row);
     }
@@ -1790,9 +1825,9 @@ async function bootZoom() {
   // The wheel and the keyboard change the zoom too, so the panel takes the new value.
   window.__mixZoom = (value) => paint(value);
 
-  minus.addEventListener("click", async () => paint(await invoke("zoom_step", { delta: -0.1 })));
-  plus.addEventListener("click", async () => paint(await invoke("zoom_step", { delta: 0.1 })));
-  level.addEventListener("click", async () => paint(await invoke("zoom_step", { delta: 1 - zoom })));
+  minus.addEventListener("click", async () => paint(await invoke("zoom_step", { delta: -0.1 }).catch(() => null)));
+  plus.addEventListener("click", async () => paint(await invoke("zoom_step", { delta: 0.1 }).catch(() => null)));
+  level.addEventListener("click", async () => paint(await invoke("zoom_step", { delta: 1 - zoom }).catch(() => null)));
 
   bar.append(minus, level, plus);
   menu.append(bar);
@@ -1925,7 +1960,19 @@ async function bootExtInfo() {
     text.className = "label";
     text.textContent = t(label);
     button.append(icon, text, document.createElement("span"));
-    button.addEventListener("click", run);
+    // Same reason as `act` above: a rejection here left the panel open and said nothing.
+    button.addEventListener("click", async () => {
+      try {
+        await run();
+      } catch (error) {
+        const reason = (error && (error.message || error.code)) || String(error);
+        report(`action failed: ${reason}`);
+        button.classList.add("failed");
+        button.title = reason;
+        return;
+      }
+      await close();
+    });
     appMenu.append(button);
   };
 
@@ -1950,7 +1997,17 @@ async function bootChromeMenu(kind) {
     button.className = "row plain";
     button.textContent = t(label);
     button.addEventListener("click", async () => {
-      await run();
+      // A page context menu's entries are the ones a reader reaches for when the page's own
+      // controls are gone, so "nothing happened" is especially unhelpful here.
+      try {
+        await run();
+      } catch (error) {
+        const reason = (error && (error.message || error.code)) || String(error);
+        report(`context action failed: ${reason}`);
+        button.classList.add("failed");
+        button.title = reason;
+        return;
+      }
       await invoke("overlay_close").catch(() => {});
     });
     menu.append(button);
@@ -2079,7 +2136,21 @@ async function bootMenu() {
     key.className = "hint";
     key.textContent = hint || "";
     button.append(icon, text, key);
-    button.addEventListener("click", run);
+    // The page context menu is where a reader goes when the page's own controls are gone, so
+    // a rejection that closed nothing and said nothing was the worst place for it.
+    button.addEventListener("click", async () => {
+      try {
+        await run();
+      } catch (error) {
+        const reason = (error && (error.message || error.code)) || String(error);
+        report(`page menu action failed: ${reason}`);
+        key.textContent = t(reason) || reason;
+        button.classList.add("failed");
+        button.title = reason;
+        return;
+      }
+      await invoke("overlay_close").catch(() => {});
+    });
     menu.append(button);
     return button;
   };
@@ -2308,10 +2379,18 @@ async function bootPanel() {
   for (const button of document.querySelectorAll("[data-preset]")) {
     button.addEventListener("click", async () => {
       const preset = PRESETS[button.dataset.preset];
-      current = await invoke("theme_apply", {
+      // current is only replaced when the engine accepted the theme; assigning the rejected
+      // promise's value would have written undefined over it.
+      const next = await invoke("theme_apply", {
         theme: { ...current, colors: { ...current.colors, ...preset }, radius: preset.radius },
         persist: false,
+      }).catch((error) => {
+        const line = document.getElementById("theme-error");
+        if (line) line.textContent = (error && error.message) || String(error);
+        return null;
       });
+      if (!next) return;
+      current = next;
       render(current);
     });
   }
@@ -2340,21 +2419,50 @@ async function bootPanel() {
     }
   });
 
-  document.getElementById("save").addEventListener("click", async () => {
-    await invoke("theme_apply", { theme: current, persist: true });
-    await invoke("settings_set", { patch: { restore_session: restoreBox.checked } });
-    await invoke("autostart_set", { enabled: autostartBox.checked });
+  document.getElementById("save").addEventListener("click", async (event) => {
+    // The three writes are one gesture, and the last two are what the reader actually asked
+    // for ("save my appearance"). Chaining them meant a failure in the first skipped the
+    // other two and left the panel open with nothing said - the theme editor's own error
+    // line stayed empty, because nothing wrote to it.
+    const button = event.currentTarget;
+    const failed = (error) => {
+      const reason = (error && (error.message || error.code)) || String(error);
+      report(`theme save failed: ${reason}`);
+      const line = document.getElementById("theme-error");
+      if (line) line.textContent = t(reason) || reason;
+      return undefined;
+    };
+    try {
+      await invoke("theme_apply", { theme: current, persist: true });
+    } catch (error) {
+      failed(error);
+      return;
+    }
+    // The other two are independent settings; a failure in either is worth saying but should
+    // not look like the theme was not saved, because it was.
+    await invoke("settings_set", { patch: { restore_session: restoreBox.checked } }).catch(
+      (error) => {
+        const reason = (error && (error.message || error.code)) || String(error);
+        report(`restore setting failed: ${reason}`);
+        if (button) button.classList.add("failed");
+      },
+    );
+    await invoke("autostart_set", { enabled: autostartBox.checked }).catch((error) => {
+      const reason = (error && (error.message || error.code)) || String(error);
+      report(`autostart failed: ${reason}`);
+      if (button) button.classList.add("failed");
+    });
     await close();
   });
 
   document.getElementById("cancel").addEventListener("click", async () => {
-    await invoke("theme_revert");
+    await invoke("theme_revert").catch((error) => report(String(error)));
     await close();
   });
 
   document.addEventListener("keydown", async (event) => {
     if (event.key === "Escape") {
-      await invoke("theme_revert");
+      await invoke("theme_revert").catch((error) => report(String(error)));
       await close();
     }
   });
