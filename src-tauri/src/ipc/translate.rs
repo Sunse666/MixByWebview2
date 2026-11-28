@@ -208,7 +208,60 @@ pub(crate) fn auto_translate(app: &AppHandle, tab: &str, url: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::site_of;
+    use super::{site_of, MAX_CHARS, MAX_TEXTS};
+
+    /// The guard the command applies, without the network behind it.
+    fn within_limits(texts: &[&str]) -> Result<(), &'static str> {
+        if texts.len() > MAX_TEXTS {
+            return Err("too_many");
+        }
+        let total: usize = texts.iter().map(|text| text.chars().count()).sum();
+        if total > MAX_CHARS {
+            return Err("too_much");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_limits_are_the_ones_the_injected_script_applies() {
+        // If these drift apart, a page that behaves is refused while a page that does not is
+        // the one being defended against - so the numbers are asserted, not just used.
+        assert_eq!(MAX_TEXTS, 400);
+        assert_eq!(MAX_CHARS, 6000);
+    }
+
+    #[test]
+    fn a_real_page_is_inside_the_limits() {
+        // What the collector produces for an ordinary article. It stops at 6000 characters
+        // and at 400 nodes, so nothing it builds is over either limit - and that is the
+        // property that matters here: the guard must not refuse the page's own traffic.
+        let blocks: Vec<&str> = std::iter::repeat("Some sentence of ordinary length.")
+            .take(100)
+            .collect();
+        assert!(within_limits(&blocks).is_ok());
+
+        // Both ceilings at once: 400 blocks of 15 characters is 6000 exactly.
+        let full: Vec<&str> = std::iter::repeat("fifteen chars x").take(400).collect();
+        assert!(within_limits(&full).is_ok());
+
+        // A page of a few very long paragraphs is refused on characters alone, which is the
+        // case the block count would not catch.
+        let long: Vec<String> = vec!["x".repeat(400); 16];
+        let refs: Vec<&str> = long.iter().map(String::as_str).collect();
+        assert_eq!(within_limits(&refs), Err("too_much"));
+    }
+
+    #[test]
+    fn more_than_a_page_could_ask_for_is_refused() {
+        // The whole point: a site calling the command directly rather than through the script
+        // that produces these numbers.
+        let many: Vec<&str> = std::iter::repeat("x").take(MAX_TEXTS + 1).collect();
+        assert_eq!(within_limits(&many), Err("too_many"));
+
+        let huge: Vec<String> = vec!["x".repeat(MAX_CHARS + 1)];
+        let refs: Vec<&str> = huge.iter().map(String::as_str).collect();
+        assert_eq!(within_limits(&refs), Err("too_much"));
+    }
 
     #[test]
     fn a_site_is_a_bare_lowercase_host() {
@@ -273,6 +326,17 @@ pub async fn translate_done(
     let _ = app.emit_to(owner, "translate:done", (count, error));
     Ok(())
 }
+/// What one page is allowed to ask for in one call.
+///
+/// These are the limits the injected script already applies to itself: it collects at most
+/// 400 nodes and stops at 6000 characters. They were only in the page, though, and the page
+/// is not what enforces an interface - any site could call this command directly with a
+/// million strings and have the app send them to the translator in a thousand batches. The
+/// numbers live here now as well, refused rather than silently truncated, because a caller
+/// that asked for more than it gets deserves to be told.
+const MAX_TEXTS: usize = 400;
+const MAX_CHARS: usize = 6000;
+
 /// Translates a batch of page strings through the Microsoft engine.
 #[tauri::command]
 pub async fn translate_texts(
@@ -282,6 +346,19 @@ pub async fn translate_texts(
     texts: Vec<String>,
     to: Option<String>,
 ) -> Result<Vec<String>, AppError> {
+    if texts.len() > MAX_TEXTS {
+        return Err(AppError::new(
+            "too_many",
+            format!("at most {MAX_TEXTS} blocks may be translated at once"),
+        ));
+    }
+    let total: usize = texts.iter().map(|text| text.chars().count()).sum();
+    if total > MAX_CHARS {
+        return Err(AppError::new(
+            "too_much",
+            format!("at most {MAX_CHARS} characters may be translated at once"),
+        ));
+    }
     let target = to.unwrap_or_else(|| {
         let saved = state.settings.read().translate_to.clone();
         match saved.as_str() {
