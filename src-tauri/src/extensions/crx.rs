@@ -47,6 +47,14 @@ pub fn parse(bytes: &[u8]) -> Result<Crx, String> {
 
 /// Extract into dest, rejecting traversal, absolute paths and oversized archives.
 pub fn extract(zip_bytes: &[u8], dest: &Path) -> Result<(), String> {
+    extract_budgeted(zip_bytes, dest, MAX_TOTAL_BYTES)
+}
+
+/// The same, with a caller-chosen byte budget.
+///
+/// Split out so a test can reach the limit without writing half a gigabyte. The budget is what
+/// may actually be written, not what the archive says it will write.
+fn extract_budgeted(zip_bytes: &[u8], dest: &Path, budget: u64) -> Result<(), String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes))
         .map_err(|err| format!("bad zip payload: {err}"))?;
 
@@ -77,7 +85,7 @@ pub fn extract(zip_bytes: &[u8], dest: &Path) -> Result<(), String> {
         }
 
         total = total.saturating_add(entry.size());
-        if total > MAX_TOTAL_BYTES {
+        if total > budget {
             return Err("archive expands past the 512 MB budget".into());
         }
 
@@ -85,7 +93,18 @@ pub fn extract(zip_bytes: &[u8], dest: &Path) -> Result<(), String> {
             std::fs::create_dir_all(parent).map_err(|err| format!("mkdir failed: {err}"))?;
         }
         let mut file = File::create(&out).map_err(|err| format!("cannot write {out:?}: {err}"))?;
-        std::io::copy(&mut entry, &mut file).map_err(|err| format!("write failed: {err}"))?;
+        // Counted while copying rather than trusting `entry.size()`. That number comes from
+        // the archive's own header, which the archive's author writes, so a zip that declares
+        // ten bytes and expands to a gigabyte would pass the budget above and then fill the
+        // disk. The limit is on what actually gets written.
+        let room = budget - total;
+        let mut limited = std::io::Read::take(&mut entry, room);
+        let written =
+            std::io::copy(&mut limited, &mut file).map_err(|err| format!("write failed: {err}"))?;
+        total = total.saturating_add(written);
+        if total >= budget {
+            return Err("archive expands past the 512 MB budget".into());
+        }
     }
 
     Ok(())
@@ -162,5 +181,46 @@ mod tests {
             err.contains("unsafe") || err.contains("escapes"),
             "got: {err}"
         );
+    }
+
+    #[test]
+    fn a_zip_that_lies_about_its_size_is_cut_off_while_writing() {
+        // The budget used to be summed from `entry.size()`, which is the archive's own claim
+        // about itself. A zip declaring ten bytes and expanding to gigabytes passed that check
+        // and then filled the disk. The limit has to be on what is written - so this drives the
+        // same code with a budget small enough to reach.
+        let dir = scratch("bomb");
+
+        // A real zip whose header claims ten bytes for a much larger member.
+        let payload = vec![0u8; 4096];
+        let mut zip = zip_with(&[("big.bin", &payload)]);
+        let mut cd = find(&zip, b"PK\x01\x02", 0);
+        while let Some(at) = cd {
+            let name_len = u16::from_le_bytes([zip[at + 28], zip[at + 29]]) as usize;
+            if zip[at + 46..at + 46 + name_len] == *b"big.bin" {
+                zip[at + 24..at + 28].copy_from_slice(&10u32.to_le_bytes());
+                break;
+            }
+            cd = find(&zip, b"PK\x01\x02", at + 4);
+        }
+
+        // 256 bytes of headroom against a 4096-byte member: refused, with less written out
+        // than the archive asked for.
+        let err = extract_budgeted(&zip, &dir, 256).expect_err("must be cut off");
+        assert!(err.contains("budget"), "got: {err}");
+        let written = std::fs::read(dir.join("big.bin"))
+            .map(|bytes| bytes.len())
+            .unwrap_or(0);
+        assert!(
+            written <= 256,
+            "wrote {written} bytes against a 256-byte budget"
+        );
+    }
+
+    fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+        haystack[from..]
+            .windows(needle.len())
+            .position(|window| window == needle)
+            .map(|at| at + from)
     }
 }
