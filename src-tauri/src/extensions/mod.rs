@@ -516,8 +516,29 @@ fn resolve_icon(dir: &Path, manifest: &Manifest) -> String {
     String::new()
 }
 
+/// Reads an icon the manifest names, refusing anything outside the extension.
+///
+/// The path comes from `manifest.json`, which is a file an extension author writes, and
+/// `Path::join` follows `..` without complaint. Measured: a manifest declaring
+/// `"icons": {"128": "../../secret-outside.txt"}` had that file read and inlined as the
+/// toolbar icon, so an extension could pull any file the app can reach into its own icon.
+///
+/// `starts_with` is not the check - it compares components as written, and
+/// `dir/../../x` does start with `dir`, so the first attempt at this let the same manifest
+/// through. What has to be refused is a `..` anywhere in the name: an icon is a path inside
+/// the extension or it is not an icon.
 fn icon_data_url(dir: &Path, relative: &str) -> Option<String> {
-    let path = dir.join(relative.trim_start_matches('/'));
+    let trimmed = relative.trim_start_matches('/');
+    if Path::new(trimmed)
+        .components()
+        .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        crate::logging::warn(&format!(
+            "extension icon {relative:?} is not a plain path inside the extension, ignored"
+        ));
+        return None;
+    }
+    let path = dir.join(trimmed);
     let bytes = std::fs::read(&path).ok()?;
     if bytes.len() > 256 * 1024 {
         return None;
@@ -738,6 +759,33 @@ mod tests {
             "an off extension must name the folder it will be put back into"
         );
         assert!(entry.dir.ends_with("switched"), "got {}", entry.dir);
+    }
+
+    #[test]
+    fn an_icon_path_cannot_leave_the_extension() {
+        // The path comes from the extension's own manifest, so it is a path the author chose.
+        // Measured before the guard: `"icons": {"128": "../../secret-outside.txt"}` had that
+        // file read and inlined as the toolbar icon - 70 bytes, matching the file outside.
+        let root = std::env::temp_dir().join("mix-ext-icon");
+        let _ = std::fs::remove_dir_all(&root);
+        let inside = root.join("extension");
+        std::fs::create_dir_all(inside.join("icons")).unwrap();
+        std::fs::write(inside.join("icons").join("good.png"), b"png").unwrap();
+        std::fs::write(root.join("secret.txt"), b"SECRET").unwrap();
+
+        // A plain path inside is fine.
+        assert!(super::icon_data_url(&inside, "icons/good.png").is_some());
+        // Anything with a `..`, an absolute root or a prefix is not an icon.
+        for attempt in [
+            "../secret.txt",
+            "../../secret.txt",
+            "icons/../../secret.txt",
+        ] {
+            assert!(
+                super::icon_data_url(&inside, attempt).is_none(),
+                "should be refused: {attempt}"
+            );
+        }
     }
 
     #[test]
