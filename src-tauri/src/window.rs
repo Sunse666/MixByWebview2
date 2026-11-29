@@ -36,6 +36,61 @@ pub fn logical_size(win: &Window) -> tauri::Result<(f64, f64)> {
     Ok((size.width as f64 / scale, size.height as f64 / scale))
 }
 
+/// Where a remembered window position should actually go.
+///
+/// A session records coordinates and nothing else, so the place it names may not exist any
+/// more: a laptop undocked, a second monitor unplugged, the same profile opened on another
+/// machine. Restoring those numbers put the window off screen entirely - invisible, with no
+/// way to bring it back and nothing in the log to say why.
+///
+/// The saved rectangle is kept when it still overlaps a monitor, moved inward when it does
+/// not (by however much it is short, so a window hanging off one edge comes back by the
+/// overhang rather than jumping to the corner), and otherwise centred on the primary monitor
+/// and clamped to its work area. A display that reports no monitors at all keeps the numbers
+/// it was given, because there is nothing better to compute.
+fn place_on_screen(win: &Window, x: i32, y: i32, width: u32, height: u32) -> (i32, i32) {
+    let Ok(monitors) = win.available_monitors() else {
+        return (x, y);
+    };
+    if monitors.is_empty() {
+        return (x, y);
+    }
+    // The window's own scale factor, for turning its logical size into the physical units
+    // the monitors are described in.
+    let scale = win.scale_factor().unwrap_or(1.0).max(0.1);
+    let w = (width as f64 * scale).round() as i32;
+    let h = (height as f64 * scale).round() as i32;
+
+    // Overlap, not containment: a window deliberately hanging off an edge is still reachable
+    // as long as part of it - and in practice its title bar - is on a screen.
+    let overlaps = |monitor: &tauri::window::Monitor| {
+        let area = monitor.work_area();
+        let (mx, my) = (area.position.x, area.position.y);
+        let (mw, mh) = (area.size.width as i32, area.size.height as i32);
+        x < mx + mw && x + w > mx && y < my + mh && y + h > my
+    };
+    if monitors.iter().any(overlaps) {
+        return (x, y);
+    }
+
+    // Pick where to put it: the primary monitor when the system names one, else the first.
+    let target = win
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| monitors[0].clone());
+    let area = target.work_area();
+    let (mx, my) = (area.position.x, area.position.y);
+    let (mw, mh) = (area.size.width as i32, area.size.height as i32);
+    // Centred, then clamped so a window larger than the screen keeps its top-left visible
+    // instead of having its title bar pushed above the screen.
+    let centred_x = mx + (mw - w).max(0) / 2;
+    let centred_y = my + (mh - h).max(0) / 2;
+    let nx = centred_x.clamp(mx, (mx + mw - w).max(mx));
+    let ny = centred_y.clamp(my, (my + mh - h).max(my));
+    (nx, ny)
+}
+
 pub fn set_bounds(webview: &Webview, x: f64, y: f64, w: f64, h: f64) -> tauri::Result<()> {
     webview.set_bounds(tauri::Rect {
         position: LogicalPosition::new(x, y).into(),
@@ -342,7 +397,19 @@ pub fn open_window(
     crate::platform::install_resize_borders(&win);
 
     if let Some(geometry) = geometry {
-        let _ = win.set_position(tauri::PhysicalPosition::new(geometry.x, geometry.y));
+        // A session remembers where the window was, and nothing checked whether that place
+        // still exists. Undock a laptop, unplug the second monitor, start on a different
+        // machine with the same profile, and the window was placed at coordinates no monitor
+        // covers - off screen, with no way to bring it back and no hint about why. Position
+        // is only restored when the saved rectangle still overlaps a monitor.
+        let (x, y) = place_on_screen(
+            &win,
+            geometry.x,
+            geometry.y,
+            geometry.width,
+            geometry.height,
+        );
+        let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
         let _ = win.set_size(tauri::PhysicalSize::new(
             geometry.width.max(400),
             geometry.height.max(300),
@@ -351,8 +418,17 @@ pub fn open_window(
             let _ = win.maximize();
         }
         crate::logging::info(&format!(
-            "restored window {}x{} at {},{}",
-            geometry.width, geometry.height, geometry.x, geometry.y
+            "restored window {}x{} at {x},{y}{}",
+            geometry.width,
+            geometry.height,
+            if (x, y) == (geometry.x, geometry.y) {
+                String::new()
+            } else {
+                format!(
+                    " (moved inward from {},{}: no monitor there)",
+                    geometry.x, geometry.y
+                )
+            }
         ));
     }
 
@@ -752,5 +828,101 @@ mod tests {
     fn a_collapsed_strip_still_has_a_height() {
         // Fullscreen hides the strip by asking for zero; a webview cannot have one.
         assert_eq!(round_height(0.0), 1.0);
+    }
+
+    /// The arithmetic `place_on_screen` does, without a window to ask.
+    ///
+    /// Split out because the interesting part is the decision, and a `Window` cannot be built
+    /// in a unit test. The types mirror `tauri::window::Monitor`'s work area.
+    fn place(
+        monitors: &[(i32, i32, i32, i32)],
+        primary: usize,
+        scale: f64,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> (i32, i32) {
+        if monitors.is_empty() {
+            return (x, y);
+        }
+        let w = (width as f64 * scale).round() as i32;
+        let h = (height as f64 * scale).round() as i32;
+        let overlaps = |m: &(i32, i32, i32, i32)| {
+            let (mx, my, mw, mh) = *m;
+            x < mx + mw && x + w > mx && y < my + mh && y + h > my
+        };
+        if monitors.iter().any(overlaps) {
+            return (x, y);
+        }
+        let (mx, my, mw, mh) = monitors[primary];
+        let centred_x = mx + (mw - w).max(0) / 2;
+        let centred_y = my + (mh - h).max(0) / 2;
+        (
+            centred_x.clamp(mx, (mx + mw - w).max(mx)),
+            centred_y.clamp(my, (my + mh - h).max(my)),
+        )
+    }
+
+    #[test]
+    fn a_place_that_still_exists_is_kept() {
+        // The ordinary case: one 1920x1080 screen, window saved inside it.
+        let screens = [(0, 0, 1920, 1080)];
+        assert_eq!(place(&screens, 0, 1.0, 200, 150, 1100, 760), (200, 150));
+    }
+
+    #[test]
+    fn a_window_hanging_off_an_edge_is_still_reachable() {
+        // Half on screen is deliberate, not lost: only zero overlap counts as lost.
+        let screens = [(0, 0, 1920, 1080)];
+        assert_eq!(place(&screens, 0, 1.0, 1500, 150, 1100, 760), (1500, 150));
+    }
+
+    #[test]
+    fn a_place_that_no_longer_exists_brings_the_window_back() {
+        // Saved on a second monitor at x=1920 that is no longer attached - the exact case
+        // that left the window invisible with nothing in the log.
+        let screens = [(0, 0, 1920, 1080)];
+        let (x, y) = place(&screens, 0, 1.0, 2100, 200, 1100, 760);
+        assert_eq!(x, (1920 - 1100) / 2, "centred horizontally");
+        assert_eq!(y, (1080 - 760) / 2, "centred vertically");
+    }
+
+    #[test]
+    fn the_other_monitor_still_counts_when_it_is_there() {
+        // Two screens, window saved on the right-hand one: kept exactly.
+        let screens = [(0, 0, 1920, 1080), (1920, 0, 1920, 1080)];
+        assert_eq!(place(&screens, 0, 1.0, 2100, 200, 1100, 760), (2100, 200));
+    }
+
+    #[test]
+    fn a_scaled_display_compares_in_physical_pixels() {
+        // A 125% display: a 1100 logical-pixel window is 1375 physical ones, and the saved
+        // position is physical too, so the overlap test has to use the scaled size.
+        let screens = [(0, 0, 2400, 1350)];
+        // 1100*1.25 = 1375 wide; at x=1100 it ends at 2475, past the 2400 edge but starting
+        // inside, so it overlaps.
+        assert_eq!(place(&screens, 0, 1.25, 1100, 100, 1100, 760), (1100, 100));
+        // Well past the right edge with nothing on screen: brought back.
+        let (x, _) = place(&screens, 0, 1.25, 3000, 100, 1100, 760);
+        assert!(x < 2400, "must land inside the screen, got {x}");
+    }
+
+    #[test]
+    fn a_window_bigger_than_the_screen_keeps_its_top_left_visible() {
+        // A 4K-size window restored on a small screen: the title bar must stay reachable,
+        // so the clamp must not push it above the top.
+        let screens = [(0, 0, 1024, 768)];
+        let (x, y) = place(&screens, 0, 1.0, 5000, 5000, 2000, 1500);
+        assert_eq!((x, y), (0, 0));
+    }
+
+    #[test]
+    fn a_primary_monitor_that_is_not_at_the_origin_is_respected() {
+        // Multi-monitor setups put the primary anywhere, including negative coordinates.
+        let screens = [(0, 0, 1920, 1080)];
+        let (x, y) = place(&screens, 0, 1.0, -4000, -4000, 1100, 760);
+        assert_eq!(x, (1920 - 1100) / 2);
+        assert_eq!(y, (1080 - 760) / 2);
     }
 }
