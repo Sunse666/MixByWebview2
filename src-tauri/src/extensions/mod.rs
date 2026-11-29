@@ -132,8 +132,11 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
         let display = if is_unpacked {
             read_manifest(&source).map(|m| m.name).unwrap_or_default()
         } else if is_crx {
-            std::fs::read(&source)
+            // Same ceiling as `install_crx`: reading a huge file to learn one name is exactly
+            // the memory cost that limit exists to avoid.
+            crx::check_size(&source)
                 .ok()
+                .and_then(|()| std::fs::read(&source).ok())
                 .and_then(|bytes| crx::parse(&bytes).ok())
                 .and_then(|parsed| crx::manifest_from_zip(&parsed.zip))
                 .unwrap_or_default()
@@ -413,6 +416,8 @@ fn copy_dir(from: &Path, to: &Path, budget: &mut Budget, depth: usize) -> Result
 }
 
 fn install_crx(source: &Path, target: &Path) -> Result<(Manifest, String, String), String> {
+    // Before the read, not after: the point is not to hold it in memory at all.
+    crx::check_size(source)?;
     let bytes = std::fs::read(source).map_err(|err| format!("cannot read file: {err}"))?;
     let parsed = crx::parse(&bytes)?;
 

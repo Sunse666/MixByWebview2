@@ -5,6 +5,26 @@ use std::path::Path;
 /// Extensions are inflated on disk, so refuse anything unreasonable up front.
 const MAX_ENTRIES: usize = 10_000;
 const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+/// How large a `.crx` file itself may be before it is refused unread.
+///
+/// The whole archive is held in memory to be parsed, so this is a memory ceiling, not a disk
+/// one. Measured: a 320 MB `.crx` (which is not even a valid one) took the process's working
+/// set from 65 MB to 349 MB during startup, because nothing checked the file's size before
+/// `std::fs::read`. A real extension is a few megabytes; 64 MB is generous and still bounded.
+const MAX_CRX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Refuses a file that is too large to read into memory, before reading it.
+pub fn check_size(path: &Path) -> Result<(), String> {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.len() > MAX_CRX_BYTES => Err(format!(
+            "the file is {:.0} MB; the limit is {} MB. Unpack it and drop the folder instead",
+            meta.len() as f64 / (1024.0 * 1024.0),
+            MAX_CRX_BYTES / (1024 * 1024)
+        )),
+        Ok(_) => Ok(()),
+        Err(err) => Err(format!("cannot read the file: {err}")),
+    }
+}
 
 pub struct Crx {
     pub zip: Vec<u8>,
@@ -168,6 +188,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create scratch");
         dir
+    }
+
+    #[test]
+    fn a_file_too_large_to_read_is_refused_before_reading_it() {
+        // The whole archive is held in memory to be parsed, and nothing checked the file size
+        // first. Measured: a 320 MB `.crx` - which was not even valid - took the process from
+        // 65 MB to 349 MB of working set during startup. After the check: 65 MB, and a log line
+        // saying so.
+        let dir = scratch("too-big");
+        let small = dir.join("small.crx");
+        std::fs::write(&small, b"Cr24").unwrap();
+        assert!(super::check_size(&small).is_ok(), "a normal file passes");
+
+        // Reach the limit without writing 64 MB, by asking about a file that claims the size.
+        let big = dir.join("big.crx");
+        let file = File::create(&big).unwrap();
+        file.set_len(MAX_CRX_BYTES + 1).unwrap();
+        drop(file);
+        let err = super::check_size(&big).expect_err("must refuse");
+        assert!(err.contains("limit"), "got: {err}");
+
+        // A file that is not there is an error too, rather than "fine, read it".
+        assert!(super::check_size(&dir.join("gone.crx")).is_err());
     }
 
     #[test]
