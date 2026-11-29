@@ -403,9 +403,19 @@ fn frame_test(app: &tauri::AppHandle) {
         std::thread::sleep(std::time::Duration::from_millis(0));
         let target = handle.clone();
         let page = base.clone();
+        // `MIX_FRAME_INCOGNITO=1` opens the probe tab as a private one, so the same markers
+        // answer whether extensions reach a private tab.
+        let private = std::env::var("MIX_FRAME_INCOGNITO").is_ok();
         let _ = handle.run_on_main_thread(move || {
             let state = target.state::<AppState>();
-            let call = crate::ipc::tab_new(target.clone(), win, state, Some(page), None, None);
+            let call = crate::ipc::tab_new(
+                target.clone(),
+                win,
+                state,
+                Some(page),
+                if private { Some(true) } else { None },
+                None,
+            );
             let _ = tauri::async_runtime::block_on(call);
         });
         std::thread::sleep(std::time::Duration::from_millis(3500));
@@ -429,6 +439,9 @@ fn frame_test(app: &tauri::AppHandle) {
                 // `UserData/extensions/` is what WebView2 loads, so if the marker is still
                 // there the extension outlived its own removal.
                 orphan: document.documentElement.getAttribute("data-orphan"),
+                // Set by the private-tab probe extension, so the same answer says whether an
+                // extension reached a tab marked private.
+                incognito: document.documentElement.getAttribute("data-incog"),
             };
             function probe(doc, depth) {
                 var list = doc.querySelectorAll ? doc.querySelectorAll("iframe,frame") : [];

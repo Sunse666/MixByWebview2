@@ -71,16 +71,25 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
             continue;
         }
 
-        let label = source
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("extension")
-            .to_string();
+        // A folder's whole name is its name; only a file has an extension to strip. Using
+        // `file_stem` for both meant the folder `ublock-1.50.0` was treated as the stem
+        // `ublock-1.50` and its copy became `ublock-1-50` - the last part of the version
+        // silently dropped. Measured: a directory called `ublock-1.50.0` produced
+        // `extensions/ublock-1-50`, while the same name as a `.crx` file correctly produced
+        // `ublock-1-50-0`, because stripping `.crx` leaves the dots that belong to the version.
+        let label = if is_crx {
+            source.file_stem()
+        } else {
+            source.file_name()
+        }
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("extension")
+        .to_string();
         let target = dirs.extensions.join(slug(&label));
-        // Two sources can name the same copy, because `file_stem` drops everything after the
-        // last dot and `slug` folds every other punctuation mark into a dash. Measured: the
-        // folders `probe` and `probe.v2` both became `extensions/probe`, so the second copy
-        // overwrote the first and the list still showed both as loaded while only one existed.
+        // Two sources can name the same copy, because a `.crx` loses its extension and `slug`
+        // folds every other punctuation mark into a dash. Measured: the folders `probe` and
+        // `probe.v2` both became `extensions/probe`, so the second copy overwrote the first
+        // and the list still showed both as loaded while only one existed.
         // The second one is refused with a reason rather than silently replacing the first.
         if let Some(first) = seen.get(&slug(&label)) {
             let reason =
@@ -242,13 +251,19 @@ pub fn restore_one(dirs: &AppDirs, name: &str) -> Result<std::path::PathBuf, Str
         if !is_crx && !is_unpacked {
             continue;
         }
-        let label = source
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("extension")
-            .to_string();
-        // Matched on either spelling: the switch passes the manifest name, while the folder
-        // may be called something else.
+        // The same rule as `scan`: a folder's whole name is its name, and only a file has an
+        // extension to strip. If these two disagreed, the copy restored here would land under
+        // a different name from the one the scan looks for.
+        let label = if is_crx {
+            source.file_stem()
+        } else {
+            source.file_name()
+        }
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("extension")
+        .to_string();
+        // Matched on any of the three spellings: the switch passes the manifest display name,
+        // while the folder may be called something else entirely.
         let manifest_name = read_manifest(&source).map(|m| m.name).unwrap_or_default();
         if slug(&label) != wanted && slug(&manifest_name) != wanted && manifest_name != name {
             continue;
@@ -778,6 +793,36 @@ mod tests {
             "an off extension must name the folder it will be put back into"
         );
         assert!(entry.dir.ends_with("switched"), "got {}", entry.dir);
+    }
+
+    #[test]
+    fn a_folder_keeps_its_whole_name() {
+        // A folder has no extension to strip, so `file_stem` is the wrong tool for it: it made
+        // the folder `ublock-1.50.0` into the copy `ublock-1-50`, dropping the last part of the
+        // version. A `.crx` with the same name was correct, because stripping `.crx` leaves the
+        // dots that belong to the version - so the two kinds of source disagreed.
+        let root = std::env::temp_dir().join("mix-ext-version-name");
+        let _ = std::fs::remove_dir_all(&root);
+        let crx = root.join("crx");
+        std::fs::create_dir_all(crx.join("ublock-1.50.0")).unwrap();
+        std::fs::write(
+            crx.join("ublock-1.50.0").join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Ublock","version":"1.50.0"}"#,
+        )
+        .unwrap();
+
+        let dirs = crate::paths::AppDirs::for_test(root);
+        super::scan(&dirs, &[]);
+        assert!(
+            dirs.extensions.join("ublock-1-50-0").exists(),
+            "the whole folder name must survive: {:?}",
+            std::fs::read_dir(&dirs.extensions)
+                .map(|it| it
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .collect::<Vec<_>>())
+                .unwrap_or_default()
+        );
     }
 
     #[test]
