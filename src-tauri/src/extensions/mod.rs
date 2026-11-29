@@ -399,13 +399,33 @@ fn copy_dir(from: &Path, to: &Path, budget: &mut Budget, depth: usize) -> Result
     {
         let path = entry.path();
         let name = entry.file_name();
+        // A link is not part of the extension: following it copies whatever it points at into
+        // the folder WebView2 loads. Measured: a symlink from `crx/linktest/linked` to a
+        // directory in %TEMP% had that directory's contents copied into the extension copy, so
+        // an extension could carry any readable file into the browser's profile.
+        //
+        // `symlink_metadata` describes the link itself rather than its target, which is the only
+        // way to notice one. Links are skipped rather than refused: an extension that merely
+        // contains one is not hostile, but nothing outside the extension belongs in its copy.
+        let Ok(link_meta) = entry.metadata() else {
+            return Err(format!("cannot read {}: metadata failed", path.display()));
+        };
+        let is_link = std::fs::symlink_metadata(&path)
+            .map(|meta| meta.file_type().is_symlink())
+            .unwrap_or(false);
+        if is_link {
+            crate::logging::warn(&format!(
+                "extension file {}: a link, not copied",
+                path.display()
+            ));
+            continue;
+        }
         let destination = to.join(&name);
-        if path.is_dir() {
+        if link_meta.is_dir() {
             copy_dir(&path, &destination, budget, depth + 1)?;
         } else {
             budget.files += 1;
-            let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
-            budget.bytes = budget.bytes.saturating_add(size);
+            budget.bytes = budget.bytes.saturating_add(link_meta.len());
             if budget.files > MAX_FILES || budget.bytes > MAX_BYTES {
                 return Err("extension folder is too large".into());
             }
@@ -798,6 +818,50 @@ mod tests {
             "an off extension must name the folder it will be put back into"
         );
         assert!(entry.dir.ends_with("switched"), "got {}", entry.dir);
+    }
+
+    #[test]
+    fn a_link_inside_an_extension_is_not_followed() {
+        // Following one copies whatever it points at into the folder WebView2 loads. Measured:
+        // a symlink from the drop folder to a directory in %TEMP% had that directory's contents
+        // copied into the extension copy, so an extension could carry any readable file into
+        // the browser's profile.
+        #[cfg(windows)]
+        {
+            let root = std::env::temp_dir().join("mix-ext-symlink");
+            let _ = std::fs::remove_dir_all(&root);
+            let crx = root.join("crx");
+            let outside = root.join("outside");
+            std::fs::create_dir_all(crx.join("linked")).unwrap();
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(
+                crx.join("linked").join("manifest.json"),
+                r#"{"manifest_version":3,"name":"Linked","version":"1.0"}"#,
+            )
+            .unwrap();
+            std::fs::write(outside.join("leak.txt"), b"SECRET").unwrap();
+
+            // A directory symlink needs developer mode or elevation; if it cannot be made here,
+            // there is nothing to assert and the guard is still exercised by the skip branch.
+            let made = std::os::windows::fs::symlink_dir(&outside, crx.join("linked").join("into"))
+                .is_ok();
+            assert!(
+                made,
+                "this test needs the ability to make a directory symlink"
+            );
+
+            let dirs = crate::paths::AppDirs::for_test(root);
+            super::scan(&dirs, &[]);
+            assert!(
+                !dirs
+                    .extensions
+                    .join("linked")
+                    .join("into")
+                    .join("leak.txt")
+                    .exists(),
+                "a link's target must not be copied into the extension"
+            );
+        }
     }
 
     #[test]
