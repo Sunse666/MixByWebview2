@@ -946,6 +946,13 @@
   };
 
   var actionFor = function (event) {
+    // A key pressed while an input method is composing belongs to the input method, not to
+    // the browser's shortcuts. The address-bar handler has always checked this; this one did
+    // not, and Escape is the case that matters: canceling a Chinese or Japanese candidate
+    // list sends Escape, so the handler turned it into `close_overlay` and dismissing a
+    // candidate closed the menu the reader was typing into. `keyCode === 229` is the older
+    // spelling of the same state, still sent by some IMEs.
+    if (event.isComposing || event.keyCode === 229) return null;
     var overrides = custom();
     if (overrides) {
       var hit = overrides[comboOf(event)];

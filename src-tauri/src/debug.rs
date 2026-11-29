@@ -491,6 +491,66 @@ fn frame_test(app: &tauri::AppHandle) {
             Some(json) => crate::logging::info(&format!("dnr test {base}: {json}")),
             None => crate::logging::warn(&format!("dnr test {base}: no answer")),
         }
+
+        // IME: an Escape that belongs to a candidate list must not be read as "close the
+        // menu". Dispatched twice, once composing and once not, and the shortcut the
+        // forwarder would send is read back out of its own state - `__mixLastShortcut` is set
+        // by the probe below rather than by the app, so this measures the decision, not the
+        // command's effect.
+        // Reading this back through `invoke` does not work - the internals object is
+        // non-writable and non-configurable (`{writable:false, hasGetter:false,
+        // configurable:false}`, measured), so the call cannot be intercepted. What the
+        // handler does instead is observable: for every action except `close_overlay` it calls
+        // `preventDefault()` on the event, so `defaultPrevented` after dispatch says whether
+        // the forwarder claimed that keystroke.
+        //
+        // Two keystrokes, same key, one marked as composing by an input method. Before the
+        // fix both were claimed; an IME's Escape is how a reader cancels a candidate list.
+        let ime_expr = r#"JSON.stringify((function(){
+            // A combination the forwarder maps to something other than `close_overlay`, so
+            // claiming it is visible. This is its own customisation mechanism, not a back door.
+            window.__mixShortcuts = window.__mixShortcuts || {};
+            window.__mixShortcuts.reload = "ctrl+k";
+            var fire = function (composing) {
+                var e = new KeyboardEvent("keydown", {
+                    key: "k", ctrlKey: true, bubbles: true, cancelable: true,
+                });
+                if (composing) Object.defineProperty(e, "isComposing", { value: true });
+                window.dispatchEvent(e);
+                return e.defaultPrevented;
+            };
+            var composingClaimed = fire(true);
+            var plainClaimed = fire(false);
+            var esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+            Object.defineProperty(esc, "isComposing", { value: true });
+            window.dispatchEvent(esc);
+            return {
+                keysInstalled: !!window.__mixKeys,
+                composingClaimed: composingClaimed,
+                plainClaimed: plainClaimed,
+                composingEscapeClaimed: esc.defaultPrevented,
+            };
+        })())"#;
+        let ime_params = format!(
+            r#"{{"expression":{},"returnByValue":true}}"#,
+            serde_json::to_string(ime_expr).unwrap_or_default()
+        );
+        let ime = handle.try_state::<AppState>().and_then(|state| {
+            let label = crate::ipc::selected_label(&state, &handle.get_window(PRIMARY)?);
+            handle.get_webview(&label)
+        });
+        let ime = ime.and_then(|webview| {
+            crate::screenshot::call_timeout(
+                &webview,
+                "Runtime.evaluate",
+                &ime_params,
+                std::time::Duration::from_secs(5),
+            )
+        });
+        match ime {
+            Some(json) => crate::logging::info(&format!("ime test {base}: {json}")),
+            None => crate::logging::warn(&format!("ime test {base}: no answer")),
+        }
     });
 }
 
