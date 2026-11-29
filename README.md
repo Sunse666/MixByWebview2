@@ -162,7 +162,7 @@ Mix/
 - **只在 Windows 上编译验证过**：macOS / Linux 的适配层还没写（`src-tauri/src/platform/` 里只有 `windows.rs`）
 - **混合 DPI 未测量**：代码会响应 `ScaleFactorChanged` 重排全局，但本机只有一块 96 dpi 屏幕，跨 100%/150% 显示器拖动时的对齐没有实测过。这是目前最弱的一条已知缺陷
 - **上传没有接管**：下载由 `DownloadStarting` 拦截后交给内部引擎，文件选择器则完全交给 WebView2 自己的对话框，未实测
-- **扩展的 DNR 规则未验证**：MV3 扩展能加载、content script 能执行，但广告拦截类插件的规则引擎是否真正生效没有测过
+- **扩展的 DNR 规则已验证生效**：静态规则会被执行（实测 block 拒绝、allow 放行）。但还没拿真实广告拦截插件（uBlock Origin Lite）端到端跑过
 
 ## 架构依据
 
