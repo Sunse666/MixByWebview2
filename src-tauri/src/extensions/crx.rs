@@ -45,6 +45,29 @@ pub fn parse(bytes: &[u8]) -> Result<Crx, String> {
     })
 }
 
+/// Reads just `manifest.json` out of an archive, without unpacking anything.
+///
+/// Used to learn a `.crx`'s display name before it is installed: the switch is shown the
+/// manifest's name, so matching a switch against the file name alone cannot work, and
+/// unpacking the whole archive just to read one small member would be wasteful.
+pub fn manifest_from_zip(zip_bytes: &[u8]) -> Option<String> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).ok()?;
+    let mut entry = archive.by_name("manifest.json").ok()?;
+    // A manifest larger than this is not a manifest; refusing keeps a decompression bomb
+    // from being readable through this path either.
+    if entry.size() > 1024 * 1024 {
+        return None;
+    }
+    let mut text = String::new();
+    let mut limited = std::io::Read::take(&mut entry, 1024 * 1024);
+    std::io::Read::read_to_string(&mut limited, &mut text).ok()?;
+    let text = text.trim_start_matches('\u{feff}');
+    let json: serde_json::Value = serde_json::from_str(text).ok()?;
+    json.get("name")
+        .and_then(|value| value.as_str())
+        .map(str::to_string)
+}
+
 /// Extract into dest, rejecting traversal, absolute paths and oversized archives.
 pub fn extract(zip_bytes: &[u8], dest: &Path) -> Result<(), String> {
     extract_budgeted(zip_bytes, dest, MAX_TOTAL_BYTES)

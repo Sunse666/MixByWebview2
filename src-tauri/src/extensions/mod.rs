@@ -111,10 +111,29 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
         // removed on purpose, and naming it here stops `remove_orphans` from being given a
         // reason to complain about a folder that is correctly absent.
         wanted.push(slug(&label));
-        if disabled
-            .iter()
-            .any(|name| name == &label || name == &slug(&label))
-        {
+        // The switch stores whatever name it was shown, and the page shows the manifest's
+        // display name while the folder can be called anything. Comparing only the folder name
+        // and its slug meant switching an extension off did nothing at all when the two
+        // differed - measured: `disabled_extensions: ["My Display Name"]` against the folder
+        // `myext-folder` left the copy in place and the extension still loaded, while the
+        // switch reported itself as saved. All three spellings are accepted.
+        //
+        // A `.crx` is read through the archive for the same reason: its file name and its
+        // manifest name are unrelated, and the switch can only ever have been shown the latter.
+        let display = if is_unpacked {
+            read_manifest(&source).map(|m| m.name).unwrap_or_default()
+        } else if is_crx {
+            std::fs::read(&source)
+                .ok()
+                .and_then(|bytes| crx::parse(&bytes).ok())
+                .and_then(|parsed| crx::manifest_from_zip(&parsed.zip))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if disabled.iter().any(|name| {
+            name == &label || name == &slug(&label) || (!display.is_empty() && name == &display)
+        }) {
             crate::logging::info(&format!("extension {label}: off, not copied"));
             let _ = std::fs::remove_dir_all(&target);
             let manifest = if is_unpacked {
@@ -759,6 +778,45 @@ mod tests {
             "an off extension must name the folder it will be put back into"
         );
         assert!(entry.dir.ends_with("switched"), "got {}", entry.dir);
+    }
+
+    #[test]
+    fn a_switch_written_against_any_of_the_three_names_works() {
+        // The page shows the manifest's display name; the folder can be called anything. The
+        // check used to accept only the folder name and its slug, so switching an extension
+        // off did nothing when the two differed, while the switch reported itself as saved.
+        // Measured: `disabled_extensions: ["My Display Name"]` against the folder
+        // `myext-folder` left the copy in place and the extension still loaded.
+        let root = std::env::temp_dir().join("mix-ext-disable-names");
+        let _ = std::fs::remove_dir_all(&root);
+        let crx = root.join("crx");
+        std::fs::create_dir_all(crx.join("my ext folder")).unwrap();
+        std::fs::write(
+            crx.join("my ext folder").join("manifest.json"),
+            r#"{"manifest_version":3,"name":"My Display Name","version":"1.0"}"#,
+        )
+        .unwrap();
+
+        // Three genuinely different spellings: the display name, the folder as written, and
+        // the slug the copy is named after.
+        for spelling in ["My Display Name", "my ext folder", "my-ext-folder"] {
+            let dirs = crate::paths::AppDirs::for_test(root.clone());
+            std::fs::create_dir_all(&dirs.extensions).unwrap();
+            let found = super::scan(&dirs, &[spelling.to_string()]);
+            let entry = found
+                .iter()
+                .find(|e| e.source == "my ext folder")
+                .unwrap_or_else(|| panic!("not listed for {spelling:?}"));
+            assert_eq!(
+                entry.status, "off",
+                "{spelling:?} must switch it off, got {}",
+                entry.status
+            );
+            assert!(
+                !dirs.extensions.join("my-ext-folder").exists(),
+                "{spelling:?} must have removed the copy"
+            );
+        }
     }
 
     #[test]
