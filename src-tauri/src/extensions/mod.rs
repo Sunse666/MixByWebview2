@@ -38,12 +38,24 @@ struct Manifest {
 }
 
 /// Unpacks every crx in the drop folder and copies it where WebView2 loads from.
+///
+/// The copy folder is a mirror of the drop folder, so anything in it without a source is
+/// removed. Leaving orphans was a real fault: `extensions_path` points WebView2 at the whole
+/// copy folder, so an extension whose folder the reader deleted from `crx/` kept loading from
+/// its stale copy - and it appeared in neither `ext_list` (which reads the drop folder) nor as
+/// a card with a switch, so the only way to stop it was to know it was there. Measured with a
+/// content script: it still set its marker after its source was deleted.
 pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
     let Ok(entries) = std::fs::read_dir(&dirs.crx) else {
+        remove_orphans(&dirs.extensions, &[]);
         return Vec::new();
     };
 
     let mut found = Vec::new();
+    // The folders this scan is responsible for; whatever else is on disk is an orphan.
+    let mut wanted: Vec<String> = Vec::new();
+    // Copy folder name -> the source folder that claimed it, so a collision can be named.
+    let mut seen: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for entry in entries.flatten() {
         let source = entry.path();
         let is_crx = source.extension().and_then(|ext| ext.to_str()) == Some("crx");
@@ -65,6 +77,40 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
             .unwrap_or("extension")
             .to_string();
         let target = dirs.extensions.join(slug(&label));
+        // Two sources can name the same copy, because `file_stem` drops everything after the
+        // last dot and `slug` folds every other punctuation mark into a dash. Measured: the
+        // folders `probe` and `probe.v2` both became `extensions/probe`, so the second copy
+        // overwrote the first and the list still showed both as loaded while only one existed.
+        // The second one is refused with a reason rather than silently replacing the first.
+        if let Some(first) = seen.get(&slug(&label)) {
+            let reason =
+                format!("this folder maps to the same name as {first:?}; rename one of them",);
+            crate::logging::warn(&format!("extension {label}: {reason}"));
+            let manifest = read_manifest(&source).unwrap_or_default();
+            found.push(ExtInfo {
+                name: if manifest.name.is_empty() {
+                    label.clone()
+                } else {
+                    manifest.name.clone()
+                },
+                version: manifest.version.clone(),
+                manifest_version: manifest.manifest_version,
+                dir: String::new(),
+                source: label,
+                status: "error".into(),
+                reason,
+                description: manifest.description.clone(),
+                icon: String::new(),
+                popup: String::new(),
+                permissions: manifest.permissions.clone(),
+            });
+            continue;
+        }
+        seen.insert(slug(&label), label.clone());
+        // Recorded before the disabled check: a switched-off extension has had its copy
+        // removed on purpose, and naming it here stops `remove_orphans` from being given a
+        // reason to complain about a folder that is correctly absent.
+        wanted.push(slug(&label));
         if disabled
             .iter()
             .any(|name| name == &label || name == &slug(&label))
@@ -150,7 +196,30 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
             }
         }
     }
+    remove_orphans(&dirs.extensions, &wanted);
     found
+}
+
+/// Deletes copies in the load folder that no longer have a source in the drop folder.
+///
+/// `extensions_path` hands WebView2 the whole folder, so a copy left behind is an extension
+/// that keeps running after the reader removed it - invisible in the list, because that list
+/// is built from the drop folder, and with no switch, because the switches belong to cards.
+fn remove_orphans(extensions_dir: &Path, keep: &[String]) {
+    let Ok(entries) = std::fs::read_dir(extensions_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !entry.path().is_dir() || keep.iter().any(|kept| kept == &name) {
+            continue;
+        }
+        if std::fs::remove_dir_all(entry.path()).is_ok() {
+            crate::logging::info(&format!(
+                "extension copy {name}: no source in the drop folder, removed"
+            ));
+        }
+    }
 }
 
 /// Unpacked folders are used as-is: copy only when the source is newer, so the
@@ -542,6 +611,55 @@ mod tests {
         assert!(
             !is_fresh(&source, &target),
             "a file the copy lacks must be copied"
+        );
+    }
+
+    #[test]
+    fn two_source_folders_can_want_the_same_copy_name() {
+        // The collision is easy to make by accident, and it is `file_stem` that causes it:
+        // it drops everything after the last dot, so the folder `probe.v2` becomes `probe`
+        // before `slug` ever runs. Measured before the guard: `probe` and `probe.v2` both
+        // resolved to `extensions/probe`, the second silently replaced the first, and the
+        // list still showed both as loaded while only one folder existed.
+        let copy_name = |folder: &str| {
+            slug(
+                std::path::Path::new(folder)
+                    .file_stem()
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+            )
+        };
+        assert_eq!(copy_name("probe.v2"), copy_name("probe"));
+        assert_eq!(copy_name("probe.v2"), "probe");
+
+        // The other way two names fold together: a dot and a space both become a dash.
+        assert_eq!(slug("a b"), slug("a.b"));
+
+        // Names that stay distinct keep staying distinct, so the guard cannot refuse works.
+        assert_ne!(copy_name("probe"), copy_name("probe2"));
+        assert_ne!(copy_name("ublock"), copy_name("ublock-origin"));
+    }
+
+    #[test]
+    fn an_orphan_copy_is_removed_and_a_wanted_one_is_not() {
+        // `extensions_path` hands WebView2 the whole copy folder, so a leftover keeps running.
+        // Measured with a content script that still set its marker after its source was
+        // deleted from the drop folder.
+        let root = std::env::temp_dir().join("mix-ext-orphan");
+        let _ = std::fs::remove_dir_all(&root);
+        let extensions = root.join("extensions");
+        for name in ["wanted", "stale"] {
+            std::fs::create_dir_all(extensions.join(name)).unwrap();
+            std::fs::write(extensions.join(name).join("manifest.json"), "{}").unwrap();
+        }
+
+        super::remove_orphans(&extensions, &["wanted".to_string()]);
+
+        assert!(extensions.join("wanted").exists(), "a wanted copy stays");
+        assert!(
+            !extensions.join("stale").exists(),
+            "a copy with no source must go"
         );
     }
 }

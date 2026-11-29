@@ -424,6 +424,11 @@ fn frame_test(app: &tauri::AppHandle) {
                 // A content script cannot see `chrome.runtime` from the page's world, but it
                 // can hand it over; the probe extension also reports whether it got one.
                 runtimeId: document.documentElement.getAttribute("data-m0-runtime"),
+                // A probe content script's marker. Used to check whether an extension whose
+                // folder was deleted from `crx/` is still running: the copy under
+                // `UserData/extensions/` is what WebView2 loads, so if the marker is still
+                // there the extension outlived its own removal.
+                orphan: document.documentElement.getAttribute("data-orphan"),
             };
             function probe(doc, depth) {
                 var list = doc.querySelectorAll ? doc.querySelectorAll("iframe,frame") : [];
