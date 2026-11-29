@@ -441,13 +441,32 @@ fn install_crx(source: &Path, target: &Path) -> Result<(Manifest, String, String
     let bytes = std::fs::read(source).map_err(|err| format!("cannot read file: {err}"))?;
     let parsed = crx::parse(&bytes)?;
 
-    if target.exists() {
-        std::fs::remove_dir_all(target).map_err(|err| format!("cannot reset target: {err}"))?;
+    // Extracted beside the copy and moved into place only once it worked. Doing it in place
+    // meant a damaged archive erased the working copy it was meant to replace: measured, a
+    // corrupt `.crx` named after a good extension left `extensions/<name>/` empty, so the
+    // extension vanished and the only trace was a log line. A failed install now leaves the
+    // previous copy exactly as it was.
+    let staging = crate::paths::atomic_tmp(target);
+    if staging.exists() {
+        let _ = std::fs::remove_dir_all(&staging);
     }
-    std::fs::create_dir_all(target).map_err(|err| format!("cannot create target: {err}"))?;
-    crx::extract(&parsed.zip, target)?;
+    std::fs::create_dir_all(&staging).map_err(|err| format!("cannot create target: {err}"))?;
+    let staged = crx::extract(&parsed.zip, &staging)
+        .and_then(|()| read_manifest(&staging).map_err(|err| err.to_string()));
+    let manifest = match staged {
+        Ok(manifest) => manifest,
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(err);
+        }
+    };
 
-    let manifest = read_manifest(target)?;
+    if target.exists() {
+        let _ = std::fs::remove_dir_all(target);
+    }
+    std::fs::rename(&staging, target)
+        .map_err(|err| format!("cannot move the extension into place: {err}"))?;
+
     if manifest.manifest_version == 3 {
         Ok((manifest, "loaded".into(), String::new()))
     } else {
@@ -818,6 +837,45 @@ mod tests {
             "an off extension must name the folder it will be put back into"
         );
         assert!(entry.dir.ends_with("switched"), "got {}", entry.dir);
+    }
+
+    #[test]
+    fn a_broken_archive_does_not_destroy_the_copy_it_meant_to_replace() {
+        // `install_crx` used to clear the target before extracting into it, so a damaged
+        // archive erased the working copy: measured, a corrupt `.crx` named after a good
+        // extension left `extensions/<name>/` empty and the extension simply vanished.
+        let root = std::env::temp_dir().join("mix-ext-bad-crx");
+        let _ = std::fs::remove_dir_all(&root);
+        let crx = root.join("crx");
+        let extensions = root.join("extensions");
+        std::fs::create_dir_all(&crx).unwrap();
+        // A copy already in place, as if a previous start had installed it.
+        std::fs::create_dir_all(extensions.join("keeper")).unwrap();
+        std::fs::write(
+            extensions.join("keeper").join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Keeper","version":"1.0"}"#,
+        )
+        .unwrap();
+        // A `.crx` with a valid magic and a broken payload, named to collide with it.
+        let mut bad = vec![0u8; 64];
+        bad[0..4].copy_from_slice(b"Cr24");
+        bad[4..8].copy_from_slice(&3u32.to_le_bytes());
+        bad[8..12].copy_from_slice(&4u32.to_le_bytes());
+        std::fs::write(crx.join("keeper.crx"), &bad).unwrap();
+
+        let dirs = crate::paths::AppDirs::for_test(root);
+        let found = super::scan(&dirs, &[]);
+        let entry = found.iter().find(|e| e.source == "keeper").expect("listed");
+        assert_eq!(entry.status, "error");
+
+        assert!(
+            extensions.join("keeper").join("manifest.json").exists(),
+            "the working copy must survive a failed install"
+        );
+        assert!(
+            !extensions.join("keeper.tmp").exists(),
+            "the staging folder must not be left behind"
+        );
     }
 
     #[test]
