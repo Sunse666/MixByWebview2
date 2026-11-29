@@ -171,17 +171,53 @@ fn install_dir(source: &Path, target: &Path) -> Result<(Manifest, String, String
     }
 }
 
+/// Whether the copy WebView2 loads is already up to date with the folder the reader edits.
+///
+/// Decided by comparing the two trees file by file, not by one timestamp. Two earlier versions
+/// of this were wrong in ways that only showed up when an extension was edited:
+///
+/// - comparing `manifest.json` alone meant editing a rule file, a content script or an icon
+///   changed nothing, because the timestamp that decided was untouched. Measured while adding
+///   DNR rules: the source said `allow`, the copy WebView2 loaded still said `block`, and the
+///   page behaved the old way with no indication why.
+/// - comparing the newest file in each tree was still wrong, because WebView2 writes into the
+///   copy it loads (`_metadata/generated_indexed_rulesets/`). That write made the copy look
+///   newer than the source on every subsequent start, so the edit was never picked up either.
+///
+/// So: every file in the source must exist in the copy with the same or a later timestamp, and
+/// anything the runtime generated is ignored - it is not part of what the reader wrote.
 fn is_fresh(source: &Path, target: &Path) -> bool {
-    let source_stamp = std::fs::metadata(source.join("manifest.json"))
-        .and_then(|meta| meta.modified())
-        .ok();
-    let target_stamp = std::fs::metadata(target.join("manifest.json"))
-        .and_then(|meta| meta.modified())
-        .ok();
-    match (source_stamp, target_stamp) {
-        (Some(source), Some(target)) => target >= source,
-        _ => false,
+    let Ok(entries) = std::fs::read_dir(source) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        // What WebView2 generates inside the copy; not the reader's to keep in sync.
+        if name == "_metadata" || name == "_locales" {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            return false;
+        };
+        let copy = target.join(&name);
+        if meta.is_dir() {
+            if !is_fresh(&path, &copy) {
+                return false;
+            }
+            continue;
+        }
+        let Ok(copy_meta) = std::fs::metadata(&copy) else {
+            return false;
+        };
+        let (Ok(wrote), Ok(copied)) = (meta.modified(), copy_meta.modified()) else {
+            return false;
+        };
+        if copied < wrote {
+            return false;
+        }
     }
+    true
 }
 
 fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
@@ -425,7 +461,8 @@ fn slug(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::slug;
+    use super::{is_fresh, slug};
+    use std::path::PathBuf;
 
     #[test]
     fn slug_keeps_safe_characters_only() {
@@ -434,5 +471,77 @@ mod tests {
         assert_eq!(slug(""), "extension");
         assert_eq!(slug("."), "extension");
         assert_eq!(slug(".."), "extension");
+    }
+
+    /// A throwaway pair of folders for one freshness question.
+    fn two_dirs(name: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("mix-ext-fresh-{name}"));
+        let _ = std::fs::remove_dir_all(&root);
+        let source = root.join("source");
+        let target = root.join("target");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        (source, target)
+    }
+
+    fn write(path: &std::path::Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn a_change_to_any_file_is_noticed() {
+        // The fault this guards: only `manifest.json` was compared, so editing a rule file or
+        // a content script changed nothing and the old copy kept loading. Measured with a DNR
+        // rule - the source said `allow`, the loaded copy still said `block`.
+        let (source, target) = two_dirs("any");
+        write(&source.join("manifest.json"), "{}");
+        write(&source.join("rules.json"), "block");
+        write(&target.join("manifest.json"), "{}");
+        write(&target.join("rules.json"), "block");
+        assert!(is_fresh(&source, &target), "identical trees are fresh");
+
+        // Edit the file that is not the manifest, and make the copy look older.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(&source.join("rules.json"), "allow");
+        assert!(
+            !is_fresh(&source, &target),
+            "the edited rule must be copied"
+        );
+    }
+
+    #[test]
+    fn what_the_runtime_writes_into_the_copy_does_not_count() {
+        // WebView2 unpacks a DNR ruleset into `_metadata/` inside the copy it loads. Treating
+        // that as part of the comparison made the copy look newer than the source on every
+        // later start, so a real edit was never picked up either.
+        let (source, target) = two_dirs("runtime");
+        write(&source.join("manifest.json"), "{}");
+        write(&source.join("rules.json"), "block");
+        write(&target.join("manifest.json"), "{}");
+        write(&target.join("rules.json"), "block");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(
+            &target.join("_metadata/generated_indexed_rulesets/_ruleset1"),
+            "generated",
+        );
+        assert!(is_fresh(&source, &target), "generated files are ignored");
+
+        // And the generated folder must not hide a real edit either.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write(&source.join("rules.json"), "allow");
+        assert!(!is_fresh(&source, &target));
+    }
+
+    #[test]
+    fn a_missing_copy_is_never_fresh() {
+        let (source, target) = two_dirs("missing");
+        write(&source.join("manifest.json"), "{}");
+        write(&source.join("rules.json"), "block");
+        write(&target.join("manifest.json"), "{}");
+        assert!(
+            !is_fresh(&source, &target),
+            "a file the copy lacks must be copied"
+        );
     }
 }

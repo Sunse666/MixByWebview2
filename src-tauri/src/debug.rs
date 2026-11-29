@@ -458,6 +458,39 @@ fn frame_test(app: &tauri::AppHandle) {
             Some(json) => crate::logging::info(&format!("frame test {base}: {json}")),
             None => crate::logging::warn(&format!("frame test {base}: no answer")),
         }
+
+        // DNR: does a static rule from the extension actually block a request? The probe
+        // extension declares one rule matching `blocked.txt`. A fetch of that url succeeding
+        // means the rules are not being applied, whatever the extension API reported about
+        // loading. `awaitPromise` because fetch is async and the answer is the point.
+        let fetch_expr = r#"(async function(){
+            try {
+                var r = await fetch("blocked.txt?dnr-probe=" + Date.now(), { cache: "no-store" });
+                return JSON.stringify({ blocked: false, status: r.status });
+            } catch (e) {
+                return JSON.stringify({ blocked: true, error: String(e && e.message || e) });
+            }
+        })()"#;
+        let fetch_params = format!(
+            r#"{{"expression":{},"returnByValue":true,"awaitPromise":true}}"#,
+            serde_json::to_string(fetch_expr).unwrap_or_default()
+        );
+        let dnr = handle.try_state::<AppState>().and_then(|state| {
+            let label = crate::ipc::selected_label(&state, &handle.get_window(PRIMARY)?);
+            handle.get_webview(&label)
+        });
+        let dnr = dnr.and_then(|webview| {
+            crate::screenshot::call_timeout(
+                &webview,
+                "Runtime.evaluate",
+                &fetch_params,
+                std::time::Duration::from_secs(6),
+            )
+        });
+        match dnr {
+            Some(json) => crate::logging::info(&format!("dnr test {base}: {json}")),
+            None => crate::logging::warn(&format!("dnr test {base}: no answer")),
+        }
     });
 }
 
