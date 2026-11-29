@@ -130,7 +130,13 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
                 },
                 version: manifest.version.clone(),
                 manifest_version: manifest.manifest_version,
-                dir: String::new(),
+                // The copy is deliberately absent while it is switched off, so this points at
+                // where the copy *will* be. It used to be the empty string, and the page hands
+                // this straight back in `extension_add` when the reader turns the switch on -
+                // so "off, then on again" asked the browser to load an empty path. Measured:
+                // the copy is removed on the way off (`off, not copied`), so `add` had no
+                // folder to name either way.
+                dir: target.display().to_string(),
                 source: label.clone(),
                 status: "off".into(),
                 reason: "switched off".into(),
@@ -198,6 +204,45 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
     }
     remove_orphans(&dirs.extensions, &wanted);
     found
+}
+
+/// Puts one extension's copy back, for the switch that turns it on again.
+///
+/// Switching off removes the copy, so by the time the reader switches it back on there is
+/// nothing at `dir` to hand the browser. Re-running the same install the scan does is the only
+/// correct answer: copy the source again, then let the caller load the result. A name with no
+/// source any more returns the error the drop folder would have produced.
+pub fn restore_one(dirs: &AppDirs, name: &str) -> Result<std::path::PathBuf, String> {
+    let wanted = slug(name);
+    let entries = std::fs::read_dir(&dirs.crx)
+        .map_err(|err| format!("cannot read the drop folder: {err}"))?;
+    for entry in entries.flatten() {
+        let source = entry.path();
+        let is_crx = source.extension().and_then(|ext| ext.to_str()) == Some("crx");
+        let is_unpacked = source.is_dir() && source.join("manifest.json").is_file();
+        if !is_crx && !is_unpacked {
+            continue;
+        }
+        let label = source
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("extension")
+            .to_string();
+        // Matched on either spelling: the switch passes the manifest name, while the folder
+        // may be called something else.
+        let manifest_name = read_manifest(&source).map(|m| m.name).unwrap_or_default();
+        if slug(&label) != wanted && slug(&manifest_name) != wanted && manifest_name != name {
+            continue;
+        }
+        let target = dirs.extensions.join(slug(&label));
+        if is_crx {
+            install_crx(&source, &target)?;
+        } else {
+            install_dir(&source, &target)?;
+        }
+        return Ok(target);
+    }
+    Err(format!("no folder for {name:?} in the drop folder"))
 }
 
 /// Deletes copies in the load folder that no longer have a source in the drop folder.
@@ -661,5 +706,61 @@ mod tests {
             !extensions.join("stale").exists(),
             "a copy with no source must go"
         );
+    }
+
+    #[test]
+    fn a_switched_off_extension_still_says_where_it_will_live() {
+        // The page hands `dir` straight back when the switch is turned on, so an empty string
+        // meant "load the browser from ''" - which is what turning an extension off and on
+        // again used to do. The copy is absent while it is off, so the only useful value is
+        // where it will be put back.
+        let root = std::env::temp_dir().join("mix-ext-offdir");
+        let _ = std::fs::remove_dir_all(&root);
+        let crx = root.join("crx");
+        let extensions = root.join("extensions");
+        std::fs::create_dir_all(crx.join("switched")).unwrap();
+        std::fs::create_dir_all(&extensions).unwrap();
+        std::fs::write(
+            crx.join("switched").join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Switched","version":"1.0"}"#,
+        )
+        .unwrap();
+
+        let dirs = crate::paths::AppDirs::for_test(root);
+        let found = super::scan(&dirs, &["switched".to_string()]);
+        let entry = found
+            .iter()
+            .find(|e| e.source == "switched")
+            .expect("listed");
+        assert_eq!(entry.status, "off");
+        assert!(
+            !entry.dir.is_empty(),
+            "an off extension must name the folder it will be put back into"
+        );
+        assert!(entry.dir.ends_with("switched"), "got {}", entry.dir);
+    }
+
+    #[test]
+    fn restoring_an_off_extension_puts_its_copy_back() {
+        // And that path has to work: the switch calls `restore_one`, which re-runs the install
+        // the scan would have done, because the copy was removed on the way off.
+        let root = std::env::temp_dir().join("mix-ext-restore");
+        let _ = std::fs::remove_dir_all(&root);
+        let crx = root.join("crx");
+        let extensions = root.join("extensions");
+        std::fs::create_dir_all(crx.join("switched")).unwrap();
+        std::fs::create_dir_all(&extensions).unwrap();
+        std::fs::write(
+            crx.join("switched").join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Switched","version":"1.0"}"#,
+        )
+        .unwrap();
+
+        let dirs = crate::paths::AppDirs::for_test(root);
+        let put = super::restore_one(&dirs, "switched").expect("restored");
+        assert!(put.join("manifest.json").exists(), "the copy is back");
+
+        // A name with no source is an error, not a silent success.
+        assert!(super::restore_one(&dirs, "gone").is_err());
     }
 }

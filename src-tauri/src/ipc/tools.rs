@@ -438,6 +438,13 @@ fn remember_extension_state(state: &AppState, dir: &str, enabled: bool) {
 }
 
 /// Switches one extension off or on by taking its folder away or putting it back.
+///
+/// `dir` is accepted and ignored: the page sends where it thinks the copy lives, but the copy
+/// is removed while the extension is off, so the source has to be re-installed from the drop
+/// folder either way. Kept in the signature under its own name so the wire format still
+/// matches what the page sends - renaming it to `_dir` made `check-args.mjs` report that
+/// `extension_set does not take "dir"`, which is exactly the kind of break a silent parameter
+/// rename causes.
 #[tauri::command]
 pub async fn extension_set(
     app: AppHandle,
@@ -447,6 +454,7 @@ pub async fn extension_set(
     enabled: bool,
     dir: Option<String>,
 ) -> Result<(), AppError> {
+    let _ = dir;
     require_trusted(&webview)?;
     {
         let mut settings = state.settings.write();
@@ -467,8 +475,19 @@ pub async fn extension_set(
     let label = selected_label(&state, &window);
     if let Some(page) = app.get_webview(&label) {
         if enabled {
-            if let Some(dir) = dir.as_deref() {
-                let _ = crate::ext_live::add(&page, dir);
+            // The copy is gone while it is switched off, so it has to be put back before the
+            // browser can be given a folder. `dir` from the page is where it will live; the
+            // source is re-copied from the drop folder, because turning a switch back on is
+            // the reader asking for the extension, not for a path.
+            match crate::extensions::restore_one(&state.dirs, &name) {
+                Ok(path) => {
+                    let _ = crate::ext_live::add(&page, &path.display().to_string());
+                }
+                Err(err) => {
+                    crate::logging::warn(&format!("extension {name}: cannot restore: {err}"));
+                    extensions_changed(&app);
+                    return Err(AppError::new("extension", err));
+                }
             }
         } else if let Some(entry) = crate::ext_live::list(&page)
             .into_iter()

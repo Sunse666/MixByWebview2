@@ -51,6 +51,15 @@ impl AppDirs {
         dirs
     }
 
+    /// A tree rooted somewhere of the test's choosing, with the same shape as the real one.
+    ///
+    /// `under` is private and `resolve` asks the filesystem where the executable lives, so a
+    /// test that wants to exercise the drop-folder scanning has no other way to build one.
+    #[cfg(test)]
+    pub fn for_test(root: PathBuf) -> Self {
+        Self::under(&root)
+    }
+
     fn under(root: &Path) -> Self {
         let user_data = root.join("UserData");
         Self {
