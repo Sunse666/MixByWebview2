@@ -6,6 +6,24 @@ use std::path::Path;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ExtInfo {
+    /// The identity of this extension: the name of its copy under `extensions/`.
+    ///
+    /// Not sent to the page. Everything on this side that has to *name* an extension uses this
+    /// rather than `name` or `source`, because:
+    ///
+    /// - `name` is the manifest's display text, and two extensions may share it. Measured: two
+    ///   folders with the same manifest name could not be told apart, and switching one off
+    ///   removed both.
+    /// - `source` is what the reader called the folder, and renaming it makes a different
+    ///   extension - its copy moves too.
+    /// - the runtime id WebView2 hands out changes whenever the copy path changes. Measured:
+    ///   the same extension renamed went from `fknnekcg` to `mhaeddlm`. It is a handle, not an
+    ///   identity.
+    ///
+    /// It is derived from `source` by `slug`, which is what the copy directory is actually
+    /// called, so it is also the name the orphan check and the freshness check need.
+    #[serde(skip)]
+    pub key: String,
     pub name: String,
     pub version: String,
     pub manifest_version: u32,
@@ -104,6 +122,7 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
             crate::logging::warn(&format!("extension {label}: {reason}"));
             let manifest = read_manifest(&source).unwrap_or_default();
             found.push(ExtInfo {
+                key: slug(&label),
                 name: if manifest.name.is_empty() {
                     label.clone()
                 } else {
@@ -150,9 +169,10 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
         } else {
             String::new()
         };
-        if disabled.iter().any(|name| {
-            name == &label || name == &slug(&label) || (!display.is_empty() && name == &display)
-        }) {
+        if disabled
+            .iter()
+            .any(|asked| answers_to(&slug(&label), &label, &display, asked))
+        {
             crate::logging::info(&format!("extension {label}: off, not copied"));
             let _ = std::fs::remove_dir_all(&target);
             let manifest = if is_unpacked {
@@ -161,6 +181,7 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
                 Manifest::default()
             };
             found.push(ExtInfo {
+                key: slug(&label),
                 name: if manifest.name.is_empty() {
                     label.clone()
                 } else {
@@ -209,6 +230,7 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
                     manifest.action_popup
                 ));
                 found.push(ExtInfo {
+                    key: slug(&label),
                     name: manifest.name,
                     version: manifest.version,
                     manifest_version: manifest.manifest_version,
@@ -225,6 +247,7 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
             Err(err) => {
                 crate::logging::warn(&format!("extension {label} failed: {err}"));
                 found.push(ExtInfo {
+                    key: slug(&label),
                     name: label.clone(),
                     version: String::new(),
                     manifest_version: 0,
@@ -681,6 +704,60 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// Whether a name the caller supplied refers to the extension described by these three.
+///
+/// An extension answers to three spellings, and which one arrives depends on who is asking:
+///
+/// - `key` - the copy directory name. What this side stores and what the switch now writes.
+/// - `source` - the folder or file name as the reader wrote it. What an older settings file
+///   holds, and what a hand-edited list is likely to say.
+/// - `display` - the manifest's name. That is what the settings page shows, so it is what the
+///   page sends back when a switch is flipped; it is also the one value two extensions may
+///   share, which is why it is a last resort rather than the identity.
+///
+/// Matching on all three is not generosity for its own sake - each one is a real value that
+/// reaches this function in the shipped app, and refusing any of them was a bug at some point:
+/// only `source` and `key` were accepted once, and switching an extension off did nothing when
+/// the folder name differed from the display name.
+fn answers_to(key: &str, source: &str, display: &str, asked: &str) -> bool {
+    if asked.is_empty() {
+        return false;
+    }
+    if asked == key || asked == source {
+        return true;
+    }
+    // The display name is compared only when the extension actually has one: an extension
+    // whose manifest has no name would otherwise match the empty string in every list.
+    !display.is_empty() && asked == display
+}
+
+/// The extension a caller's name refers to.
+///
+/// Ambiguity is refused rather than resolved: two extensions may share a display name, and
+/// guessing between them is what makes a switch act on the wrong one. The copy name is unique
+/// by construction, so a caller that passes a `key` always gets exactly one answer.
+pub fn find<'a>(extensions: &'a [ExtInfo], asked: &str) -> Result<&'a ExtInfo, String> {
+    let exact: Vec<&ExtInfo> = extensions.iter().filter(|ext| ext.key == asked).collect();
+    match exact.len() {
+        1 => return Ok(exact[0]),
+        0 => {}
+        _ => return Err(format!("more than one extension is named {asked:?}")),
+    }
+
+    let loose: Vec<&ExtInfo> = extensions
+        .iter()
+        .filter(|ext| answers_to(&ext.key, &ext.source, &ext.name, asked))
+        .collect();
+    match loose.len() {
+        0 => Err(format!("no extension is named {asked:?}")),
+        1 => Ok(loose[0]),
+        _ => Err(format!(
+            "{asked:?} matches {} extensions; use the folder name instead",
+            loose.len()
+        )),
+    }
+}
+
 /// Folder name for an unpacked extension: alphanumerics, dash and underscore only.
 fn slug(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -701,7 +778,7 @@ fn slug(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_fresh, slug};
+    use super::{is_fresh, slug, ExtInfo};
     use std::path::PathBuf;
 
     #[test]
@@ -864,6 +941,107 @@ mod tests {
             "an off extension must name the folder it will be put back into"
         );
         assert!(entry.dir.ends_with("switched"), "got {}", entry.dir);
+    }
+
+    /// An entry good enough for naming questions; the rest of its fields do not matter here.
+    fn named(key: &str, source: &str, name: &str) -> ExtInfo {
+        ExtInfo {
+            key: key.to_string(),
+            name: name.to_string(),
+            version: String::new(),
+            manifest_version: 3,
+            dir: String::new(),
+            source: source.to_string(),
+            status: "loaded".to_string(),
+            reason: String::new(),
+            description: String::new(),
+            icon: String::new(),
+            popup: String::new(),
+            permissions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_extension_answers_to_all_three_of_its_names() {
+        // Each of these reaches `find` in the shipped app: the page sends the display name, an
+        // older settings file holds the folder name, and this side stores the copy name.
+        let list = vec![named("my-copy", "My Folder", "My Display Name")];
+        for asked in ["my-copy", "My Folder", "My Display Name"] {
+            let found = super::find(&list, asked).expect(asked);
+            assert_eq!(found.key, "my-copy", "for {asked:?}");
+        }
+        assert!(super::find(&list, "nothing").is_err());
+        assert!(
+            super::find(&list, "").is_err(),
+            "an empty name is not a match"
+        );
+    }
+
+    #[test]
+    fn two_extensions_sharing_a_display_name_are_not_guessed_between() {
+        // The bug this guards: the switch stored the display name, so one string matched both
+        // and switching one off removed both. The copy name is unique, so a caller that uses it
+        // always gets one answer; a caller that uses the shared display name is told to be exact
+        // rather than being given whichever came first.
+        let list = vec![
+            named("folder-a", "folder-a", "Same Name"),
+            named("folder-b", "folder-b", "Same Name"),
+        ];
+        assert_eq!(super::find(&list, "folder-a").expect("a").key, "folder-a");
+        assert_eq!(super::find(&list, "folder-b").expect("b").key, "folder-b");
+
+        let err = super::find(&list, "Same Name").expect_err("must refuse");
+        assert!(err.contains("2 extensions"), "got: {err}");
+    }
+
+    #[test]
+    fn a_display_name_may_equal_another_extensions_copy_name() {
+        // The one genuine ambiguity, and the reason `find` tries the exact copy name first: a
+        // caller that passes a key must get that extension, even if some other extension is
+        // displayed under the same text.
+        let list = vec![
+            named("alpha", "folder-one", "alpha"),
+            named("beta", "folder-two", "Something Else"),
+        ];
+        let found = super::find(&list, "alpha").expect("resolved");
+        assert_eq!(found.key, "alpha", "the copy name wins over a display name");
+    }
+
+    #[test]
+    fn the_identity_is_the_copy_name_and_is_not_sent_to_the_page() {
+        // `key` is derived from the folder, not from the manifest, because the manifest name
+        // is prose that two extensions may share - measured: two folders with the same manifest
+        // name could not be told apart and switching one off removed both.
+        let root = std::env::temp_dir().join("mix-ext-key");
+        let _ = std::fs::remove_dir_all(&root);
+        let crx = root.join("crx");
+        std::fs::create_dir_all(crx.join("Folder One")).unwrap();
+        std::fs::write(
+            crx.join("Folder One").join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Display Name","version":"1.0"}"#,
+        )
+        .unwrap();
+
+        let dirs = crate::paths::AppDirs::for_test(root);
+        let found = super::scan(&dirs, &[]);
+        let entry = found
+            .iter()
+            .find(|e| e.source == "Folder One")
+            .expect("listed");
+        assert_eq!(
+            entry.key, "Folder-One",
+            "the key is the copy directory name"
+        );
+        assert_eq!(entry.name, "Display Name", "the display name is untouched");
+
+        // And it stays out of the json, because the page has no use for it and adding a field
+        // would be a change to a shape 101 call sites read.
+        let json = serde_json::to_string(entry).expect("serialize");
+        assert!(
+            !json.contains("\"key\""),
+            "key must not reach the page: {json}"
+        );
+        assert!(json.contains("\"name\":\"Display Name\""));
     }
 
     #[test]

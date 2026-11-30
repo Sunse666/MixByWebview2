@@ -456,17 +456,35 @@ pub async fn extension_set(
 ) -> Result<(), AppError> {
     let _ = dir;
     require_trusted(&webview)?;
+    // Resolved to the copy name first, because that is the only name that identifies one
+    // extension. The page sends the manifest's display name, and two extensions may share one -
+    // measured, switching one off removed both because the stored value could only be a string
+    // that matched each of them.
+    let target = match crate::extensions::find(&state.extensions, &name) {
+        Ok(ext) => ext.key.clone(),
+        Err(err) => {
+            crate::logging::warn(&format!("extension set {name:?}: {err}"));
+            return Err(AppError::new("extension", err));
+        }
+    };
     {
+        let known = state.extensions.clone();
         let mut settings = state.settings.write();
-        settings.disabled_extensions.retain(|entry| entry != &name);
+        // Removed by identity, not by string: an older list holds a display name, so comparing
+        // strings would leave that entry behind and the extension would stay off.
+        settings.disabled_extensions.retain(|entry| {
+            crate::extensions::find(&known, entry)
+                .map(|ext| ext.key != target)
+                .unwrap_or(true)
+        });
         if !enabled {
-            settings.disabled_extensions.push(name.clone());
+            settings.disabled_extensions.push(target.clone());
         }
         settings
             .save(&state.dirs.settings_file)
             .map_err(|err| AppError::new("settings", err.to_string()))?;
     }
-    crate::logging::info(&format!("extension {name} enabled={enabled}"));
+    crate::logging::info(&format!("extension {target} enabled={enabled}"));
     if enabled {
         request_extension_reset(&state);
     }
@@ -474,26 +492,46 @@ pub async fn extension_set(
     let window = webview.window();
     let label = selected_label(&state, &window);
     if let Some(page) = app.get_webview(&label) {
+        // What the extension is called, resolved once above: the folder it came from is what the
+        // drop folder can be searched by, and its manifest name is what the browser reports.
+        let (source, display) = crate::extensions::find(&state.extensions, &name)
+            .map(|ext| (ext.source.clone(), ext.name.clone()))
+            .unwrap_or_else(|_| (target.clone(), name.clone()));
         if enabled {
             // The copy is gone while it is switched off, so it has to be put back before the
-            // browser can be given a folder. `dir` from the page is where it will live; the
-            // source is re-copied from the drop folder, because turning a switch back on is
-            // the reader asking for the extension, not for a path.
-            match crate::extensions::restore_one(&state.dirs, &name) {
+            // browser can be given a folder. The source is re-copied from the drop folder,
+            // because turning a switch back on is the reader asking for the extension, not for
+            // a path.
+            match crate::extensions::restore_one(&state.dirs, &source) {
                 Ok(path) => {
                     let _ = crate::ext_live::add(&page, &path.display().to_string());
                 }
                 Err(err) => {
-                    crate::logging::warn(&format!("extension {name}: cannot restore: {err}"));
+                    crate::logging::warn(&format!("extension {target}: cannot restore: {err}"));
                     extensions_changed(&app);
                     return Err(AppError::new("extension", err));
                 }
             }
-        } else if let Some(entry) = crate::ext_live::list(&page)
-            .into_iter()
-            .find(|live| live.name == name)
-        {
-            let _ = crate::ext_live::set_enabled(&page, &entry.id, false);
+        } else {
+            // The browser reports extensions by display name only, so two extensions sharing one
+            // cannot be told apart here. Acting on the single match, and leaving both alone when
+            // there are two, is the honest choice: guessing would switch off the wrong one. The
+            // setting written above is by copy name, so the next start still gets it right.
+            let matches: Vec<_> = crate::ext_live::list(&page)
+                .into_iter()
+                .filter(|live| live.name == display)
+                .collect();
+            match matches.len() {
+                1 => {
+                    let _ = crate::ext_live::set_enabled(&page, &matches[0].id, false);
+                }
+                0 => {}
+                _ => crate::logging::warn(&format!(
+                    "extension {target}: {} loaded extensions share the name {display:?}; \
+                     it stays running until the next start",
+                    matches.len()
+                )),
+            }
         }
     }
     extensions_changed(&app);
