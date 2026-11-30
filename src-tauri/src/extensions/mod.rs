@@ -210,10 +210,24 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
         } else {
             String::new()
         };
-        if disabled
+        // `answers_to` rather than `find`, and the difference is deliberate. This is a list
+        // being replayed, not a reader clicking: a display name that two extensions share means
+        // both were off, so both stay off - which is what the build that wrote that entry did
+        // too. Refusing to guess is right for a click, where the wrong guess acts on an
+        // extension the reader did not mean; it is wrong here, where "off" was already the
+        // state of everything that name matched.
+        let asking = disabled
             .iter()
-            .any(|asked| answers_to(&slug(&label), &label, &display, asked))
-        {
+            .find(|asked| answers_to(&slug(&label), &label, &display, asked))
+            .cloned();
+        if let Some(asked) = asking {
+            if asked != slug(&label) {
+                // Worth a line: it tells a reader with two same-named extensions why both went
+                // away, and which entry in the list was responsible.
+                crate::logging::info(&format!(
+                    "extension {label}: off because the list says {asked:?}"
+                ));
+            }
             crate::logging::info(&format!("extension {label}: off, not copied"));
             let _ = std::fs::remove_dir_all(&target);
             let manifest = if is_unpacked {
@@ -1046,6 +1060,34 @@ mod tests {
         ];
         let found = super::find(&list, "alpha").expect("resolved");
         assert_eq!(found.key, "alpha", "the copy name wins over a display name");
+    }
+
+    #[test]
+    fn a_disabled_list_entry_switches_off_every_extensions_it_names() {
+        // `scan` replays the list; it does not guess on a reader's behalf. A display name two
+        // extensions share means both were off, so both stay off - the same outcome the build
+        // that wrote such an entry produced. (A *click* is a different question, and `find`
+        // refuses it: acting on the wrong extension is worse than saying it is ambiguous.)
+        let root = std::env::temp_dir().join("mix-ext-shared-off");
+        let _ = std::fs::remove_dir_all(&root);
+        let crx = root.join("crx");
+        for name in ["dup-a", "dup-b"] {
+            std::fs::create_dir_all(crx.join(name)).unwrap();
+            std::fs::write(
+                crx.join(name).join("manifest.json"),
+                r#"{"manifest_version":3,"name":"Dup","version":"1.0"}"#,
+            )
+            .unwrap();
+        }
+
+        let dirs = crate::paths::AppDirs::for_test(root);
+        let found = super::scan(&dirs, &["Dup".to_string()]);
+        assert_eq!(found.len(), 2);
+        for entry in &found {
+            assert_eq!(entry.status, Status::Off, "{} must be off", entry.source);
+        }
+        assert!(!dirs.extensions.join("dup-a").exists());
+        assert!(!dirs.extensions.join("dup-b").exists());
     }
 
     #[test]
