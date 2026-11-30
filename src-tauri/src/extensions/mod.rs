@@ -47,7 +47,14 @@ struct Manifest {
 /// content script: it still set its marker after its source was deleted.
 pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
     let Ok(entries) = std::fs::read_dir(&dirs.crx) else {
-        remove_orphans(&dirs.extensions, &[]);
+        // Nothing is removed here. An unreadable drop folder means "which copies have no
+        // source?" was not answered, and `remove_orphans` with an empty keep list answers it by
+        // deleting every copy - measured: dropping a file in place of the folder left the load
+        // folder empty, so every installed extension was gone. Keeping copies when the source
+        // cannot be read is the recoverable mistake; deleting them is not.
+        crate::logging::warn(
+            "the extension drop folder cannot be read; leaving the installed copies alone",
+        );
         return Vec::new();
     };
 
@@ -857,6 +864,35 @@ mod tests {
             "an off extension must name the folder it will be put back into"
         );
         assert!(entry.dir.ends_with("switched"), "got {}", entry.dir);
+    }
+
+    #[test]
+    fn an_unreadable_drop_folder_does_not_delete_every_copy() {
+        // `remove_orphans(extensions, &[])` with an empty keep list deletes all of them, and
+        // that is what ran when the drop folder could not be read - measured: replacing `crx/`
+        // with a file left the load folder empty, so every installed extension vanished.
+        let root = std::env::temp_dir().join("mix-ext-unreadable-drop");
+        let _ = std::fs::remove_dir_all(&root);
+        let extensions = root.join("extensions");
+        std::fs::create_dir_all(extensions.join("keeper")).unwrap();
+        std::fs::write(
+            extensions.join("keeper").join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Keeper","version":"1.0"}"#,
+        )
+        .unwrap();
+        // A file where the drop folder should be: `read_dir` fails on it.
+        std::fs::write(root.join("crx"), b"not a folder").unwrap();
+
+        let dirs = crate::paths::AppDirs::for_test(root);
+        let found = super::scan(&dirs, &[]);
+        assert!(
+            found.is_empty(),
+            "nothing can be listed from an unreadable folder"
+        );
+        assert!(
+            extensions.join("keeper").join("manifest.json").exists(),
+            "copies must be left alone when the source cannot be read"
+        );
     }
 
     #[test]
