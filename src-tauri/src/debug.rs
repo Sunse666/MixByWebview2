@@ -148,7 +148,7 @@ pub fn install(app: &mut tauri::App) {
                     state
                         .extensions
                         .iter()
-                        .find(|ext| ext.status == "loaded")
+                        .find(|ext| ext.status == crate::extensions::Status::Loaded)
                         .map(|ext| ext.name.clone())
                 };
                 let Some(name) = name else {

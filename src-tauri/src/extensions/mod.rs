@@ -4,6 +4,47 @@ use crate::paths::AppDirs;
 use serde::Serialize;
 use std::path::Path;
 
+/// Where an extension stands, as a value rather than a string this side compares by hand.
+///
+/// The page reads it as text - `status` is `"loaded"`, `"off"`, `"skipped"` or `"error"`, which
+/// is exactly what a string spelled by hand produced - so this changes nothing on the wire. It
+/// stops the inside from comparing string literals in three places, which is the kind of thing
+/// that goes wrong quietly: a typo in one of them is a comparison that is silently never true.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// The copy is in place and the browser can load it.
+    Loaded,
+    /// Switched off: the copy was removed on purpose, the source is still in the drop folder.
+    Off,
+    /// A manifest version WebView2 will not take.
+    Skipped,
+    /// The install or the manifest check failed.
+    Error,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Loaded => "loaded",
+            Status::Off => "off",
+            Status::Skipped => "skipped",
+            Status::Error => "error",
+        }
+    }
+}
+
+impl std::fmt::Display for Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for Status {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ExtInfo {
     /// The identity of this extension: the name of its copy under `extensions/`.
@@ -31,8 +72,8 @@ pub struct ExtInfo {
     pub dir: String,
     /// Original file name in crx/.
     pub source: String,
-    /// loaded | skipped | error
-    pub status: String,
+    /// See [`Status`]; serialised back to `"loaded" | "off" | "skipped" | "error"`.
+    pub status: Status,
     pub reason: String,
     pub description: String,
     /// data: url of the toolbar icon, empty when the manifest has none.
@@ -132,7 +173,7 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
                 manifest_version: manifest.manifest_version,
                 dir: String::new(),
                 source: label,
-                status: "error".into(),
+                status: Status::Error,
                 reason,
                 description: manifest.description.clone(),
                 icon: String::new(),
@@ -197,7 +238,7 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
                 // folder to name either way.
                 dir: target.display().to_string(),
                 source: label.clone(),
-                status: "off".into(),
+                status: Status::Off,
                 reason: "switched off".into(),
                 description: manifest.description.clone(),
                 icon: String::new(),
@@ -253,7 +294,7 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
                     manifest_version: 0,
                     dir: target.display().to_string(),
                     source: label,
-                    status: "error".into(),
+                    status: Status::Error,
                     reason: err,
                     description: String::new(),
                     icon: String::new(),
@@ -336,19 +377,19 @@ fn remove_orphans(extensions_dir: &Path, keep: &[String]) {
 
 /// Unpacked folders are used as-is: copy only when the source is newer, so the
 /// user can keep editing their own copy.
-fn install_dir(source: &Path, target: &Path) -> Result<(Manifest, String, String), String> {
+fn install_dir(source: &Path, target: &Path) -> Result<(Manifest, Status, String), String> {
     let manifest = read_manifest(source)?;
     if manifest.manifest_version == 3 {
         if !is_fresh(source, target) {
             copy_tree(source, target)?;
         }
-        Ok((manifest, "loaded".into(), String::new()))
+        Ok((manifest, Status::Loaded, String::new()))
     } else {
         let reason = format!(
             "Manifest V{} is not supported by WebView2; convert it to a userscript",
             manifest.manifest_version
         );
-        Ok((manifest, "skipped".into(), reason))
+        Ok((manifest, Status::Skipped, reason))
     }
 }
 
@@ -485,7 +526,7 @@ fn copy_dir(from: &Path, to: &Path, budget: &mut Budget, depth: usize) -> Result
     Ok(())
 }
 
-fn install_crx(source: &Path, target: &Path) -> Result<(Manifest, String, String), String> {
+fn install_crx(source: &Path, target: &Path) -> Result<(Manifest, Status, String), String> {
     // Before the read, not after: the point is not to hold it in memory at all.
     crx::check_size(source)?;
     let bytes = std::fs::read(source).map_err(|err| format!("cannot read file: {err}"))?;
@@ -518,13 +559,13 @@ fn install_crx(source: &Path, target: &Path) -> Result<(Manifest, String, String
         .map_err(|err| format!("cannot move the extension into place: {err}"))?;
 
     if manifest.manifest_version == 3 {
-        Ok((manifest, "loaded".into(), String::new()))
+        Ok((manifest, Status::Loaded, String::new()))
     } else {
         let reason = format!(
             "Manifest V{} is not supported by WebView2; convert it to a userscript",
             manifest.manifest_version
         );
-        Ok((manifest, "skipped".into(), reason))
+        Ok((manifest, Status::Skipped, reason))
     }
 }
 
@@ -778,7 +819,7 @@ fn slug(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_fresh, slug, ExtInfo};
+    use super::{is_fresh, slug, ExtInfo, Status};
     use std::path::PathBuf;
 
     #[test]
@@ -935,7 +976,7 @@ mod tests {
             .iter()
             .find(|e| e.source == "switched")
             .expect("listed");
-        assert_eq!(entry.status, "off");
+        assert_eq!(entry.status, Status::Off);
         assert!(
             !entry.dir.is_empty(),
             "an off extension must name the folder it will be put back into"
@@ -952,7 +993,7 @@ mod tests {
             manifest_version: 3,
             dir: String::new(),
             source: source.to_string(),
-            status: "loaded".to_string(),
+            status: Status::Loaded,
             reason: String::new(),
             description: String::new(),
             icon: String::new(),
@@ -1005,6 +1046,17 @@ mod tests {
         ];
         let found = super::find(&list, "alpha").expect("resolved");
         assert_eq!(found.key, "alpha", "the copy name wins over a display name");
+    }
+
+    #[test]
+    fn every_status_serialises_to_the_text_the_page_already_reads() {
+        // The page compares these strings, so the enum must not change the wire format. It is
+        // the whole reason this refactor touches no frontend code.
+        let as_json = |status: Status| serde_json::to_string(&status).expect("serialize");
+        assert_eq!(as_json(Status::Loaded), "\"loaded\"");
+        assert_eq!(as_json(Status::Off), "\"off\"");
+        assert_eq!(as_json(Status::Skipped), "\"skipped\"");
+        assert_eq!(as_json(Status::Error), "\"error\"");
     }
 
     #[test]
@@ -1104,7 +1156,7 @@ mod tests {
             .iter()
             .find(|e| e.source == "dirfail")
             .expect("listed");
-        assert_eq!(entry.status, "error", "got {}", entry.status);
+        assert_eq!(entry.status, Status::Error, "got {}", entry.status);
 
         assert!(
             extensions.join("dirfail").join("ok.txt").exists(),
@@ -1143,7 +1195,7 @@ mod tests {
         let dirs = crate::paths::AppDirs::for_test(root);
         let found = super::scan(&dirs, &[]);
         let entry = found.iter().find(|e| e.source == "keeper").expect("listed");
-        assert_eq!(entry.status, "error");
+        assert_eq!(entry.status, Status::Error);
 
         assert!(
             extensions.join("keeper").join("manifest.json").exists(),
@@ -1257,7 +1309,8 @@ mod tests {
                 .find(|e| e.source == "my ext folder")
                 .unwrap_or_else(|| panic!("not listed for {spelling:?}"));
             assert_eq!(
-                entry.status, "off",
+                entry.status,
+                Status::Off,
                 "{spelling:?} must switch it off, got {}",
                 entry.status
             );

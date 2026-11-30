@@ -390,7 +390,7 @@ fn reconcile(state: &AppState, listed: &[crate::ext_live::LiveExtension]) {
     let stuck: Vec<String> = state
         .extensions
         .iter()
-        .filter(|ext| ext.status == "loaded")
+        .filter(|ext| ext.status == crate::extensions::Status::Loaded)
         .filter(|ext| !switched_off.contains(&ext.name))
         .filter(|ext| {
             listed

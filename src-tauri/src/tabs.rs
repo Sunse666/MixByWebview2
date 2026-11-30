@@ -317,7 +317,9 @@ pub struct WebviewOpts {
 
 impl WebviewOpts {
     pub fn for_dirs(dirs: &AppDirs, extensions: &[crate::extensions::ExtInfo]) -> Self {
-        let any_loaded = extensions.iter().any(|ext| ext.status == "loaded");
+        let any_loaded = extensions
+            .iter()
+            .any(|ext| ext.status == crate::extensions::Status::Loaded);
         Self {
             tab_data_dir: Some(dirs.profile.clone()),
             ui_data_dir: Some(dirs.profile.clone()),
