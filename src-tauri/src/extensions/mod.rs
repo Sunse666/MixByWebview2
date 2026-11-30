@@ -151,6 +151,32 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
         .and_then(|stem| stem.to_str())
         .unwrap_or("extension")
         .to_string();
+        // A source named after a Windows device cannot be read at all: `con/manifest.json`
+        // opens the console, and the reader gets "manifest.json is not valid JSON: key must be
+        // a string". Saying so is the only useful thing to do with it - `slug` gives the copy a
+        // suffix so a device name does not reach the load folder, but the source itself is
+        // still unreadable.
+        if is_device_name(&label) {
+            let reason = format!(
+                "{label:?} is a Windows device name and cannot be used as a folder; rename it"
+            );
+            crate::logging::warn(&format!("extension {label}: {reason}"));
+            found.push(ExtInfo {
+                key: slug(&label),
+                name: label.clone(),
+                version: String::new(),
+                manifest_version: 0,
+                dir: String::new(),
+                source: label,
+                status: Status::Error,
+                reason,
+                description: String::new(),
+                icon: String::new(),
+                popup: String::new(),
+                permissions: Vec::new(),
+            });
+            continue;
+        }
         let target = dirs.extensions.join(slug(&label));
         // Two sources can name the same copy, and the comparison has to be case-insensitive
         // because Windows paths are. `slug` keeps the case it was given, so `Case-A` and
@@ -817,7 +843,31 @@ pub fn find<'a>(extensions: &'a [ExtInfo], asked: &str) -> Result<&'a ExtInfo, S
     }
 }
 
+/// The Windows device names, which cannot be used as a file or folder name.
+///
+/// `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9` and `LPT1`-`LPT9` are names of devices, not of
+/// things on disk, and the rule is not relaxed by having an extension: `con.txt` is the console
+/// too. Measured, a drop folder containing a directory named `con` gave
+/// `manifest.json is not valid JSON: key must be a string` - the `read` had opened the console
+/// device rather than the file - and a copy directory named `aux` could not be deleted
+/// afterwards (`Access is denied`), so it stayed in the load folder for good.
+const DEVICE_NAMES: [&str; 22] = [
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// Whether this name would address a device rather than a path.
+fn is_device_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    // Everything before the first dot, because `nul.bak` is still the device.
+    let stem = lower.split('.').next().unwrap_or(&lower);
+    DEVICE_NAMES.contains(&stem)
+}
+
 /// Folder name for an unpacked extension: alphanumerics, dash and underscore only.
+///
+/// A name that would be a device - `con`, `nul`, `com1` - gets a suffix, because a copy
+/// directory with one of those names cannot be created or removed like an ordinary one.
 fn slug(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -829,10 +879,14 @@ fn slug(input: &str) -> String {
     }
     out.truncate(64);
     if out.trim_matches('-').is_empty() {
-        "extension".into()
-    } else {
-        out
+        return "extension".into();
     }
+    if is_device_name(&out) {
+        // The suffix is checked again: a truncated name could end in `-` and become another
+        // device word only by accident, which is not worth special-casing further.
+        return format!("{out}-ext");
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1064,6 +1118,58 @@ mod tests {
         ];
         let found = super::find(&list, "alpha").expect("resolved");
         assert_eq!(found.key, "alpha", "the copy name wins over a display name");
+    }
+
+    #[test]
+    fn a_windows_device_name_is_not_a_folder_name() {
+        // Measured before the guard: a drop folder containing a directory named `con` produced
+        // `manifest.json is not valid JSON: key must be a string` - the read had opened the
+        // console device - and a copy directory named `aux` could not be removed afterwards
+        // (`Access is denied`), so it stayed in the load folder for good.
+        for device in ["con", "CON", "nul", "aux", "prn", "com1", "LPT9", "nul.bak"] {
+            assert!(
+                super::is_device_name(device),
+                "{device:?} must be recognised as a device"
+            );
+        }
+        for ordinary in ["console", "null", "auxiliary", "com10", "con-ext", "mycon"] {
+            assert!(
+                !super::is_device_name(ordinary),
+                "{ordinary:?} is not a device"
+            );
+        }
+
+        // And the copy name never lands on one, because a directory with that name cannot be
+        // created or deleted like an ordinary one.
+        for device in ["con", "nul", "aux", "com1"] {
+            let copy = slug(device);
+            assert!(
+                !super::is_device_name(&copy),
+                "slug({device:?}) produced a device name: {copy}"
+            );
+            assert_eq!(copy, format!("{device}-ext"));
+        }
+        // Ordinary names are untouched, so existing copies keep their paths.
+        assert_eq!(slug("uBlock-Origin"), "uBlock-Origin");
+    }
+
+    #[test]
+    fn a_device_named_source_is_refused_with_a_reason() {
+        let root = std::env::temp_dir().join("mix-ext-device");
+        let _ = std::fs::remove_dir_all(&root);
+        let crx = root.join("crx");
+        std::fs::create_dir_all(crx.join("con")).unwrap();
+        std::fs::write(crx.join("con").join("manifest.json"), b"{}").unwrap();
+
+        let dirs = crate::paths::AppDirs::for_test(root);
+        let found = super::scan(&dirs, &[]);
+        let entry = found.iter().find(|e| e.source == "con").expect("listed");
+        assert_eq!(entry.status, Status::Error);
+        assert!(entry.reason.contains("device name"), "got {}", entry.reason);
+        assert!(
+            !dirs.extensions.join("con").exists(),
+            "nothing may be written to a device name"
+        );
     }
 
     #[test]
