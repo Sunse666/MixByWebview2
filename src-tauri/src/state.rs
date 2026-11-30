@@ -174,10 +174,12 @@ pub struct Settings {
     /// Sites that are translated as soon as they load, by host, without `www.`.
     pub translate_hosts: Vec<String>,
     /// Extensions that must not load at all; takes effect on the next start.
+    ///
+    /// Holds `ExtInfo::key` values - copy directory names - for anything this build wrote.
+    /// Values written by an earlier build hold the manifest's display name; `extensions::find`
+    /// accepts either, so an old list keeps working and is upgraded the next time the reader
+    /// touches that switch.
     pub disabled_extensions: Vec<String>,
-    /// Last state the browser confirmed for an extension, by folder.
-    #[serde(default)]
-    pub extension_state: std::collections::BTreeMap<String, bool>,
 
     pub translate_to: String,
     /// A search template with %s; wins over search_engine when set.
@@ -454,7 +456,6 @@ impl Default for Settings {
             hidden_extensions: Vec::new(),
             translate_hosts: Vec::new(),
             disabled_extensions: Vec::new(),
-            extension_state: std::collections::BTreeMap::new(),
             translate_to: "zh".into(),
             gestures: true,
             super_drag: true,
@@ -924,6 +925,21 @@ mod tests {
         let settings = Settings::load(&file);
         assert!(settings.toolbar.iter().any(|id| id == "zoom"));
         assert!(!settings.toolbar.iter().any(|id| id == "find"));
+    }
+
+    #[test]
+    fn a_file_written_by_a_build_that_still_had_extension_state_loads() {
+        // `extension_state` was removed: it was written on every extension switch and never
+        // read by anything. A file from a build that still wrote it has to keep loading, and the
+        // disabled list beside it has to survive - otherwise removing a dead field would
+        // silently re-enable extensions the reader had switched off.
+        let file = write(
+            "mix-settings-old-extension-state",
+            r#"{"schema_version":1,"disabled_extensions":["Some Name"],
+                "extension_state":{"abc":true},"translate_to":"zh"}"#,
+        );
+        let settings = Settings::load(&file);
+        assert_eq!(settings.disabled_extensions, vec!["Some Name".to_string()]);
     }
 
     #[test]

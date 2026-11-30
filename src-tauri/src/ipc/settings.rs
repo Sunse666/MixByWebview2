@@ -159,13 +159,13 @@ pub async fn sidebar_resize(
 
 /// Fields the ui may not write: they belong to the app, not to a setting.
 ///
-/// The chrome strip measures its own height, the extension state is reconciled against
-/// what the browser confirms at runtime, and a reset request is a one-shot instruction
-/// the app clears itself. `download_dir` is a path, and comes from a file dialog.
-const PROTECTED: [&str; 5] = [
+/// The chrome strip measures its own height, and a reset request is a one-shot instruction the
+/// app clears itself. `download_dir` is a path and comes from a file dialog. The field that
+/// used to be here for extension state is gone: it was written on every switch and never read,
+/// so nothing depended on it.
+const PROTECTED: [&str; 4] = [
     "schema_version",
     "chrome_height",
-    "extension_state",
     "reset_extensions",
     "download_dir",
 ];

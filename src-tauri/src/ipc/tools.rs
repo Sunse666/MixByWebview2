@@ -428,15 +428,6 @@ fn request_extension_reset(state: &AppState) {
     }
 }
 
-/// Remembers the state the browser confirmed for each extension.
-fn remember_extension_state(state: &AppState, dir: &str, enabled: bool) {
-    let mut settings = state.settings.write();
-    settings.extension_state.insert(dir.to_string(), enabled);
-    if let Err(err) = settings.save(&state.dirs.settings_file) {
-        crate::logging::warn(&format!("cannot save extension state: {err}"));
-    }
-}
-
 /// Switches one extension off or on by taking its folder away or putting it back.
 ///
 /// `dir` is accepted and ignored: the page sends where it thinks the copy lives, but the copy
@@ -564,12 +555,10 @@ pub async fn extension_add(
     let result = match crate::ext_live::add(&page, &dir) {
         Ok(true) => {
             crate::logging::info(&format!("extension add {dir}: enabled"));
-            remember_extension_state(&state, &dir, true);
             Ok("enabled".to_string())
         }
         Ok(false) => {
             crate::logging::warn(&format!("extension add {dir}: added but still off"));
-            remember_extension_state(&state, &dir, false);
             request_extension_reset(&state);
             Err(AppError::new(
                 "extension",
@@ -606,10 +595,11 @@ pub async fn extension_live_set(
     };
     let ok = crate::ext_live::set_enabled(&webview, &id, enabled);
     crate::logging::info(&format!("extension {id} enabled={enabled}: {ok}"));
+    // `dir` is accepted and unused: this command addresses an extension by the runtime id, and
+    // the copy name is what the persistent list is keyed on. Kept in the signature so a page
+    // that still sends it is not refused - `check-args.mjs` checks the wire format both ways.
+    let _ = dir;
     if ok {
-        if let Some(dir) = dir {
-            remember_extension_state(&state, &dir, enabled);
-        }
         extensions_changed(&app);
     }
     Ok(ok)
