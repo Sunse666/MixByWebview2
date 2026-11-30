@@ -163,15 +163,21 @@ async function boot() {
 
     const bar = document.createElement("button");
     bar.className = "button";
+    // Keyed on the copy name, with the display name still accepted for a list an older build
+    // wrote: two extensions may share a display name, and storing that made hiding one hide
+    // both - the same fault the disabled list had.
+    const myKeys = [ext.key, ext.name].filter(Boolean);
+    const isHidden = () => myKeys.some((one) => hidden.has(one));
     const syncBar = () => {
-      bar.textContent = hidden.has(ext.name) ? t("Show in the toolbar") : t("Hide from the toolbar");
+      bar.textContent = isHidden() ? t("Show in the toolbar") : t("Hide from the toolbar");
     };
     syncBar();
     bar.addEventListener("click", async () => {
-      if (hidden.has(ext.name)) hidden.delete(ext.name);
-      else hidden.add(ext.name);
+      const next = new Set(hidden);
+      if (isHidden()) for (const one of myKeys) next.delete(one);
+      else next.add(ext.key || ext.name);
       syncBar();
-      await invoke("settings_set", { patch: { hidden_extensions: [...hidden] } }).catch(() => {});
+      await invoke("settings_set", { patch: { hidden_extensions: [...next] } }).catch(() => {});
     });
     actions.append(bar);
 

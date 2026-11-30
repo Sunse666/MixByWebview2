@@ -63,7 +63,12 @@ pub struct ExtInfo {
     ///
     /// It is derived from `source` by `slug`, which is what the copy directory is actually
     /// called, so it is also the name the orphan check and the freshness check need.
-    #[serde(skip)]
+    ///
+    /// Sent to the page, because the page needs a stable name too: `hidden_extensions` is a
+    /// list of extension names, and storing the display name made hiding one of two
+    /// same-named extensions hide both - the same fault the disabled list had. An older page
+    /// that ignores the field keeps working, and an older list holding display names still
+    /// resolves through [`find`].
     pub key: String,
     pub name: String,
     pub version: String,
@@ -1121,6 +1126,42 @@ mod tests {
     }
 
     #[test]
+    fn hiding_one_of_two_same_named_extensions_needs_a_name_they_do_not_share() {
+        // `hidden_extensions` is a list of names, and the page stored the display name - so
+        // hiding one extension of two that shared a name tucked both out of the toolbar. The
+        // list holds copy names now, and a list from an older build still reads correctly
+        // because both spellings are accepted.
+        let list = [
+            named("folder-a", "folder-a", "Same Name"),
+            named("folder-b", "folder-b", "Same Name"),
+        ];
+        let hidden: &[&str] = &["folder-a"];
+
+        let shown: Vec<&str> = list
+            .iter()
+            .filter(|ext| !hidden.contains(&ext.key.as_str()))
+            .map(|ext| ext.key.as_str())
+            .collect();
+        assert_eq!(
+            shown,
+            vec!["folder-b"],
+            "only the other one stays in the toolbar"
+        );
+
+        // A list written by an older build names the display name; both then count as hidden,
+        // which is what that build did and is not made worse.
+        let legacy: &[&str] = &["Same Name"];
+        let shown_legacy: Vec<&str> = list
+            .iter()
+            .filter(|ext| {
+                !(legacy.contains(&ext.key.as_str()) || legacy.contains(&ext.name.as_str()))
+            })
+            .map(|ext| ext.key.as_str())
+            .collect();
+        assert!(shown_legacy.is_empty());
+    }
+
+    #[test]
     fn a_windows_device_name_is_not_a_folder_name() {
         // Measured before the guard: a drop folder containing a directory named `con` produced
         // `manifest.json is not valid JSON: key must be a string` - the read had opened the
@@ -1268,7 +1309,7 @@ mod tests {
     }
 
     #[test]
-    fn the_identity_is_the_copy_name_and_is_not_sent_to_the_page() {
+    fn the_identity_is_the_copy_name_and_the_page_gets_it() {
         // `key` is derived from the folder, not from the manifest, because the manifest name
         // is prose that two extensions may share - measured: two folders with the same manifest
         // name could not be told apart and switching one off removed both.
@@ -1294,12 +1335,13 @@ mod tests {
         );
         assert_eq!(entry.name, "Display Name", "the display name is untouched");
 
-        // And it stays out of the json, because the page has no use for it and adding a field
-        // would be a change to a shape 101 call sites read.
+        // The page needs it too: `hidden_extensions` is a list of names, and storing the display
+        // name made hiding one of two same-named extensions hide both - the same fault the
+        // disabled list had. An added field is backward compatible; an older page ignores it.
         let json = serde_json::to_string(entry).expect("serialize");
         assert!(
-            !json.contains("\"key\""),
-            "key must not reach the page: {json}"
+            json.contains("\"key\":\"Folder-One\""),
+            "key must reach the page: {json}"
         );
         assert!(json.contains("\"name\":\"Display Name\""));
     }

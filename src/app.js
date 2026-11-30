@@ -1241,7 +1241,10 @@ async function renderToolbar(extensions) {
 
   const hidden = new Set(settings.hidden_extensions || []);
   for (const ext of (extensions || []).filter((item) => item.status === "loaded" && item.icon)) {
-    if (hidden.has(ext.name)) continue;
+    // Either name hides it: the copy name is what this build writes, the display name is what a
+    // list from an older build holds. Checking only the display name hid every extension that
+    // shared it, not the one the reader chose.
+    if (hidden.has(ext.key) || hidden.has(ext.name)) continue;
     const button = document.createElement("button");
     button.className = "tool-btn ext-btn";
     button.title = ext.version ? `${ext.name} ${ext.version}` : ext.name;

@@ -664,7 +664,7 @@ async function bootAppMenu() {
       emptyNote(list, "No extensions loaded. Drop an MV3 extension into crx/ and restart.");
     }
     for (const ext of loaded) {
-      const shown = !hidden.has(ext.name);
+      const shown = !(hidden.has(ext.key) || hidden.has(ext.name));
       entryRow(list, {
         icon: ext.icon || null,
         label: ext.version ? `${ext.name} ${ext.version}` : ext.name,
@@ -674,8 +674,12 @@ async function bootAppMenu() {
         // page makes, and the column redraws so the tick follows the pointer's click.
         onPick: async () => {
           const next = new Set(hidden);
-          if (next.has(ext.name)) next.delete(ext.name);
-          else next.add(ext.name);
+          if (next.has(ext.key) || next.has(ext.name)) {
+            next.delete(ext.key);
+            next.delete(ext.name);
+          } else {
+            next.add(ext.key || ext.name);
+          }
           await invoke("settings_set", { patch: { hidden_extensions: [...next] } });
           const again = [...appMenu.querySelectorAll(".row")].find(
             (row) => row.dataset.sub !== undefined && row.dataset.sub === openSub?.dataset.for,
@@ -916,7 +920,7 @@ async function bootAppMenu() {
       }
 
       for (const ext of loaded) {
-        const shown = !hidden.has(ext.name);
+        const shown = !(hidden.has(ext.key) || hidden.has(ext.name));
         const item = document.createElement("button");
         item.className = "row";
         const icon = document.createElement("span");
@@ -1031,11 +1035,17 @@ async function bootAppMenu() {
       }
       const hidden = new Set(settings.hidden_extensions || []);
       for (const ext of loaded) {
-        const shown = !hidden.has(ext.name);
+        const shown = !(hidden.has(ext.key) || hidden.has(ext.name));
         row(shown ? "\u2611" : "\u2610", ext.name, "", async () => {
+          // Keyed on the copy name, with the display name accepted for a list an older build
+          // wrote: two extensions may share a display name, and storing that tucked both away.
           const next = new Set(settings.hidden_extensions || []);
-          if (next.has(ext.name)) next.delete(ext.name);
-          else next.add(ext.name);
+          if (next.has(ext.key) || next.has(ext.name)) {
+            next.delete(ext.key);
+            next.delete(ext.name);
+          } else {
+            next.add(ext.key || ext.name);
+          }
           await invoke("settings_set", { patch: { hidden_extensions: [...next] } });
           render("toolbar");
         });
