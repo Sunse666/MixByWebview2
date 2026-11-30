@@ -371,12 +371,32 @@ fn is_fresh(source: &Path, target: &Path) -> bool {
     true
 }
 
+/// Replaces the copy with a fresh one, without ever leaving it half written.
+///
+/// The previous copy is only removed once a complete replacement has been built beside it.
+/// Building in place meant a copy that failed part way - too large, a read error, a link that
+/// could not be followed - left the extension folder empty or half filled: measured, a folder
+/// holding a 600 MB file left `extensions/dirfail/` with zero entries and the extension gone,
+/// while the log said only `extension folder is too large`.
 fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
-    if target.exists() {
-        std::fs::remove_dir_all(target).map_err(|err| format!("cannot reset target: {err}"))?;
+    let staging = crate::paths::atomic_tmp(target);
+    if staging.exists() {
+        let _ = std::fs::remove_dir_all(&staging);
     }
     let mut budget = Budget { files: 0, bytes: 0 };
-    copy_dir(source, target, &mut budget, 0)
+    let built = std::fs::create_dir_all(&staging)
+        .map_err(|err| format!("cannot create target: {err}"))
+        .and_then(|()| copy_dir(source, &staging, &mut budget, 0));
+    if let Err(err) = built {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(err);
+    }
+
+    if target.exists() {
+        let _ = std::fs::remove_dir_all(target);
+    }
+    std::fs::rename(&staging, target)
+        .map_err(|err| format!("cannot move the extension into place: {err}"))
 }
 
 struct Budget {
@@ -837,6 +857,49 @@ mod tests {
             "an off extension must name the folder it will be put back into"
         );
         assert!(entry.dir.ends_with("switched"), "got {}", entry.dir);
+    }
+
+    #[test]
+    fn an_over_large_folder_does_not_destroy_the_copy_it_meant_to_replace() {
+        // Same fault as the archive one, in the folder path: `copy_tree` cleared the target
+        // first, so a source that broke the size budget left the extension folder empty.
+        // Measured: a folder holding a 600 MB file left `extensions/dirfail/` with zero
+        // entries, and the extension simply disappeared.
+        let root = std::env::temp_dir().join("mix-ext-big-dir");
+        let _ = std::fs::remove_dir_all(&root);
+        let crx = root.join("crx");
+        let extensions = root.join("extensions");
+        std::fs::create_dir_all(crx.join("dirfail")).unwrap();
+        std::fs::create_dir_all(extensions.join("dirfail")).unwrap();
+        std::fs::write(
+            crx.join("dirfail").join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Dir fail","version":"1.0"}"#,
+        )
+        .unwrap();
+        // The working copy that must survive.
+        std::fs::write(extensions.join("dirfail").join("ok.txt"), b"ok").unwrap();
+
+        // A file past the per-folder budget. Sparse, so the test does not write 600 MB.
+        let big = std::fs::File::create(crx.join("dirfail").join("big.bin")).unwrap();
+        big.set_len(600 * 1024 * 1024).unwrap();
+        drop(big);
+
+        let dirs = crate::paths::AppDirs::for_test(root);
+        let found = super::scan(&dirs, &[]);
+        let entry = found
+            .iter()
+            .find(|e| e.source == "dirfail")
+            .expect("listed");
+        assert_eq!(entry.status, "error", "got {}", entry.status);
+
+        assert!(
+            extensions.join("dirfail").join("ok.txt").exists(),
+            "the working copy must survive a failed copy"
+        );
+        assert!(
+            !extensions.join("dirfail.tmp").exists(),
+            "the staging folder must not be left behind"
+        );
     }
 
     #[test]
