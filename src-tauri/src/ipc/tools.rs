@@ -552,6 +552,24 @@ pub async fn extension_add(
     let Some(page) = app.get_webview(&label) else {
         return Err(AppError::new("extension", "no page to load it into"));
     };
+    // The folder the page names is the *copy*, which does not exist while the extension is
+    // switched off - so loading that path directly cannot work. Re-installing from the drop
+    // folder first is what the switch does, and doing it here keeps the two paths agreeing
+    // instead of each having its own idea of where an extension comes from.
+    // Only the last segment is a name `restore_one` can look up: the page names a copy path,
+    // and the copy is named after the source folder.
+    let copy_name = std::path::Path::new(&dir)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(&dir)
+        .to_string();
+    let dir = match crate::extensions::restore_one(&state.dirs, &copy_name) {
+        Ok(path) => path.display().to_string(),
+        Err(err) => {
+            crate::logging::warn(&format!("extension add {dir}: cannot restore: {err}"));
+            return Err(AppError::new("extension", err));
+        }
+    };
     let result = match crate::ext_live::add(&page, &dir) {
         Ok(true) => {
             crate::logging::info(&format!("extension add {dir}: enabled"));
