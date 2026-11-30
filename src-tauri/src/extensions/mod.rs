@@ -152,12 +152,16 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
         .unwrap_or("extension")
         .to_string();
         let target = dirs.extensions.join(slug(&label));
-        // Two sources can name the same copy, because a `.crx` loses its extension and `slug`
-        // folds every other punctuation mark into a dash. Measured: the folders `probe` and
-        // `probe.v2` both became `extensions/probe`, so the second copy overwrote the first
-        // and the list still showed both as loaded while only one existed.
-        // The second one is refused with a reason rather than silently replacing the first.
-        if let Some(first) = seen.get(&slug(&label)) {
+        // Two sources can name the same copy, and the comparison has to be case-insensitive
+        // because Windows paths are. `slug` keeps the case it was given, so `Case-A` and
+        // `case-a` produce two different strings for one directory - measured: a folder
+        // `Case-A` and a file `case-a.crx` (which can legally coexist) both loaded, the list
+        // showed two entries, and only one copy existed, holding the `.crx`.
+        //
+        // The earlier spelling of this check used the exact string, so it caught `probe` and
+        // `probe.v2` (both `probe`) and missed the case-folded pair.
+        let collision = seen.get(&slug(&label).to_ascii_lowercase()).cloned();
+        if let Some(first) = collision {
             let reason =
                 format!("this folder maps to the same name as {first:?}; rename one of them",);
             crate::logging::warn(&format!("extension {label}: {reason}"));
@@ -182,7 +186,7 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
             });
             continue;
         }
-        seen.insert(slug(&label), label.clone());
+        seen.insert(slug(&label).to_ascii_lowercase(), label.clone());
         // Recorded before the disabled check: a switched-off extension has had its copy
         // removed on purpose, and naming it here stops `remove_orphans` from being given a
         // reason to complain about a folder that is correctly absent.
@@ -1060,6 +1064,62 @@ mod tests {
         ];
         let found = super::find(&list, "alpha").expect("resolved");
         assert_eq!(found.key, "alpha", "the copy name wins over a display name");
+    }
+
+    #[test]
+    fn names_that_differ_only_in_case_collide_because_windows_does() {
+        // `slug` keeps the case it was given, but a path does not, so `Case-A` and `case-a` are
+        // one directory. Measured: a folder `Case-A` and a file `case-a.crx` - which can legally
+        // coexist in the drop folder - both reported as loaded, one copy on disk, holding the
+        // `.crx`. The earlier check compared the exact string and missed this pair.
+        let root = std::env::temp_dir().join("mix-ext-case");
+        let _ = std::fs::remove_dir_all(&root);
+        let crx = root.join("crx");
+        std::fs::create_dir_all(crx.join("Case-A")).unwrap();
+        std::fs::write(
+            crx.join("Case-A").join("manifest.json"),
+            r#"{"manifest_version":3,"name":"From Folder","version":"1.0"}"#,
+        )
+        .unwrap();
+
+        // The `.crx` is written by hand: a real one needs the Cr24 wrapper.
+        let mut zip = Vec::new();
+        {
+            use std::io::Write as _;
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(&mut zip));
+            let options = zip::write::SimpleFileOptions::default();
+            writer.start_file("manifest.json", options).unwrap();
+            writer
+                .write_all(br#"{"manifest_version":3,"name":"From Crx","version":"1.0"}"#)
+                .unwrap();
+            writer.finish().unwrap();
+        }
+        let mut crx_bytes = Vec::new();
+        crx_bytes.extend_from_slice(b"Cr24");
+        crx_bytes.extend_from_slice(&3u32.to_le_bytes());
+        crx_bytes.extend_from_slice(&4u32.to_le_bytes());
+        crx_bytes.extend_from_slice(&[0, 0, 0, 0]);
+        crx_bytes.extend_from_slice(&zip);
+        std::fs::write(crx.join("case-a.crx"), &crx_bytes).unwrap();
+
+        let dirs = crate::paths::AppDirs::for_test(root);
+        let found = super::scan(&dirs, &[]);
+        // Exactly one of them got the copy; the other is refused with a reason.
+        let loaded: Vec<&ExtInfo> = found
+            .iter()
+            .filter(|ext| ext.status == Status::Loaded)
+            .collect();
+        let refused: Vec<&ExtInfo> = found
+            .iter()
+            .filter(|ext| ext.status == Status::Error)
+            .collect();
+        assert_eq!(loaded.len(), 1, "only one can own the copy: {found:?}");
+        assert_eq!(refused.len(), 1, "the other must be refused: {found:?}");
+        assert!(
+            refused[0].reason.contains("same name"),
+            "got {}",
+            refused[0].reason
+        );
     }
 
     #[test]

@@ -442,6 +442,7 @@ fn frame_test(app: &tauri::AppHandle) {
                 // Set by the private-tab probe extension, so the same answer says whether an
                 // extension reached a tab marked private.
                 incognito: document.documentElement.getAttribute("data-incog"),
+                probe: document.documentElement.getAttribute("data-probe"),
             };
             function probe(doc, depth) {
                 var list = doc.querySelectorAll ? doc.querySelectorAll("iframe,frame") : [];
