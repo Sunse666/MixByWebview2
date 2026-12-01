@@ -684,6 +684,20 @@ pub async fn tab_navigate(
     state: State<'_, AppState>,
     url: String,
 ) -> Result<(), AppError> {
+    // A new attempt clears what the last failure recorded, and it has to happen before the
+    // reachability probe because that probe is where the error page is shown from.
+    //
+    // `show_error_page` refuses the same address twice in a row so the once-a-second fallback
+    // poll cannot put our error page up over and over. The record was never cleared, though, so
+    // pressing "Try again" on the error page and failing again produced no error page at all:
+    // measured, the second failure logged `unreachable` with no `error page for` after it, and
+    // the tab was left on WebView2's own page instead of ours.
+    {
+        let selected = selected_label(&state, &window);
+        if !selected.is_empty() {
+            state.nav.write().error_shown.remove(&selected);
+        }
+    }
     if url.starts_with("http") && !trusted_url(&url) {
         let reach = state.nav.read().reachability.clone();
         let probe_url = url.clone();

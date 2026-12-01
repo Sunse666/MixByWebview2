@@ -814,16 +814,26 @@ async fn cycle_tab(app: &AppHandle, window: &tauri::Window, delta: isize) {
     }
 }
 
+/// Whether this failure is a new one for this tab, recording it when it is.
+///
+/// Split out so the rule can be tested without an app handle, because it is the whole of the
+/// decision: the same address failing twice in a row is the fallback poll asking again, and must
+/// not repaint the page every second. A *new attempt* clears the record first - see
+/// `tab_navigate` - which is what makes a second failure after "Try again" show the page again.
+fn take_error_slot(nav: &mut Nav, id: &str, failed_url: &str) -> bool {
+    if nav.error_shown.get(id).map(String::as_str) == Some(failed_url) {
+        return false;
+    }
+    nav.error_shown
+        .insert(id.to_string(), failed_url.to_string());
+    true
+}
+
 /// Replaces WebView2's error page with ours; returns the url it replaced.
 pub fn show_error_page(app: &AppHandle, id: &str, failed_url: &str) -> Option<String> {
     let state = app.try_state::<AppState>()?;
-    {
-        let mut nav = state.nav.write();
-        if nav.error_shown.get(id).map(String::as_str) == Some(failed_url) {
-            return None;
-        }
-        nav.error_shown
-            .insert(id.to_string(), failed_url.to_string());
+    if !take_error_slot(&mut state.nav.write(), id, failed_url) {
+        return None;
     }
 
     let base = state.nav.read().app_base.clone();
@@ -1072,5 +1082,46 @@ mod recency_tests {
             .map(|tab| tab.id.as_str())
             .collect();
         assert!(order.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod error_page_tests {
+    use super::{take_error_slot, Nav};
+
+    fn nav() -> Nav {
+        Nav {
+            pending: std::collections::HashMap::new(),
+            error_shown: std::collections::HashMap::new(),
+            reachability: Default::default(),
+            app_base: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_same_failure_is_not_painted_twice_in_a_row() {
+        // The fallback poll asks once a second. Repainting on every ask would restart the page
+        // under the reader, so the second identical failure is ignored.
+        let mut nav = nav();
+        assert!(take_error_slot(&mut nav, "w1-tab-1", "https://a.test/"));
+        assert!(!take_error_slot(&mut nav, "w1-tab-1", "https://a.test/"));
+        // A different address is a different failure.
+        assert!(take_error_slot(&mut nav, "w1-tab-1", "https://b.test/"));
+        // And so is the same address in another tab.
+        assert!(take_error_slot(&mut nav, "w1-tab-2", "https://b.test/"));
+    }
+
+    #[test]
+    fn clearing_the_slot_lets_the_same_address_be_tried_again() {
+        // What `tab_navigate` does at the start of every attempt. Without it, pressing "Try
+        // again" on the error page and failing again showed no error page at all - measured,
+        // the second failure logged `unreachable` with no `error page for` after it.
+        let mut nav = nav();
+        assert!(take_error_slot(&mut nav, "w1-tab-1", "https://a.test/"));
+        nav.error_shown.remove("w1-tab-1");
+        assert!(
+            take_error_slot(&mut nav, "w1-tab-1", "https://a.test/"),
+            "a new attempt may show the page again"
+        );
     }
 }

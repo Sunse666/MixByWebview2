@@ -191,6 +191,37 @@ pub fn install(app: &mut tauri::App) {
         }
     }
 
+    // `MIX_NAV_TIMES=n` repeats the failed navigation, so a second failure of the same address
+    // can be observed - the case the error page's own "Try again" button produces.
+    if armed() {
+        if let Ok(times) = std::env::var("MIX_NAV_TIMES") {
+            if let Ok(count) = times.parse::<usize>() {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(2500));
+                    for attempt in 1..=count {
+                        let target = handle.clone();
+                        let _ = handle.run_on_main_thread(move || {
+                            let Some(win) = target.get_window(PRIMARY) else {
+                                return;
+                            };
+                            let state = target.state::<AppState>();
+                            let call = crate::ipc::tab_navigate(
+                                target.clone(),
+                                win,
+                                state,
+                                "https://nonexistent-host-mix-test.invalid".to_string(),
+                            );
+                            let _ = tauri::async_runtime::block_on(call);
+                        });
+                        crate::logging::info(&format!("nav attempt {attempt}/{count}"));
+                        std::thread::sleep(std::time::Duration::from_millis(3000));
+                    }
+                });
+            }
+        }
+    }
+
     if armed() && std::env::var("MIX_NAV").is_ok() {
         let handle = app.handle().clone();
         std::thread::spawn(move || {
