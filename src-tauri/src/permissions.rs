@@ -91,6 +91,18 @@ impl PermissionStore {
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
+/// The permissions this browser can ask about.
+///
+/// The prompt shows the kind's name verbatim, so a page that supplied its own wording could
+/// make the dialog ask for something else entirely. These are the four the injected script
+/// intercepts: `getUserMedia` (camera and microphone), `geolocation` and `Notification`.
+pub const KINDS: [&str; 4] = ["camera", "microphone", "geolocation", "notifications"];
+
+/// Whether this is a permission the browser knows how to ask about.
+pub fn is_known_kind(kind: &str) -> bool {
+    KINDS.contains(&kind)
+}
+
 pub fn key(origin: &str, kind: &str) -> String {
     format!("{origin}|{kind}")
 }
@@ -228,6 +240,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
         dir.join("permissions.json")
+    }
+
+    #[test]
+    fn only_the_kinds_this_browser_asks_about_are_known() {
+        // The prompt prints the kind verbatim - "«origin» wants to use «kind»" - so a page that
+        // named its own wording could make the dialog ask for anything, and the reader could not
+        // tell that from a real request.
+        for kind in ["camera", "microphone", "geolocation", "notifications"] {
+            assert!(
+                super::is_known_kind(kind),
+                "{kind} is one the browser asks about"
+            );
+        }
+        for kind in [
+            "",
+            "camera ",
+            "Camera",
+            "your password",
+            "microphone\"",
+            "geolocation\nAllow",
+        ] {
+            assert!(!super::is_known_kind(kind), "{kind:?} must be refused");
+        }
     }
 
     #[test]

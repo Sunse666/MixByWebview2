@@ -179,6 +179,21 @@ pub async fn permission_request(
     if origin == "null" {
         return Err(AppError::new("untrusted", "no origin for this caller"));
     }
+    // The prompt reads "«origin» wants to use «kind»", so a page that picks its own wording could
+    // make the dialog ask for anything - "your password", say - and the reader has no way to
+    // tell that from a real request. Only the four kinds this build actually intercepts are
+    // accepted; an unknown one is refused rather than displayed.
+    //
+    // This is a spoofing guard, not a privilege one: whatever the kind, answering the prompt
+    // only stores a boolean against `origin|kind`, and nothing consults a decision for a kind
+    // this browser never asks about.
+    if !crate::permissions::is_known_kind(&kind) {
+        crate::logging::warn(&format!("permission request for unknown kind {:?}", kind));
+        return Err(AppError::new(
+            "bad_kind",
+            "this browser has no permission by that name",
+        ));
+    }
     let key = crate::permissions::key(&origin, &kind);
     if let Some(known) = crate::permissions::remembered(&app, &key) {
         return Ok(PermissionAsk {
