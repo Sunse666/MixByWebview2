@@ -2479,7 +2479,14 @@ async function bootPanel() {
 }
 
 /** Panels whose size is the design rather than a measurement: Rust keeps it. */
-const FIXED_SIZE = new Set(["thumb", "palette", "tab_search", "settings"]);
+// Panels whose size is the design, so nothing here asks to be resized. Everything else is
+// measured by `fitHeight`, and the backend has to have kept a frame for it - a panel that asks
+// to resize without one gets `no geometry for window` and keeps the size it opened with, which
+// is how a bookmarks folder with more rows than fit stayed cut off.
+//
+// `qr` is here because its picture is a fixed 300x300: measuring a square that never changes
+// would only round it against the same number every time.
+const FIXED_SIZE = new Set(["thumb", "palette", "tab_search", "settings", "qr"]);
 
 /// Panels that size themselves instead of being measured by `fitHeight`.
 ///

@@ -115,9 +115,15 @@ pub fn follows_content(kind: &str) -> bool {
             | "tab_menu"
             | "chrome_menu"
             | "group_menu"
+            // A folder of the bookmarks bar holds however many the reader put in it, so its
+            // height is the content's. Measured before it was listed here: the panel asked to
+            // resize, got `no geometry for window w1` from `resize`, and stayed 320 px tall -
+            // a folder with more than a dozen rows kept the rest out of sight.
+            | "bookmark_menu"
             | "downloads"
             | "zoom"
             | "find"
+            | "translate"
             | "suggest"
             | "permission"
     )
@@ -634,6 +640,34 @@ mod panel_geometry_tests {
         assert_eq!(initial_size("thumb&id=w1-tab-2"), (372.0, 236.0));
         assert_eq!(initial_size("group_menu&id=g1"), (214.0, 138.0));
         assert_eq!(initial_size("zoom"), (136.0, 40.0));
+    }
+
+    #[test]
+    fn every_panel_a_page_measures_has_a_frame_to_resize_against() {
+        // The page measures itself and calls `overlay_resize` for panels it does not consider
+        // fixed. `resize` refuses without a frame, and a frame is only stored for a panel
+        // `follows_content` names - so the two lists have to agree. They did not: the bookmarks
+        // folder was measured by the page but unknown here, and it kept its opening height.
+        // Measured, before: `overlay resize failed: no geometry for window w1`, panel stuck at
+        // 320 px however many rows it held.
+        for measured in [
+            "bookmark_menu",
+            "context_menu",
+            "downloads",
+            "find",
+            "suggest",
+            "translate",
+        ] {
+            assert!(
+                follows_content(measured),
+                "{measured} is measured by the page but has no frame here"
+            );
+        }
+        // And the panels whose size is the design are not given one, because measuring them
+        // would only round a number that never changes.
+        for fixed in ["qr", "thumb", "settings"] {
+            assert!(!follows_content(fixed), "{fixed} is a fixed size panel");
+        }
     }
 
     #[test]
