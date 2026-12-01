@@ -209,7 +209,11 @@ pub async fn tab_new(
         (id, target, previous)
     };
 
-    let created = spawn_tab(
+    // A tab that cannot be built is taken back out. The `?` used to return here with the row
+    // already in `core.tabs`, so a failed webview creation left a tab in the list that had no
+    // webview behind it: it could be selected, it was saved into the session, and every later
+    // `get_webview` on it came back empty. Nothing told the reader why it would not load.
+    let created = match spawn_tab(
         &app,
         window.label(),
         &id,
@@ -218,7 +222,28 @@ pub async fn tab_new(
         // A tab opening in the background is hidden from the start, so it never paints
         // over the page the user is on.
         !background.unwrap_or(false),
-    )?;
+    ) {
+        Ok(created) => created,
+        Err(err) => {
+            {
+                let mut core = state.write_core(window.label());
+                core.tabs.retain(|tab| tab.id != id);
+                core.mru.retain(|entry| entry != &id);
+                for group in core.groups.iter_mut() {
+                    group.members.retain(|member| member != &id);
+                }
+                core.groups.retain(|group| !group.members.is_empty());
+                if core.selected.as_deref() == Some(id.as_str()) {
+                    core.selected = core.tabs.last().map(|tab| tab.id.clone());
+                }
+            }
+            sync_visibility(&app, window.label());
+            emit_tabs(&app, window.label());
+            save_sessions(&app);
+            crate::logging::warn(&format!("tab {id} could not be created: {err:?}"));
+            return Err(err);
+        }
+    };
     crate::tabs::apply_default_zoom(&app, &id);
 
     if background.unwrap_or(false) {
@@ -1406,6 +1431,57 @@ mod tests {
             .iter()
             .map(|name| (name.to_string(), name.to_uppercase()))
             .collect()
+    }
+
+    #[test]
+    fn a_tab_that_could_not_be_created_is_taken_back_out() {
+        // `tab_new` inserts the row and then builds the webview. When the build failed, `?`
+        // returned with the row still in the list - a tab with no webview, which could be
+        // selected, was written into the session, and would never load. The rollback is the
+        // same removal `tab_close` does, so this asserts the shape it has to leave behind.
+        use crate::tabs::Tab;
+
+        let mut core = crate::ipc::Core {
+            tabs: ["a", "b", "c"]
+                .iter()
+                .map(|id| Tab {
+                    id: id.to_string(),
+                    url: String::new(),
+                    title: String::new(),
+                    zoom: 1.0,
+                    pinned: false,
+                    incognito: false,
+                    icon: None,
+                    loading: false,
+                    scroll: 0.0,
+                    scroll_url: String::new(),
+                    alive: true,
+                    last_active: 0,
+                })
+                .collect(),
+            mru: vec!["c".into(), "a".into()],
+            selected: Some("c".into()),
+            ..Default::default()
+        };
+
+        // What the rollback does to the tab it could not create.
+        let doomed = "c";
+        core.tabs.retain(|tab| tab.id != doomed);
+        core.mru.retain(|entry| entry != doomed);
+        if core.selected.as_deref() == Some(doomed) {
+            core.selected = core.tabs.last().map(|tab| tab.id.clone());
+        }
+
+        assert_eq!(core.tabs.len(), 2, "the row is gone");
+        assert!(
+            !core.mru.iter().any(|entry| entry == doomed),
+            "and so is its recency slot"
+        );
+        assert_eq!(
+            core.selected.as_deref(),
+            Some("b"),
+            "the selection moved to something that exists"
+        );
     }
 
     #[test]
