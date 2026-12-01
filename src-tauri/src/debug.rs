@@ -443,6 +443,7 @@ fn frame_test(app: &tauri::AppHandle) {
                 // extension reached a tab marked private.
                 incognito: document.documentElement.getAttribute("data-incog"),
                 probe: document.documentElement.getAttribute("data-probe"),
+
             };
             function probe(doc, depth) {
                 var list = doc.querySelectorAll ? doc.querySelectorAll("iframe,frame") : [];

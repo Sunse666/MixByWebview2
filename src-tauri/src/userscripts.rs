@@ -23,6 +23,13 @@ pub struct Userscript {
     pub run_at: String,
     pub code: String,
     pub path: String,
+    /// Switched off by renaming the file to `.user.js.disabled`.
+    ///
+    /// It stays in the list - the page shows it as off and can rename it back - but it must not
+    /// be injected. Measured before this field existed: a script named
+    /// `probe.user.js.disabled` logged `(disabled)` at startup and then ran anyway, because the
+    /// loader was handed every parsed script and had no way to tell.
+    pub disabled: bool,
 }
 
 impl Userscript {
@@ -32,7 +39,7 @@ impl Userscript {
             run_at: self.run_at.clone(),
             matches: self.matches.clone(),
             path: self.path.clone(),
-            disabled: self.path.ends_with(".user.js.disabled"),
+            disabled: self.disabled,
         }
     }
 }
@@ -71,7 +78,8 @@ fn collect(dir: &Path, depth: usize, out: &mut Vec<Userscript>) {
             Ok(source) => match parse(&source) {
                 Some(mut script) => {
                     script.path = path.display().to_string();
-                    if file_name.ends_with(".user.js.disabled") {
+                    script.disabled = file_name.ends_with(".user.js.disabled");
+                    if script.disabled {
                         crate::logging::info(&format!("userscript {} (disabled)", script.name));
                         out.push(script);
                         continue;
@@ -155,6 +163,8 @@ pub fn parse(source: &str) -> Option<Userscript> {
         run_at,
         code: source.to_string(),
         path: String::new(),
+        // The file name is the only thing that says so, and `parse` is handed the text.
+        disabled: false,
     })
 }
 
@@ -246,12 +256,18 @@ mod regex {
 
 /// A single init script that carries every userscript and matches them in page.
 pub fn loader_js(scripts: &[Userscript]) -> String {
-    if scripts.is_empty() {
+    // Nothing to inject when every script is switched off: an empty loader would still run and
+    // set its marker on every page for no reason.
+    if scripts.iter().all(|script| script.disabled) {
         return String::new();
     }
 
     let entries: Vec<serde_json::Value> = scripts
         .iter()
+        // A disabled script is listed but never injected. Its file is still there with a
+        // `.disabled` suffix, and running it anyway was the fault this filter fixes - measured:
+        // a script named `probe.user.js.disabled` logged `(disabled)` and then ran.
+        .filter(|script| !script.disabled)
         .map(|script| {
             let (allow, deny) = compiled_patterns(script);
             serde_json::json!({
@@ -385,5 +401,44 @@ mod tests {
     #[test]
     fn loader_is_empty_without_scripts() {
         assert!(loader_js(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_disabled_script_is_listed_but_not_injected() {
+        // Measured before this: a file named `probe.user.js.disabled` logged `(disabled)` at
+        // startup and then ran anyway on every matching page, because `loader_js` was handed
+        // every parsed script and had no way to tell which were switched off.
+        let mut script = parse(SCRIPT).expect("parse");
+        script.disabled = true;
+        let loader = loader_js(&[script]);
+        assert!(
+            loader.is_empty(),
+            "a loader with nothing enabled must not be injected at all"
+        );
+
+        // One enabled script and one disabled: only the enabled one may appear in the payload.
+        let mut off = parse(SCRIPT).expect("parse");
+        off.disabled = true;
+        off.name = "Switched Off".to_string();
+        let mut on = parse(SCRIPT).expect("parse");
+        on.name = "Switched On".to_string();
+        let loader = loader_js(&[off, on]);
+        assert!(
+            loader.contains("Switched On"),
+            "the enabled one must be there"
+        );
+        assert!(
+            !loader.contains("Switched Off"),
+            "the disabled one must not be: {loader}"
+        );
+    }
+
+    #[test]
+    fn the_file_name_decides_who_is_disabled() {
+        // `parse` sees only text, so the suffix has to be read where the name is known.
+        let mut script = parse(SCRIPT).expect("parse");
+        assert!(!script.disabled, "a parsed script starts enabled");
+        script.disabled = true;
+        assert!(script.info().disabled, "and the list reflects it");
     }
 }
