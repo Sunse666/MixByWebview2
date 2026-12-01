@@ -629,8 +629,15 @@ pub(crate) fn save_sessions(app: &AppHandle) {
 
 /// Records this process's last state with a timestamp, so the next launch can restore
 /// whichever window was closed last.
+///
+/// History is flushed here too. It is written on a quiet-period timer, and until now only the
+/// two menu commands that quit or restart called the flush by hand - so the ordinary exits
+/// (closing the window to the tray, the tray's own Quit) dropped whatever had been visited in
+/// the last quiet period. `RunEvent::Exit` is the one place every exit passes through, which is
+/// why the flush belongs here rather than at each caller.
 pub(crate) fn finalize_session(app: &AppHandle) {
-    write_session(app, crate::library::now_ms())
+    write_session(app, crate::library::now_ms());
+    flush_history(app);
 }
 
 fn write_session(app: &AppHandle, closed_at: u64) {

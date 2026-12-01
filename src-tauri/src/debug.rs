@@ -25,6 +25,7 @@ pub fn install(app: &mut tauri::App) {
     queue_test(app.handle());
     frame_test(app.handle());
     retry_credentials_test(app.handle());
+    quit_test(app.handle());
     if armed() {
         if let Ok(kind) = std::env::var("MIX_OPEN_ON_START") {
             let handle = app.handle().clone();
@@ -576,6 +577,34 @@ fn frame_test(app: &tauri::AppHandle) {
 
 /// Debug hook: checks that a retry carries the credentials the first attempt did.
 ///
+/// Debug hook: quits the app through the real exit path, so on-exit work can be measured.
+///
+/// `MIX_QUIT_AFTER=1` navigates a tab, waits past the history quiet period, then calls
+/// `app.exit(0)` - the same path the tray's Quit takes, which ends in `RunEvent::Exit` and so
+/// in `finalize_session`. Killing the process with `Stop-Process` cannot measure that, and
+/// closing the window only hides it to the tray.
+fn quit_test(app: &tauri::AppHandle) {
+    let Ok(after) = std::env::var("MIX_QUIT_AFTER") else {
+        return;
+    };
+    let Ok(millis) = after.parse::<u64>() else {
+        return;
+    };
+    let handle = app.clone();
+    // A visit recorded in memory but not yet through the quiet-period timer: the whole point is
+    // whether it reaches disk on the way out. `MIX_QUIT_VISIT` names the url to record.
+    let visit = std::env::var("MIX_QUIT_VISIT").ok();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(millis));
+        if let Some(url) = visit {
+            crate::ipc::record_visit(&handle, &url, "Quit test");
+            crate::logging::info(&format!("quit test: recorded {url} in memory"));
+        }
+        crate::logging::info("quit test: exiting through the app's own exit path");
+        handle.exit(0);
+    });
+}
+
 /// `MIX_RETRY_TEST=1` navigates the first tab to a page that sets a cookie, downloads a file
 /// from the same origin behind a cookie check, fails it, then retries and reports what the
 /// server recorded. `MIX_RETRY_URL` points at a server that logs request headers; the one in
