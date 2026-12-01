@@ -108,6 +108,11 @@ impl Session {
 
     /// Writes this process's final state with a timestamp, so a later launch can tell
     /// which process closed last.
+    ///
+    /// Through `write_atomic` like every other file this app persists. It was the one plain
+    /// `fs::write` left, which means a crash part way through left a half-written file - and
+    /// `latest_closed` skips anything it cannot parse, so the reader silently lost "the window
+    /// I closed last" and got the older `session.json` instead, with nothing said.
     pub fn save_closed(&self, path: &Path, closed_at: u64) -> std::io::Result<()> {
         let body = serde_json::json!({
             "schema_version": self.schema_version,
@@ -115,7 +120,7 @@ impl Session {
             "closed_at": closed_at,
         });
         let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| "{}".into());
-        std::fs::write(path, text)
+        crate::paths::write_atomic(path, text.as_bytes())
     }
 }
 
@@ -167,6 +172,34 @@ pub fn latest_closed(dir: &Path) -> Option<Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_final_state_is_written_whole_or_not_at_all() {
+        // `save_closed` was the one plain `fs::write` among this app's persisted files. A crash
+        // part way through left a partial file, and `latest_closed` skips what it cannot parse -
+        // so the reader silently got an older session instead of the window they closed last.
+        let dir = std::env::temp_dir().join("mix-session-atomic");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("session-1234.json");
+
+        let session = Session {
+            schema_version: SCHEMA,
+            windows: Vec::new(),
+        };
+        session.save_closed(&path, 99).expect("save");
+
+        // Written through the sibling temporary, which must not be left behind.
+        assert!(path.exists());
+        assert!(
+            !crate::paths::atomic_tmp(&path).exists(),
+            "the temporary must be renamed away, not left sitting there"
+        );
+
+        // And it reads back as the newest closed session.
+        let restored = latest_closed(&dir).expect("read back");
+        assert_eq!(restored.schema_version, SCHEMA);
+    }
 
     #[test]
     fn round_trips_two_windows() {
