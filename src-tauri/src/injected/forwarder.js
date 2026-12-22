@@ -27,10 +27,17 @@
 // In-place page translation.
 (function () {
   var nodes = [];
+  // Every node this session changed, across all rounds, so restoring puts the whole page
+  // back. `nodes` only holds the batch in flight and is rebuilt on every collect.
+  var originals = [];
   var done = new WeakSet();
   var observer = null;
   var running = false;
   var timer = null;
+  var totalApplied = 0;
+  // Bumped whenever a run starts or stops, so answers from an abandoned run are ignored
+  // instead of being written into the next one.
+  var session = 0;
 
   var documents = function () {
     var list = [document];
@@ -126,50 +133,66 @@
       if (replacement === nodes[i].original) continue;
       nodes[i].node.nodeValue = replacement;
       done.add(nodes[i].node);
+      originals.push({ node: nodes[i].node, original: nodes[i].original });
       applied++;
     }
     return applied;
   };
 
   var restore = function () {
-    for (var i = 0; i < nodes.length; i++) {
-      nodes[i].node.nodeValue = nodes[i].original;
+    for (var i = 0; i < originals.length; i++) {
+      originals[i].node.nodeValue = originals[i].original;
     }
+    originals = [];
     nodes = [];
     done = new WeakSet();
   };
 
-  var rounds = function (total) {
+  // Translates one batch and keeps going until no untouched text is left on the page.
+  // `quiet` runs are the ones a DOM change triggers on an already translated page: finding
+  // nothing new there is the ordinary case, not a failure worth reporting.
+  var rounds = function (quiet, mine) {
+    if (mine !== session) return;
     var texts = collect();
     if (!texts.length) {
-      window.__TAURI_INTERNALS__.invoke("translate_done", {
-        count: total,
-        error: total === 0 ? "no translatable text" : null,
-      });
       running = false;
+      if (!quiet) {
+        window.__TAURI_INTERNALS__.invoke("translate_done", {
+          count: totalApplied,
+          error: totalApplied === 0 ? "no translatable text" : null,
+        });
+      }
       return;
     }
 
     window.__TAURI_INTERNALS__
       .invoke("translate_texts", { texts: texts })
       .then(function (translated) {
+        // The reader may have restored the page while this request was in flight.
+        if (mine !== session || !running) return;
         var applied = apply(translated || []);
-        total += applied;
+        totalApplied += applied;
         if (applied === 0) {
-          window.__TAURI_INTERNALS__.invoke("translate_done", {
-            count: total,
-            error: total === 0 ? "translation returned nothing" : null,
-          });
           running = false;
+          if (!quiet || totalApplied === 0) {
+            window.__TAURI_INTERNALS__.invoke("translate_done", {
+              count: totalApplied,
+              error: totalApplied === 0 ? "translation returned nothing" : null,
+            });
+          }
           return;
         }
         setTimeout(function () {
-          rounds(total);
+          if (mine === session && running) rounds(quiet, mine);
         }, 50);
       })
       .catch(function (err) {
-        window.__TAURI_INTERNALS__.invoke("translate_done", { count: total, error: String(err) });
+        if (mine !== session || !running) return;
         running = false;
+        window.__TAURI_INTERNALS__.invoke("translate_done", {
+          count: totalApplied,
+          error: String(err),
+        });
       });
   };
 
@@ -191,7 +214,12 @@
       timer = setTimeout(function () {
         // Shadow roots attached after the observer started are picked up here.
         observeRoots();
-        if (!running) window.__mixStartTranslate();
+        // A page that already shows a translation and only gained new nodes is normal:
+        // translate the new text quietly so finding none left reports no failure.
+        if (!running) {
+          running = true;
+          rounds(true, session);
+        }
       }, 900);
     };
     observer = new MutationObserver(notify);
@@ -200,12 +228,15 @@
 
   window.__mixStartTranslate = function () {
     if (running) return;
+    session += 1;
+    totalApplied = 0;
     running = true;
-    rounds(0);
+    rounds(false, session);
     watch();
   };
 
   window.__mixStopTranslate = function () {
+    session += 1;
     if (observer) {
       observer.disconnect();
       observer = null;
