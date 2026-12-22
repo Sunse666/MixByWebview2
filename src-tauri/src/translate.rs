@@ -192,26 +192,59 @@ async fn translate_many(
 ///
 /// `allow_fallback` gates the second engine: it is a second third party receiving the
 /// same text, so when the reader turns it off a failed Microsoft request returns nothing
-/// instead of asking MyMemory.
+/// instead of asking MyMemory. Only the slots Microsoft left empty go to the second engine:
+/// resending text it already translated would hand the same page to a second service for no
+/// reason and spend the fallback's request budget on answers already held.
 pub async fn translate(texts: Vec<String>, to: &str, allow_fallback: bool) -> Vec<String> {
     let wanted = texts.len();
-    let primary = translate_microsoft(texts.clone(), to).await;
-    let done = primary.iter().filter(|text| !text.is_empty()).count();
-    if done > 0 || wanted == 0 {
+    let mut primary = translate_microsoft(texts.clone(), to).await;
+    if wanted == 0 {
+        return primary;
+    }
+    let missing: Vec<usize> = primary
+        .iter()
+        .enumerate()
+        .filter(|(_, text)| text.is_empty())
+        .map(|(index, _)| index)
+        .collect();
+    if missing.is_empty() {
         return primary;
     }
     if !allow_fallback {
-        crate::logging::warn("translator: primary returned nothing; fallback is off");
+        crate::logging::warn(&format!(
+            "translator: {} of {wanted} blocks got no answer; fallback is off",
+            missing.len()
+        ));
         return primary;
     }
 
-    crate::logging::warn("translator: falling back to the secondary engine");
-    let secondary = translate_fallback(texts, to).await;
-    let recovered = secondary.iter().filter(|text| !text.is_empty()).count();
-    crate::logging::info(&format!(
-        "translator: fallback recovered {recovered}/{wanted}"
+    crate::logging::warn(&format!(
+        "translator: falling back to the secondary engine for {} of {wanted} blocks",
+        missing.len()
     ));
-    secondary
+    let ask: Vec<String> = missing.iter().map(|index| texts[*index].clone()).collect();
+    let secondary = translate_fallback(ask, to).await;
+    let recovered = merge_missing(&mut primary, &missing, secondary);
+    crate::logging::info(&format!(
+        "translator: fallback recovered {recovered}/{}",
+        missing.len()
+    ));
+    primary
+}
+
+/// Puts the secondary engine's answers into the slots the primary engine left empty.
+///
+/// Returns how many slots it filled. `missing` and `secondary` line up by position: the
+/// former holds the original slot of each text handed to the secondary engine, in order.
+fn merge_missing(primary: &mut [String], missing: &[usize], secondary: Vec<String>) -> usize {
+    let mut recovered = 0;
+    for (slot, answer) in missing.iter().copied().zip(secondary) {
+        if !answer.is_empty() {
+            primary[slot] = answer;
+            recovered += 1;
+        }
+    }
+    recovered
 }
 
 async fn translate_microsoft(texts: Vec<String>, to: &str) -> Vec<String> {
@@ -348,7 +381,20 @@ async fn translate_fallback(texts: Vec<String>, to: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::fallback_target;
+    use super::{fallback_target, merge_missing};
+
+    #[test]
+    fn the_secondary_engine_only_fills_the_slots_the_primary_left_empty() {
+        let mut slots = vec![
+            "one".to_string(),
+            String::new(),
+            "three".to_string(),
+            String::new(),
+        ];
+        let filled = merge_missing(&mut slots, &[1, 3], vec!["zwei".to_string(), String::new()]);
+        assert_eq!(filled, 1);
+        assert_eq!(slots, vec!["one", "zwei", "three", ""]);
+    }
 
     #[test]
     fn the_secondary_engine_gets_a_regional_chinese_code() {
