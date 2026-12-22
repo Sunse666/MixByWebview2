@@ -85,6 +85,32 @@ pub async fn translate_toggle(
     Ok(true)
 }
 
+/// The words the selection bubble shows, in the interface language.
+///
+/// The bubble is drawn in the page, which cannot reach `i18n.js`, so the labels travel
+/// with the command that wakes it and switching the language applies on the next use.
+fn selection_labels(language: &str) -> serde_json::Value {
+    if language == "zh" {
+        serde_json::json!({
+            "nothing": "没有选中内容",
+            "tooLong": "选中的内容太长，无法翻译（最多 {max} 字）",
+            "unavailable": "翻译暂不可用",
+            "empty": "没有返回结果",
+            "failed": "翻译失败",
+            "close": "关闭",
+        })
+    } else {
+        serde_json::json!({
+            "nothing": "Nothing selected",
+            "tooLong": "Selection is too long to translate (at most {max} characters)",
+            "unavailable": "Translation is unavailable",
+            "empty": "translation returned nothing",
+            "failed": "translation failed",
+            "close": "Close",
+        })
+    }
+}
+
 /// Translates the text selected in the page and shows it in an in-page bubble.
 ///
 /// The selection lives in the page rather than in this process, so the command only wakes
@@ -102,9 +128,12 @@ pub async fn translate_selection(
     if id.is_empty() {
         return Ok(());
     }
+    let labels = selection_labels(&state.settings.read().language);
+    let script =
+        format!("window.__mixTranslateSelection && window.__mixTranslateSelection({labels})");
     if let Some(webview) = app.get_webview(&id) {
         webview
-            .eval("window.__mixTranslateSelection && window.__mixTranslateSelection()")
+            .eval(script)
             .map_err(|err| AppError::new("eval", err.to_string()))?;
     }
     Ok(())
@@ -233,7 +262,33 @@ pub(crate) fn auto_translate(app: &AppHandle, tab: &str, url: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{site_of, MAX_CHARS, MAX_TEXTS};
+    use super::{selection_labels, site_of, MAX_CHARS, MAX_TEXTS};
+
+    #[test]
+    fn the_selection_bubble_has_words_in_both_languages() {
+        for language in ["en", "zh"] {
+            let labels = selection_labels(language);
+            for key in [
+                "nothing",
+                "tooLong",
+                "unavailable",
+                "empty",
+                "failed",
+                "close",
+            ] {
+                let word = labels.get(key).and_then(|value| value.as_str());
+                assert!(
+                    word.is_some_and(|text| !text.is_empty()),
+                    "{language} is missing {key}"
+                );
+            }
+            let too_long = labels["tooLong"].as_str().unwrap_or_default();
+            assert!(
+                too_long.contains("{max}"),
+                "{language} loses the limit slot"
+            );
+        }
+    }
 
     /// The guard the command applies, without the network behind it.
     fn within_limits(texts: &[&str]) -> Result<(), &'static str> {

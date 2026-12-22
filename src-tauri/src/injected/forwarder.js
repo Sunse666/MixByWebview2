@@ -176,7 +176,8 @@
 
   // Selection translation: the selection only exists here, so the menu command wakes this
   // block and the answer is shown in a bubble over the page. It used to open a third-party
-  // translator page, which sent the text elsewhere and always answered in Chinese.
+  // translator page, which sent the text elsewhere and always answered in Chinese. The
+  // words come with the command because the page cannot reach `i18n.js`.
   var selectionBubble = null;
   var MAX_SELECTION = 6000;
   var CHUNK_CHARS = 900;
@@ -201,7 +202,7 @@
     return chunks;
   };
 
-  var showSelectionBubble = function (text) {
+  var showSelectionBubble = function (text, words) {
     removeSelectionBubble();
     var rect = null;
     try {
@@ -227,7 +228,7 @@
     var close = document.createElement("button");
     close.type = "button";
     close.textContent = "\u00d7";
-    close.title = "Close";
+    close.title = (words && words.close) || "Close";
     close.style.cssText =
       "position:absolute;right:6px;top:4px;border:0;background:transparent;color:#9aa0a6;" +
       "font:16px/1 sans-serif;cursor:pointer;padding:4px;";
@@ -244,22 +245,27 @@
     return body;
   };
 
-  window.__mixTranslateSelection = function () {
+  window.__mixTranslateSelection = function (words) {
+    var word = function (key, fallback) {
+      return (words && words[key]) || fallback;
+    };
     var selected = window.getSelection ? String(window.getSelection()) : "";
     if (!selected.trim()) selected = window.__mixContextSelection || "";
     var text = selected.trim();
     if (!text) {
-      showSelectionBubble("Nothing selected");
+      showSelectionBubble(word("nothing", "Nothing selected"), words);
       return;
     }
-    var body = showSelectionBubble("\u2026");
+    var body = showSelectionBubble("\u2026", words);
     if (text.length > MAX_SELECTION) {
-      body.textContent =
-        "Selection is too long to translate (at most " + MAX_SELECTION + " characters)";
+      body.textContent = word(
+        "tooLong",
+        "Selection is too long to translate (at most {max} characters)",
+      ).replace("{max}", String(MAX_SELECTION));
       return;
     }
     if (!window.__TAURI_INTERNALS__ || !window.__TAURI_INTERNALS__.invoke) {
-      body.textContent = "Translation is unavailable";
+      body.textContent = word("unavailable", "Translation is unavailable");
       return;
     }
     window.__TAURI_INTERNALS__
@@ -273,11 +279,14 @@
           })
           .join(" ")
           .trim();
-        body.textContent = answer || "translation returned nothing";
+        body.textContent = answer || word("empty", "translation returned nothing");
       })
       .catch(function (error) {
         if (!body.parentNode) return;
-        body.textContent = String((error && (error.message || error.code)) || error || "translation failed");
+        var detail = String((error && (error.message || error.code)) || error || "");
+        body.textContent = detail
+          ? word("failed", "translation failed") + ": " + detail
+          : word("failed", "translation failed");
       });
   };
 })();
