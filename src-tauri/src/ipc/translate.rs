@@ -266,7 +266,16 @@ pub(crate) fn auto_translate(app: &AppHandle, tab: &str, url: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{selection_labels, site_of, MAX_CHARS, MAX_TEXTS};
+    use super::{clean_target, selection_labels, site_of, MAX_CHARS, MAX_TEXTS};
+
+    #[test]
+    fn a_target_is_a_short_language_tag() {
+        assert_eq!(clean_target("zh-Hant").as_deref(), Some("zh-Hant"));
+        assert_eq!(clean_target(" en ").as_deref(), Some("en"));
+        assert_eq!(clean_target("en&de=someone@example.com"), None);
+        assert_eq!(clean_target(""), None);
+        assert_eq!(clean_target("averyveryverylonglanguagetag"), None);
+    }
 
     #[test]
     fn the_selection_bubble_has_words_in_both_languages() {
@@ -421,6 +430,21 @@ pub async fn translate_done(
 const MAX_TEXTS: usize = 400;
 const MAX_CHARS: usize = 6000;
 
+/// A translation target as the engines accept it: a short tag such as `zh-Hant`.
+///
+/// The page may pass this value, and it ends up inside a request, so anything shaped like
+/// request syntax is refused and the saved setting is used instead.
+fn clean_target(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    if text.is_empty() || text.len() > 16 {
+        return None;
+    }
+    let shaped = text
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+    shaped.then(|| text.to_string())
+}
+
 /// Translates a batch of page strings through the Microsoft engine.
 #[tauri::command]
 pub async fn translate_texts(
@@ -443,14 +467,14 @@ pub async fn translate_texts(
             format!("at most {MAX_CHARS} characters may be translated at once"),
         ));
     }
-    let target = to.unwrap_or_else(|| {
-        let saved = state.settings.read().translate_to.clone();
-        match saved.as_str() {
-            "" => "zh-Hans".to_string(),
-            "zh" => "zh-Hans".to_string(),
-            other => other.to_string(),
-        }
-    });
+    let saved = state.settings.read().translate_to.clone();
+    let target = to
+        .as_deref()
+        .and_then(clean_target)
+        .unwrap_or_else(|| match saved.as_str() {
+            "" | "zh" => "zh-Hans".to_string(),
+            other => clean_target(other).unwrap_or_else(|| "zh-Hans".to_string()),
+        });
 
     let trimmed: Vec<String> = texts
         .into_iter()
