@@ -46,36 +46,64 @@
     return list;
   };
 
+  // Every tree that can hold text: the document body and the open shadow roots inside it,
+  // nested ones included. A text walker does not descend into a shadow root on its own, so
+  // each root is walked separately.
+  var rootsOf = function (doc) {
+    var roots = [];
+    var visit = function (root) {
+      roots.push(root);
+      var walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      while (walker.nextNode()) {
+        var host = walker.currentNode;
+        if (host.shadowRoot) visit(host.shadowRoot);
+      }
+    };
+    if (doc.body) visit(doc.body);
+    return roots;
+  };
+
   var collect = function () {
     nodes = [];
     var seen = new Set();
     var total = 0;
     var docs = documents();
+    var full = false;
+    var accept = function (node) {
+      var text = node.nodeValue || "";
+      if (text.trim().length < 2) return NodeFilter.FILTER_REJECT;
+      var parent = node.parentElement;
+      if (!parent) return NodeFilter.FILTER_REJECT;
+      if (/^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|CODE|PRE|KBD|SAMP)$/.test(parent.tagName)) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    };
 
-    for (var d = 0; d < docs.length; d++) {
-      var walker = docs[d].createTreeWalker(docs[d].body, NodeFilter.SHOW_TEXT, {
-        acceptNode: function (node) {
-          var text = node.nodeValue || "";
-          if (text.trim().length < 2) return NodeFilter.FILTER_REJECT;
-          var parent = node.parentElement;
-          if (!parent) return NodeFilter.FILTER_REJECT;
-          if (/^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|CODE|PRE|KBD|SAMP)$/.test(parent.tagName)) {
-            return NodeFilter.FILTER_REJECT;
+    for (var d = 0; d < docs.length && !full; d++) {
+      var roots = rootsOf(docs[d]);
+      for (var r = 0; r < roots.length && !full; r++) {
+        var walker = docs[d].createTreeWalker(roots[r], NodeFilter.SHOW_TEXT, {
+          acceptNode: accept,
+        });
+
+        while (walker.nextNode()) {
+          var node = walker.currentNode;
+          var text = node.nodeValue;
+          if (done.has(node)) continue;
+          if (seen.has(text)) continue;
+          if (total + text.length > 6000) {
+            full = true;
+            break;
           }
-          return NodeFilter.FILTER_ACCEPT;
-        },
-      });
-
-      while (walker.nextNode()) {
-        var node = walker.currentNode;
-        var text = node.nodeValue;
-        if (done.has(node)) continue;
-        if (seen.has(text)) continue;
-        if (total + text.length > 6000) break;
-        seen.add(text);
-        total += text.length;
-        nodes.push({ node: node, original: text });
-        if (nodes.length >= 400) break;
+          seen.add(text);
+          total += text.length;
+          nodes.push({ node: node, original: text });
+          if (nodes.length >= 400) {
+            full = true;
+            break;
+          }
+        }
       }
     }
 
@@ -139,19 +167,29 @@
       });
   };
 
+  var observeRoots = function () {
+    if (!observer) return;
+    var docs = documents();
+    for (var i = 0; i < docs.length; i++) {
+      var roots = rootsOf(docs[i]);
+      for (var r = 0; r < roots.length; r++) {
+        observer.observe(roots[r], { childList: true, subtree: true });
+      }
+    }
+  };
+
   var watch = function () {
     if (observer) return;
     var notify = function () {
       if (timer) clearTimeout(timer);
       timer = setTimeout(function () {
+        // Shadow roots attached after the observer started are picked up here.
+        observeRoots();
         if (!running) window.__mixStartTranslate();
       }, 900);
     };
     observer = new MutationObserver(notify);
-    var docs = documents();
-    for (var i = 0; i < docs.length; i++) {
-      observer.observe(docs[i].body, { childList: true, subtree: true });
-    }
+    observeRoots();
   };
 
   window.__mixStartTranslate = function () {
