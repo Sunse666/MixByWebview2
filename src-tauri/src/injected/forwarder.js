@@ -41,16 +41,21 @@
   var session = 0;
 
   var documents = function () {
-    var list = [document];
-    var frames = document.querySelectorAll("iframe, frame");
-    for (var i = 0; i < frames.length; i++) {
-      try {
-        var doc = frames[i].contentDocument;
-        if (doc && doc.body) list.push(doc);
-      } catch (error) {
-        /* cross origin */
+    var list = [];
+    var visit = function (doc) {
+      if (!doc || !doc.body) return;
+      list.push(doc);
+      var frames = doc.querySelectorAll("iframe, frame");
+      for (var i = 0; i < frames.length; i++) {
+        try {
+          // Iframes can hold iframes of their own; walk the whole same-origin tree.
+          visit(frames[i].contentDocument);
+        } catch (error) {
+          /* cross origin */
+        }
       }
-    }
+    };
+    visit(document);
     return list;
   };
 
@@ -1208,8 +1213,17 @@
     var image = event.target.closest ? event.target.closest("img") : null;
     var selection = window.getSelection ? String(window.getSelection()) : "";
     // Kept whole for the selection translator: the menu payload is cut to 200 characters
-    // because it only has to decide whether a row exists.
+    // because it only has to decide whether a row exists. A right click inside a
+    // same-origin iframe is handled in that frame, while the translator runs in the top
+    // document - hand the selection up so the bubble is not told nothing was selected.
     window.__mixContextSelection = selection || "";
+    try {
+      if (window.top && window.top !== window) {
+        window.top.__mixContextSelection = selection || "";
+      }
+    } catch (error) {
+      /* cross origin */
+    }
     menuShownAt = Date.now();
     report({
       dismiss: false,
