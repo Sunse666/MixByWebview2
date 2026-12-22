@@ -1,4 +1,4 @@
-//! Page translation: in-place replacement and the proxy page fallback.
+//! Page translation: in-place replacement and the selected-text bubble.
 
 use super::*;
 
@@ -83,6 +83,31 @@ pub async fn translate_toggle(
     }
     start_tab(&app, &state, &id);
     Ok(true)
+}
+
+/// Translates the text selected in the page and shows it in an in-page bubble.
+///
+/// The selection lives in the page rather than in this process, so the command only wakes
+/// the injected script; that script already talks to `translate_texts` for the page
+/// translator. This replaces the old web-translator tab, which sent the selection to a
+/// third-party proxy page and always came back in Chinese regardless of the language
+/// setting.
+#[tauri::command]
+pub async fn translate_selection(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    let id = selected_label(&state, &window);
+    if id.is_empty() {
+        return Ok(());
+    }
+    if let Some(webview) = app.get_webview(&id) {
+        webview
+            .eval("window.__mixTranslateSelection && window.__mixTranslateSelection()")
+            .map_err(|err| AppError::new("eval", err.to_string()))?;
+    }
+    Ok(())
 }
 
 /// Puts the original text back.
@@ -381,45 +406,4 @@ pub async fn translate_texts(
         started.elapsed().as_millis()
     ));
     Ok(out)
-}
-/// Page translation through a web proxy.
-#[tauri::command]
-pub async fn translate_page(
-    app: AppHandle,
-    window: tauri::Window,
-    state: State<'_, AppState>,
-    target: Option<String>,
-) -> Result<String, AppError> {
-    let text = match target {
-        Some(value) => value,
-        None => {
-            let id = selected_label(&state, &window);
-            state
-                .try_read_core(window.label())
-                .and_then(|core| {
-                    core.tabs
-                        .iter()
-                        .find(|tab| tab.id == id)
-                        .map(|tab| tab.url.clone())
-                })
-                .unwrap_or_default()
-        }
-    };
-    let text = text.trim().to_string();
-    if text.is_empty() {
-        return Err(AppError::new("bad_url", "nothing to translate"));
-    }
-
-    let encoded = crate::permissions::encode(&text);
-    let proxy = if text.starts_with("http://") || text.starts_with("https://") {
-        format!(
-            "https://fanyi.baidu.com/transpage?query={encoded}&source=url&ie=utf8&from=auto&to=zh&render=1"
-        )
-    } else {
-        format!("https://fanyi.baidu.com/mtpe-individual/multimodal?query={encoded}&lang=auto2zh")
-    };
-
-    let page = tab_new(app, window, state, Some(proxy.clone()), None, None).await?;
-    crate::logging::info(&format!("translate {text} as {page}"));
-    Ok(proxy)
 }

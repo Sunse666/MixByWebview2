@@ -224,7 +224,7 @@ fn main() {
             ipc::translate_restore,
             ipc::translate_done,
             ipc::translate_texts,
-            ipc::translate_page,
+            ipc::translate_selection,
             ipc::translate_site,
             ipc::translate_site_state,
             ipc::translate_toggle,

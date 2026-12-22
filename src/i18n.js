@@ -28,7 +28,6 @@ const DICT = {
     "Bookmark this page": "收藏此页",
     "Translate this page": "翻译此页",
     "Show original": "显示原文",
-    "Open in the full translator": "在完整翻译器中打开",
     "Appearance": "外观",
     "Backspace": "退格",
     "Copy image address": "复制图片地址",

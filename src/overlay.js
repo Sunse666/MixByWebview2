@@ -847,10 +847,6 @@ async function bootAppMenu() {
         await render("root");
         await close();
       });
-      row("\u21aa", "Open in the full translator", "", async () => {
-        await invoke("translate_page", { target: null }).catch((error) => report(String(error)));
-        await close();
-      });
       row("\u2717", "Clear browsing data", "Ctrl+Shift+Del", act(() => invoke("app_clear_data")));
       divider();
       row("\u2606", "Bookmark this page", "Ctrl+D", act(async () => {
@@ -2224,15 +2220,12 @@ async function bootMenu() {
     await invoke("overlay_close");
   });
   if (context.selection) {
-    item("\u4e16", "Translate selection", "", async () => {
-      await invoke("translate_page", { target: context.selection }).catch((error) => report(String(error)));
-      await invoke("overlay_close");
-    });
+    item("\u4e16", "Translate selection", "", () => invoke("translate_selection"));
   }
-  item("\u4e16", "Translate page", "", async () => {
-    await invoke("translate_page", { target: null }).catch((error) => report(String(error)));
-    await invoke("overlay_close");
-  });
+  // Translates in place, through the same engine as the toolbar button. The old web
+  // translator tab was a third-party proxy page and ignored the target language setting.
+  const pageTranslated = await invoke("translate_state").catch(() => false);
+  item("\u4e16", pageTranslated ? "Show the original" : "Translate page", "", () => invoke("translate_toggle"));
   item("\u25a6", "QR code for this page", "", async () => {
     await invoke("overlay_open", { kind: "qr" }).catch((error) => report(String(error)));
   });

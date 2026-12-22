@@ -74,7 +74,7 @@
     "allow-translate-restore",
     "allow-translate-done",
     "allow-translate-texts",
-    "allow-translate-page",
+    "allow-translate-selection",
     "allow-translate-site",
     "allow-translate-site-state",
     "allow-translate-toggle",

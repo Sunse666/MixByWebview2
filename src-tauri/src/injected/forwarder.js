@@ -173,6 +173,113 @@
   };
 
   window.__mixTranslate = { collect: collect, apply: apply, restore: restore };
+
+  // Selection translation: the selection only exists here, so the menu command wakes this
+  // block and the answer is shown in a bubble over the page. It used to open a third-party
+  // translator page, which sent the text elsewhere and always answered in Chinese.
+  var selectionBubble = null;
+  var MAX_SELECTION = 6000;
+  var CHUNK_CHARS = 900;
+
+  var removeSelectionBubble = function () {
+    if (selectionBubble && selectionBubble.parentNode) {
+      selectionBubble.parentNode.removeChild(selectionBubble);
+    }
+    selectionBubble = null;
+  };
+
+  var chunkSelection = function (text) {
+    var chunks = [];
+    var rest = text.replace(/\s+/g, " ").trim();
+    while (rest.length > CHUNK_CHARS) {
+      var cut = rest.lastIndexOf(" ", CHUNK_CHARS);
+      if (cut < CHUNK_CHARS / 2) cut = CHUNK_CHARS;
+      chunks.push(rest.slice(0, cut));
+      rest = rest.slice(cut).replace(/^\s+/, "");
+    }
+    if (rest) chunks.push(rest);
+    return chunks;
+  };
+
+  var showSelectionBubble = function (text) {
+    removeSelectionBubble();
+    var rect = null;
+    try {
+      var selection = window.getSelection ? window.getSelection() : null;
+      if (selection && selection.rangeCount > 0) {
+        rect = selection.getRangeAt(0).getBoundingClientRect();
+      }
+    } catch (error) {
+      /* no range */
+    }
+    var maxWidth = 360;
+    var left = rect ? Math.min(window.innerWidth - maxWidth - 8, Math.max(8, rect.left)) : 16;
+    var top = rect ? rect.bottom + 8 : 16;
+    if (top > window.innerHeight - 140) top = rect ? Math.max(8, rect.top - 120) : 16;
+    var bubble = document.createElement("div");
+    bubble.id = "__mix-selection-translation";
+    bubble.style.cssText =
+      "position:fixed;left:" + Math.round(left) + "px;top:" + Math.round(top) + "px;" +
+      "z-index:2147483647;max-width:" + maxWidth + "px;max-height:260px;overflow:auto;" +
+      "padding:10px 30px 10px 12px;border-radius:10px;background:#202124;color:#e8eaed;" +
+      "border:1px solid #4c8dff;box-shadow:0 4px 16px rgba(0,0,0,.35);" +
+      "font:13px/1.5 system-ui,sans-serif;white-space:pre-wrap;word-break:break-word;";
+    var close = document.createElement("button");
+    close.type = "button";
+    close.textContent = "\u00d7";
+    close.title = "Close";
+    close.style.cssText =
+      "position:absolute;right:6px;top:4px;border:0;background:transparent;color:#9aa0a6;" +
+      "font:16px/1 sans-serif;cursor:pointer;padding:4px;";
+    close.addEventListener("click", function (event) {
+      event.stopPropagation();
+      removeSelectionBubble();
+    });
+    var body = document.createElement("div");
+    body.textContent = text;
+    bubble.appendChild(close);
+    bubble.appendChild(body);
+    (document.body || document.documentElement).appendChild(bubble);
+    selectionBubble = bubble;
+    return body;
+  };
+
+  window.__mixTranslateSelection = function () {
+    var selected = window.getSelection ? String(window.getSelection()) : "";
+    if (!selected.trim()) selected = window.__mixContextSelection || "";
+    var text = selected.trim();
+    if (!text) {
+      showSelectionBubble("Nothing selected");
+      return;
+    }
+    var body = showSelectionBubble("\u2026");
+    if (text.length > MAX_SELECTION) {
+      body.textContent =
+        "Selection is too long to translate (at most " + MAX_SELECTION + " characters)";
+      return;
+    }
+    if (!window.__TAURI_INTERNALS__ || !window.__TAURI_INTERNALS__.invoke) {
+      body.textContent = "Translation is unavailable";
+      return;
+    }
+    window.__TAURI_INTERNALS__
+      .invoke("translate_texts", { texts: chunkSelection(text) })
+      .then(function (translated) {
+        // The bubble may have been closed or replaced while the request was in flight.
+        if (!body.parentNode) return;
+        var answer = (translated || [])
+          .map(function (part) {
+            return part || "";
+          })
+          .join(" ")
+          .trim();
+        body.textContent = answer || "translation returned nothing";
+      })
+      .catch(function (error) {
+        if (!body.parentNode) return;
+        body.textContent = String((error && (error.message || error.code)) || error || "translation failed");
+      });
+  };
 })();
 
 // Fullscreen video.
@@ -1001,6 +1108,9 @@
     var link = event.target.closest ? event.target.closest("a") : null;
     var image = event.target.closest ? event.target.closest("img") : null;
     var selection = window.getSelection ? String(window.getSelection()) : "";
+    // Kept whole for the selection translator: the menu payload is cut to 200 characters
+    // because it only has to decide whether a row exists.
+    window.__mixContextSelection = selection || "";
     menuShownAt = Date.now();
     report({
       dismiss: false,

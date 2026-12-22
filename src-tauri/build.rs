@@ -102,7 +102,7 @@ fn main() {
         "translate_restore",
         "translate_done",
         "translate_texts",
-        "translate_page",
+        "translate_selection",
         "translate_site",
         "translate_site_state",
         "translate_toggle",
