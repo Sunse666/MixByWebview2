@@ -641,14 +641,19 @@ impl Settings {
 
         self.keep_alive_hosts = self.keep_alive_hosts.trim().to_string();
         // Hosts, not urls: a list that accumulates junk entries stops matching anything, and
-        // the comparison at page load is exact.
+        // the comparison at page load is exact. Lower case first so an upper-case `WWW.` is
+        // removed as well, and keep the first copy of each host so a hand-edited file cannot
+        // leave duplicates the settings list would show twice.
+        let mut seen_hosts = std::collections::HashSet::new();
         self.translate_hosts = self
             .translate_hosts
             .iter()
-            .map(|host| host.trim().trim_start_matches("www.").to_ascii_lowercase())
-            .filter(|host| !host.is_empty())
+            .map(|host| {
+                let lower = host.trim().to_ascii_lowercase();
+                lower.strip_prefix("www.").unwrap_or(&lower).to_string()
+            })
+            .filter(|host| !host.is_empty() && seen_hosts.insert(host.clone()))
             .collect();
-        self.translate_hosts.dedup();
         self.translate_hosts.truncate(200);
         self.drag_threshold = self.drag_threshold.clamp(8, 120);
         self.gesture_width = self.gesture_width.clamp(1, 10);
@@ -942,6 +947,24 @@ mod tests {
             r#"{"schema_version":1,"translate_to":"zh"}"#,
         );
         assert!(Settings::load(&file).translate_fallback);
+    }
+
+    #[test]
+    fn always_translate_hosts_are_normalised_once_each() {
+        let mut settings = Settings {
+            translate_hosts: vec![
+                " WWW.Example.com ".into(),
+                "news.example.com".into(),
+                "example.com".into(),
+                "NEWS.Example.COM".into(),
+            ],
+            ..Settings::default()
+        };
+        settings.sanitize();
+        assert_eq!(
+            settings.translate_hosts,
+            vec!["example.com".to_string(), "news.example.com".to_string()]
+        );
     }
 
     #[test]
