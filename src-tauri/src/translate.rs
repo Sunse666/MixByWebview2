@@ -23,7 +23,7 @@ fn client() -> Result<reqwest::Client, String> {
     if let Some(held) = guard.as_ref() {
         return Ok(held.clone());
     }
-    let built = reqwest::Client::builder()
+    let built = crate::net::client_builder()
         .cookie_store(true)
         .timeout(Duration::from_secs(20))
         .user_agent(UA)

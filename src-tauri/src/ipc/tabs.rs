@@ -698,7 +698,10 @@ pub async fn tab_navigate(
             state.nav.write().error_shown.remove(&selected);
         }
     }
-    if url.starts_with("http") && !trusted_url(&url) {
+    // A direct TCP probe is only evidence when the webview is going direct too. Under a
+    // proxy it fails for exactly the hosts the proxy exists to reach, so navigation goes
+    // ahead and WebView2's own failure path decides whether to show the error page.
+    if url.starts_with("http") && !trusted_url(&url) && !crate::net::proxy_in_use() {
         let reach = state.nav.read().reachability.clone();
         let probe_url = url.clone();
         let reachable = tauri::async_runtime::spawn_blocking(move || reach.check(&probe_url))

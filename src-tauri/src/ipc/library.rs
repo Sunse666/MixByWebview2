@@ -12,7 +12,7 @@ fn icon_client() -> Option<&'static reqwest::Client> {
     if let Some(client) = CLIENT.get() {
         return Some(client);
     }
-    let built = reqwest::Client::builder()
+    let built = crate::net::client_builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .ok()?;

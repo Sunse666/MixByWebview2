@@ -1,12 +1,121 @@
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_millis(1500);
 const TTL: Duration = Duration::from_secs(300);
 /// Budget a probe may take before the answer counts as reachable.
 const BUDGET: Duration = Duration::from_millis(2000);
+
+/// What the settings asked internal requests to do about proxies.
+///
+/// The webviews receive the same choice as a WebView2 browser argument. Requests made by
+/// this process - downloads, translation, favicons, bilibili lookups - used to build their
+/// own clients and ignore it completely, so a manual proxy loaded pages while every
+/// download and translation went straight out (or straight into a firewall).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProxyChoice {
+    System,
+    Off,
+    Manual(String),
+}
+
+impl ProxyChoice {
+    /// Same meaning as `tabs::proxy_label`: manual with no server is the system proxy,
+    /// because that is what the webviews are given when the server field is empty.
+    pub fn parse(mode: &str, server: &str) -> Self {
+        match mode {
+            "off" => ProxyChoice::Off,
+            "manual" if !server.trim().is_empty() => ProxyChoice::Manual(server.trim().to_string()),
+            _ => ProxyChoice::System,
+        }
+    }
+}
+
+static PROXY: OnceLock<ProxyChoice> = OnceLock::new();
+
+/// Records the proxy the settings asked for. Called once at startup, before any client
+/// can be built; like the webview arguments, a change takes effect after a restart.
+pub fn set_proxy(mode: &str, server: &str) {
+    let _ = PROXY.set(ProxyChoice::parse(mode, server));
+}
+
+pub fn proxy_choice() -> ProxyChoice {
+    PROXY.get().cloned().unwrap_or(ProxyChoice::System)
+}
+
+/// Every request made by this process outside a webview goes through one of these, so the
+/// proxy setting governs downloads and translation the same way it governs pages.
+pub fn client_builder() -> reqwest::ClientBuilder {
+    apply_proxy(reqwest::Client::builder(), &proxy_choice())
+}
+
+fn apply_proxy(builder: reqwest::ClientBuilder, choice: &ProxyChoice) -> reqwest::ClientBuilder {
+    match choice {
+        ProxyChoice::System => builder,
+        ProxyChoice::Off => builder.no_proxy(),
+        ProxyChoice::Manual(server) => match reqwest::Proxy::all(server.as_str()) {
+            Ok(proxy) => builder.proxy(proxy),
+            Err(err) => {
+                crate::logging::warn(&format!(
+                    "proxy: cannot use {server:?} for {err}; going direct"
+                ));
+                builder.no_proxy()
+            }
+        },
+    }
+}
+
+/// Whether a configured proxy may be the only way out of this machine.
+///
+/// The direct TCP probe cannot tell a blocked host from a dead one when the webview goes
+/// through a proxy, so in that case navigation is left to WebView2 and its own failure
+/// path instead of being turned into the error page up front.
+pub fn proxy_in_use() -> bool {
+    match proxy_choice() {
+        ProxyChoice::Off => false,
+        ProxyChoice::Manual(_) => true,
+        ProxyChoice::System => system_proxy_configured(),
+    }
+}
+
+fn env_proxy_set() -> bool {
+    [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
+#[cfg(windows)]
+fn system_proxy_configured() -> bool {
+    // WebView2 reads the same Internet Settings values, so a proxy left on here is exactly
+    // the case where a direct probe disagrees with what the page will do.
+    let registry = (|| -> Option<bool> {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        let key = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings")
+            .ok()?;
+        let enabled: u32 = key.get_value("ProxyEnable").unwrap_or(0);
+        let server: String = key.get_value("ProxyServer").unwrap_or_default();
+        let pac: String = key.get_value("AutoConfigURL").unwrap_or_default();
+        Some((enabled != 0 && !server.trim().is_empty()) || !pac.trim().is_empty())
+    })();
+    registry.unwrap_or(false) || env_proxy_set()
+}
+
+#[cfg(not(windows))]
+fn system_proxy_configured() -> bool {
+    env_proxy_set()
+}
 
 /// Probes a host before navigating, so an unreachable one shows our page.
 #[derive(Default)]
@@ -153,6 +262,40 @@ pub fn host_and_port(url: &str) -> Option<(String, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_choice_follows_the_same_meaning_as_the_webviews() {
+        assert_eq!(
+            ProxyChoice::parse("off", "127.0.0.1:7890"),
+            ProxyChoice::Off
+        );
+        assert_eq!(
+            ProxyChoice::parse("manual", " 127.0.0.1:7890 "),
+            ProxyChoice::Manual("127.0.0.1:7890".into())
+        );
+        assert_eq!(ProxyChoice::parse("manual", "   "), ProxyChoice::System);
+        assert_eq!(
+            ProxyChoice::parse("system", "127.0.0.1:7890"),
+            ProxyChoice::System
+        );
+    }
+
+    #[test]
+    fn every_proxy_choice_builds_a_client() {
+        for choice in [
+            ProxyChoice::System,
+            ProxyChoice::Off,
+            ProxyChoice::Manual("127.0.0.1:7890".into()),
+            ProxyChoice::Manual("socks5://127.0.0.1:1080".into()),
+        ] {
+            assert!(
+                apply_proxy(reqwest::Client::builder(), &choice)
+                    .build()
+                    .is_ok(),
+                "should build: {choice:?}"
+            );
+        }
+    }
 
     #[test]
     fn host_and_port_handles_the_common_forms() {

@@ -143,6 +143,7 @@ fn main() {
                 logging::info(&format!("proxy: {args}"));
             }
             crate::tabs::set_proxy_args(proxy_args);
+            crate::net::set_proxy(&settings.proxy_mode, &settings.proxy_server);
             let ext_infos = extensions::scan(&dirs, &settings.disabled_extensions);
             let scripts = userscripts::scan(&dirs.scripts);
             crate::tabs::apply_settings(&dirs, &settings);

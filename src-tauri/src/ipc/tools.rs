@@ -1169,7 +1169,7 @@ pub async fn bili_download(
     // depends on who is asking, so the answer carries the reader's own entitlements. Scoped
     // to the watch page, which is what the bilibili api expects to be asked on behalf of.
     let session = crate::downloads::request_for(&app, &label, &page_url);
-    let client = reqwest::Client::builder()
+    let client = crate::net::client_builder()
         .timeout(std::time::Duration::from_secs(60))
         .user_agent(crate::fetch::USER_AGENT)
         .build()
@@ -1348,7 +1348,7 @@ pub(crate) async fn save_url(
         .as_deref()
         .map(|label| crate::downloads::request_for(&app, label, &url))
         .unwrap_or_default();
-    let client = reqwest::Client::builder()
+    let client = crate::net::client_builder()
         .timeout(std::time::Duration::from_secs(600))
         .user_agent(crate::fetch::USER_AGENT)
         .build()

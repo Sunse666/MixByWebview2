@@ -279,7 +279,7 @@ pub fn start_with(
     let active_guard = active.clone();
     let known_total = crate::downloads::recorded_total(&app, id);
     let handle = tauri::async_runtime::spawn(async move {
-        let client = reqwest::Client::builder()
+        let client = crate::net::client_builder()
             .timeout(std::time::Duration::from_secs(600))
             .user_agent(USER_AGENT)
             .build();
