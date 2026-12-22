@@ -146,6 +146,65 @@ async fn translate_chunk(
         .ok_or_else(|| format!("unexpected answer: {body}"))
 }
 
+/// Splits a text longer than one request may carry into pieces within the limit, breaking
+/// at whitespace when there is some in the second half of the window. Each piece carries
+/// whether the cut it started after had whitespace, so the answers join back the same way.
+fn split_long(text: &str) -> Vec<(&str, bool)> {
+    let mut pieces = Vec::new();
+    let mut rest = text;
+    let mut spaced = false;
+    while rest.chars().count() > CHUNK {
+        let cut = rest
+            .char_indices()
+            .nth(CHUNK)
+            .map(|(at, _)| at)
+            .unwrap_or(rest.len());
+        let mut split = cut;
+        if let Some(space) = rest[..split].rfind(char::is_whitespace) {
+            if rest[..space].chars().count() >= CHUNK / 2 {
+                split = space;
+            }
+        }
+        let raw_head = &rest[..split];
+        let heading = raw_head.trim_end();
+        let tail = &rest[split..];
+        if !heading.is_empty() {
+            pieces.push((heading, spaced));
+        }
+        spaced = raw_head.len() > heading.len() || tail.starts_with(char::is_whitespace);
+        rest = tail.trim_start();
+        if rest.is_empty() {
+            return pieces;
+        }
+    }
+    if !rest.is_empty() {
+        pieces.push((rest, spaced));
+    }
+    pieces
+}
+
+/// Translates one text, splitting it when it is longer than one request may carry.
+///
+/// A single request is silently cut off past the limit, so sending a long paragraph whole
+/// replaced it with the first part of its translation and dropped the rest.
+async fn translate_one(
+    client: &reqwest::Client,
+    token: &Token,
+    text: &str,
+    to: &str,
+) -> Option<String> {
+    let pieces = split_long(text);
+    let mut joined = String::new();
+    for (index, (piece, spaced)) in pieces.iter().enumerate() {
+        let answer = translate_chunk(client, token, piece, to).await.ok()?;
+        if index > 0 && *spaced {
+            joined.push(' ');
+        }
+        joined.push_str(answer.trim());
+    }
+    (!joined.is_empty()).then_some(joined)
+}
+
 /// Warms the token and the cookie jar so the first click is not slow.
 pub async fn warm() {
     if let Ok(client) = client() {
@@ -174,14 +233,16 @@ async fn translate_many(
         handles.push((
             index,
             tauri::async_runtime::spawn(async move {
-                translate_chunk(&client, &token, &body, &target).await
+                translate_one(&client, &token, &body, &target)
+                    .await
+                    .unwrap_or_default()
             }),
         ));
     }
 
     let mut out = vec![String::new(); texts.len()];
     for (index, handle) in handles {
-        if let Ok(Ok(one)) = handle.await {
+        if let Ok(one) = handle.await {
             out[index] = one;
         }
     }
@@ -264,8 +325,7 @@ async fn translate_microsoft(texts: Vec<String>, to: &str) -> Vec<String> {
     for group in batches(&texts) {
         if group.len() == 1 {
             let only = &texts[group[0]];
-            let clipped: String = only.chars().take(CHUNK).collect();
-            if let Ok(text) = translate_chunk(&client, &first, &clipped, to).await {
+            if let Some(text) = translate_one(&client, &first, only, to).await {
                 out[group[0]] = text;
             }
             continue;
@@ -287,7 +347,7 @@ async fn translate_microsoft(texts: Vec<String>, to: &str) -> Vec<String> {
                 } else {
                     for index in group {
                         let text = &texts[index];
-                        if let Ok(one) = translate_chunk(&client, &first, text, to).await {
+                        if let Some(one) = translate_one(&client, &first, text, to).await {
                             out[index] = one;
                         }
                     }
@@ -539,8 +599,8 @@ async fn translate_fallback(texts: Vec<String>, to: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        fallback_answer, fallback_pieces, fallback_target, guess_source, merge_missing,
-        FALLBACK_QUERY_BYTES,
+        fallback_answer, fallback_pieces, fallback_target, guess_source, merge_missing, split_long,
+        CHUNK, FALLBACK_QUERY_BYTES,
     };
 
     #[test]
@@ -620,6 +680,35 @@ mod tests {
         assert!(pieces.iter().skip(1).all(|(_, spaced)| !*spaced));
         let chars: usize = pieces.iter().map(|(piece, _)| piece.chars().count()).sum();
         assert_eq!(chars, 400);
+    }
+
+    #[test]
+    fn a_long_paragraph_is_split_into_requests_the_primary_engine_takes() {
+        let chinese = "\u{4e2d}".repeat(CHUNK * 2 + 20);
+        let pieces = split_long(&chinese);
+        assert_eq!(pieces.len(), 3);
+        for (piece, _) in &pieces {
+            assert!(piece.chars().count() <= CHUNK);
+        }
+        assert!(pieces.iter().skip(1).all(|(_, spaced)| !*spaced));
+        let rebuilt: String = pieces.iter().map(|(piece, _)| *piece).collect();
+        assert_eq!(rebuilt, chinese);
+
+        let english = "alpha beta gamma ".repeat(150);
+        let english = english.trim();
+        let pieces = split_long(english);
+        assert!(pieces.len() > 1);
+        for (piece, _) in &pieces {
+            assert!(piece.chars().count() <= CHUNK);
+            assert!(!piece.is_empty());
+        }
+        assert!(pieces.iter().skip(1).all(|(_, spaced)| *spaced));
+        let rebuilt = pieces
+            .iter()
+            .map(|(piece, _)| *piece)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(rebuilt, english);
     }
 
     #[test]
