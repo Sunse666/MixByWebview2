@@ -301,21 +301,46 @@ async fn translate_microsoft(texts: Vec<String>, to: &str) -> Vec<String> {
 }
 
 /// Script based language guess; MyMemory refuses an "auto" source language.
+///
+/// Kana and hangul win over the Han characters they borrow, because a Japanese or Korean
+/// sentence mixing in Han would otherwise be sent as Chinese. Han on its own is Chinese;
+/// refusing it used to skip every Chinese source, which made the fallback useless for the
+/// pages this app mostly translates.
 fn guess_source(text: &str) -> Option<&'static str> {
     let mut latin = 0;
+    let mut han = false;
+    let mut kana = false;
+    let mut hangul = false;
+    let mut cyrillic = false;
+    let mut arabic = false;
     for ch in text.chars() {
         match ch {
-            '\u{4e00}'..='\u{9fff}' => return None,
-            '\u{0400}'..='\u{04FF}' => return Some("ru"),
-            '\u{0600}'..='\u{06FF}' => return Some("ar"),
-            '\u{3040}'..='\u{30FF}' => return Some("ja"),
-            '\u{AC00}'..='\u{D7AF}' => return Some("ko"),
+            '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' => han = true,
+            '\u{3040}'..='\u{30FF}' => kana = true,
+            '\u{AC00}'..='\u{D7AF}' => hangul = true,
+            '\u{0400}'..='\u{04FF}' => cyrillic = true,
+            '\u{0600}'..='\u{06FF}' => arabic = true,
             _ => {
                 if ch.is_ascii_alphabetic() {
                     latin += 1;
                 }
             }
         }
+    }
+    if kana {
+        return Some("ja");
+    }
+    if hangul {
+        return Some("ko");
+    }
+    if cyrillic {
+        return Some("ru");
+    }
+    if arabic {
+        return Some("ar");
+    }
+    if han {
+        return Some("zh-CN");
     }
     if latin == 0 {
         return None;
@@ -381,7 +406,7 @@ async fn translate_fallback(texts: Vec<String>, to: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fallback_target, merge_missing};
+    use super::{fallback_target, guess_source, merge_missing};
 
     #[test]
     fn the_secondary_engine_only_fills_the_slots_the_primary_left_empty() {
@@ -394,6 +419,18 @@ mod tests {
         let filled = merge_missing(&mut slots, &[1, 3], vec!["zwei".to_string(), String::new()]);
         assert_eq!(filled, 1);
         assert_eq!(slots, vec!["one", "zwei", "three", ""]);
+    }
+
+    #[test]
+    fn the_secondary_engine_gets_a_source_language_for_han_text_too() {
+        assert_eq!(guess_source("hello there"), Some("en"));
+        assert_eq!(guess_source("中文正文"), Some("zh-CN"));
+        // A Japanese sentence with kanji must not be read as Chinese.
+        assert_eq!(guess_source("今日は良い天気です"), Some("ja"));
+        assert_eq!(guess_source("한국어 문장"), Some("ko"));
+        assert_eq!(guess_source("Привет"), Some("ru"));
+        assert_eq!(guess_source("مرحبا"), Some("ar"));
+        assert_eq!(guess_source("12345 !?"), None);
     }
 
     #[test]
