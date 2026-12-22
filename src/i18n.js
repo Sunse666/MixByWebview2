@@ -19,6 +19,13 @@ const DICT = {
       "把正文发给第二个翻译服务；关闭后只用 Microsoft",
     "Translate pages into": "网页翻译为",
     "Used by page translation and the selected-text bubble": "整页翻译和选中内容气泡的目标语言",
+    "Sites translated on sight": "总是翻译的站点",
+    "Pages on these sites are translated as soon as they load": "这些站点上的页面加载后会自动翻译",
+    "No sites yet. Add one below, or use Always translate this site in the menu.":
+      "还没有站点。在下方添加，或在菜单里选择“总是翻译此站点”。",
+    Add: "添加",
+    "Type a site such as example.com": "输入站点，例如 example.com",
+    "Already in the list": "已在列表中",
     History: "历史记录",
     Shortcuts: "快捷键",
     Toolbar: "工具栏",

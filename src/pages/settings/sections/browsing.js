@@ -88,6 +88,108 @@ export function buildBrowsing({ settings, invoke }) {
     : [...TRANSLATE_TARGETS, [currentTarget, currentTarget]];
   const targetField = selectField(invoke, targetOptions, currentTarget, "translate_to");
 
+  // --- always-translate sites ---------------------------------------------
+  // The menu only knows the page on screen; this is where the whole list can be seen and
+  // edited. Entries are stored the way the page-load check compares them - a bare lowercase
+  // host without `www.` - so a pasted address is reduced to its host before it is saved.
+  let hosts = Array.isArray(settings.translate_hosts) ? [...settings.translate_hosts] : [];
+  const persistHosts = () => save({ translate_hosts: hosts });
+
+  /// Reduces whatever was typed (a host, or a whole address) to the stored shape.
+  const hostOf = (value) => {
+    const raw = String(value || "").trim().toLowerCase();
+    if (!raw) return "";
+    let host = "";
+    try {
+      host = new URL(raw.includes("://") ? raw : `https://${raw}`).hostname;
+    } catch {
+      return "";
+    }
+    host = host.replace(/^www\./, "");
+    return /^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(host) ? host : "";
+  };
+
+  const siteList = document.createElement("div");
+  siteList.style.display = "flex";
+  siteList.style.flexDirection = "column";
+  siteList.style.gap = "6px";
+
+  const siteInput = document.createElement("input");
+  siteInput.className = "hex";
+  siteInput.style.width = "240px";
+  siteInput.placeholder = "example.com";
+  siteInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") addSite();
+  });
+
+  const siteNote = document.createElement("span");
+  siteNote.className = "card-note";
+
+  const paintSites = () => {
+    siteList.replaceChildren();
+    if (!hosts.length) {
+      const empty = document.createElement("p");
+      empty.className = "card-note";
+      empty.textContent = t(
+        "No sites yet. Add one below, or use Always translate this site in the menu.",
+      );
+      siteList.append(empty);
+      return;
+    }
+    for (const host of hosts) {
+      const line = document.createElement("div");
+      line.className = "entry";
+      const name = document.createElement("span");
+      name.className = "title";
+      name.textContent = host;
+      const drop = document.createElement("button");
+      drop.className = "button";
+      drop.textContent = t("Remove");
+      drop.addEventListener("click", () => {
+        hosts = hosts.filter((item) => item !== host);
+        siteNote.textContent = "";
+        persistHosts();
+        paintSites();
+      });
+      line.append(name, drop);
+      siteList.append(line);
+    }
+  };
+
+  const addSite = () => {
+    const host = hostOf(siteInput.value);
+    if (!host) {
+      siteNote.textContent = t("Type a site such as example.com");
+      return;
+    }
+    if (hosts.includes(host)) {
+      siteNote.textContent = t("Already in the list");
+      return;
+    }
+    hosts = [...hosts, host];
+    siteInput.value = "";
+    siteNote.textContent = "";
+    persistHosts();
+    paintSites();
+  };
+
+  const addSiteButton = document.createElement("button");
+  addSiteButton.className = "button";
+  addSiteButton.textContent = t("Add");
+  addSiteButton.addEventListener("click", () => addSite());
+
+  const addRow = document.createElement("div");
+  addRow.className = "row-inline";
+  addRow.append(siteInput, addSiteButton, siteNote);
+
+  const sitesBlock = document.createElement("div");
+  sitesBlock.style.display = "flex";
+  sitesBlock.style.flexDirection = "column";
+  sitesBlock.style.gap = "8px";
+  sitesBlock.style.padding = "2px 10px 8px";
+  sitesBlock.append(siteList, addRow);
+  paintSites();
+
   card.append(
     switchRow("Autoscroll with the middle button", "autoscroll"),
     // Not offered as a switch. Pasting on a middle click needs the clipboard read from inside
@@ -145,6 +247,11 @@ export function buildBrowsing({ settings, invoke }) {
       t("Sends the text to a second translation service; off keeps translation at Microsoft only"),
       switchEl(settings.translate_fallback !== false, (on) => save({ translate_fallback: on })),
     ),
+    row(
+      t("Sites translated on sight"),
+      t("Pages on these sites are translated as soon as they load"),
+    ),
+    sitesBlock,
     row(
       t("Schemes a page may open without asking"),
       t("Separated by a comma, a semicolon or a space"),
