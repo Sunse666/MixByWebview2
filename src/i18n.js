@@ -14,6 +14,9 @@ const DICT = {
     "Already present": "已存在",
     Skipped: "已跳过",
     "no bookmarks found in that file": "文件里没有找到书签",
+    "Fall back to MyMemory when translation fails": "翻译失败时回退到 MyMemory",
+    "Sends the text to a second translation service; off keeps translation at Microsoft only":
+      "把正文发给第二个翻译服务；关闭后只用 Microsoft",
     History: "历史记录",
     Shortcuts: "快捷键",
     Toolbar: "工具栏",

@@ -397,8 +397,9 @@ pub async fn translate_texts(
         .into_iter()
         .map(|text| text.trim().to_string())
         .collect();
+    let allow_fallback = state.settings.read().translate_fallback;
     let started = std::time::Instant::now();
-    let out = crate::translate::translate(trimmed, &target).await;
+    let out = crate::translate::translate(trimmed, &target, allow_fallback).await;
     let done = out.iter().filter(|text| !text.is_empty()).count();
     crate::logging::info(&format!(
         "translated {done}/{} blocks to {target} in {} ms",

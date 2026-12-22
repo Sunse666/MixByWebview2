@@ -189,11 +189,19 @@ async fn translate_many(
 }
 
 /// Translates one string per slot; empty results mean "leave it alone".
-pub async fn translate(texts: Vec<String>, to: &str) -> Vec<String> {
+///
+/// `allow_fallback` gates the second engine: it is a second third party receiving the
+/// same text, so when the reader turns it off a failed Microsoft request returns nothing
+/// instead of asking MyMemory.
+pub async fn translate(texts: Vec<String>, to: &str, allow_fallback: bool) -> Vec<String> {
     let wanted = texts.len();
     let primary = translate_microsoft(texts.clone(), to).await;
     let done = primary.iter().filter(|text| !text.is_empty()).count();
     if done > 0 || wanted == 0 {
+        return primary;
+    }
+    if !allow_fallback {
+        crate::logging::warn("translator: primary returned nothing; fallback is off");
         return primary;
     }
 

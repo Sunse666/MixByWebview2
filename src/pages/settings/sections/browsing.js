@@ -110,6 +110,11 @@ export function buildBrowsing({ settings, invoke }) {
     ),
     eyeRow,
     row(
+      t("Fall back to MyMemory when translation fails"),
+      t("Sends the text to a second translation service; off keeps translation at Microsoft only"),
+      switchEl(settings.translate_fallback !== false, (on) => save({ translate_fallback: on })),
+    ),
+    row(
       t("Schemes a page may open without asking"),
       t("Separated by a comma, a semicolon or a space"),
     ),

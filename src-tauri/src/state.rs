@@ -182,6 +182,13 @@ pub struct Settings {
     pub disabled_extensions: Vec<String>,
 
     pub translate_to: String,
+    /// When Microsoft's translator returns nothing, try MyMemory as a second engine.
+    ///
+    /// A switch because that fallback sends the page text to a second third party; the
+    /// reader decides whether that is acceptable, and turning it off keeps translation at
+    /// Microsoft only.
+    #[serde(default = "default_true")]
+    pub translate_fallback: bool,
     /// A search template with %s; wins over search_engine when set.
     pub custom_search: String,
     /// Right button gestures such as L for back.
@@ -457,6 +464,7 @@ impl Default for Settings {
             translate_hosts: Vec::new(),
             disabled_extensions: Vec::new(),
             translate_to: "zh".into(),
+            translate_fallback: true,
             gestures: true,
             super_drag: true,
             drag_hint: true,
@@ -925,6 +933,15 @@ mod tests {
         let settings = Settings::load(&file);
         assert!(settings.toolbar.iter().any(|id| id == "zoom"));
         assert!(!settings.toolbar.iter().any(|id| id == "find"));
+    }
+
+    #[test]
+    fn translation_fallback_is_on_for_a_file_that_predates_it() {
+        let file = write(
+            "mix-settings-fallback",
+            r#"{"schema_version":1,"translate_to":"zh"}"#,
+        );
+        assert!(Settings::load(&file).translate_fallback);
     }
 
     #[test]
