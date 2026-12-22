@@ -1760,7 +1760,18 @@ async function boot() {
     if (!tab) return;
     tab.loading = event.payload.loading;
     renderTabs();
-    if (tab.id === selected) syncLoading();
+    if (tab.id !== selected) return;
+    syncLoading();
+    if (event.payload.loading) {
+      // A new document starts untranslated; the toolbar follows what the backend now says
+      // instead of keeping the previous page's lit icon.
+      invoke("translate_state")
+        .then((on) => {
+          translateOn = Boolean(on);
+          renderToolbar();
+        })
+        .catch(() => {});
+    }
   });
   await listen("tab:icon", (event) => {
     const tab = tabs.find((item) => item.id === event.payload.id);
