@@ -219,8 +219,12 @@ pub async fn translate_site(
         if enable { "always" } else { "never again" }
     ));
     if enable {
-        state.ui.write().translated_tabs.remove(&id);
-        start_tab(&app, &state, &id);
+        // Only a page that is still in its original language needs translating. Running the
+        // script again over an already translated page finds no new text and reports a
+        // failure, which would also clear the translated mark.
+        if !state.ui.read().translated_tabs.contains(&id) {
+            start_tab(&app, &state, &id);
+        }
     }
     Ok(enable)
 }
