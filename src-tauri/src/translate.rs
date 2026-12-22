@@ -360,32 +360,120 @@ fn fallback_target(to: &str) -> &str {
     }
 }
 
-/// Whether an answer from the secondary engine is a translation and not a message about
-/// the service itself.
+/// Whether an answer from the secondary engine is a message about the service itself.
 ///
 /// MyMemory reports some failures (the same source and target, an invalid pair, a query
 /// over its limit) as an ordinary answer whose `translatedText` is an English explanation.
 /// Writing that explanation into the page is worse than leaving the original sentence, so
 /// anything that speaks for the service is refused.
-fn fallback_answer<'a>(trimmed: &str, answer: &'a str) -> Option<&'a str> {
-    let text = answer.trim();
-    if text.is_empty() || text == trimmed {
-        return None;
+fn speaks_for_service(text: &str) -> bool {
+    if text.is_empty() {
+        return true;
     }
-    let speaks_for_service = [
+    let markers = [
         "MYMEMORY WARNING",
         "PLEASE SELECT TWO DISTINCT LANGUAGES",
         "INVALID LANGUAGE PAIR",
         "QUERY LENGTH LIMIT",
         "NO QUERY SPECIFIED",
     ];
-    if speaks_for_service
-        .iter()
-        .any(|marker| text.contains(marker))
-    {
+    markers.iter().any(|marker| text.contains(marker))
+}
+
+/// Whether an answer from the secondary engine is a translation and not a message about
+/// the service itself.
+fn fallback_answer<'a>(trimmed: &str, answer: &'a str) -> Option<&'a str> {
+    let text = answer.trim();
+    if speaks_for_service(text) || text == trimmed {
         return None;
     }
     Some(text)
+}
+
+/// The secondary engine refuses a query over roughly 500 bytes; this leaves room for the
+/// url encoding around it.
+const FALLBACK_QUERY_BYTES: usize = 450;
+
+/// Splits a text into queries the secondary engine accepts, keeping to word boundaries
+/// when there is whitespace to break on. Each piece carries whether the cut it started
+/// after had whitespace, so the answers can be joined back with the same separator.
+fn fallback_pieces(text: &str) -> Vec<(&str, bool)> {
+    let mut pieces = Vec::new();
+    let mut rest = text;
+    let mut spaced = false;
+    while rest.len() > FALLBACK_QUERY_BYTES {
+        let mut cut = FALLBACK_QUERY_BYTES;
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        if let Some(space) = rest[..cut].rfind(char::is_whitespace) {
+            if space >= cut / 2 {
+                cut = space;
+            }
+        }
+        let raw_head = &rest[..cut];
+        let heading = raw_head.trim_end();
+        let tail = &rest[cut..];
+        if !heading.is_empty() {
+            pieces.push((heading, spaced));
+        }
+        spaced = raw_head.len() > heading.len() || tail.starts_with(char::is_whitespace);
+        rest = tail.trim_start();
+        if rest.is_empty() {
+            return pieces;
+        }
+    }
+    if !rest.is_empty() {
+        pieces.push((rest, spaced));
+    }
+    pieces
+}
+
+/// What one request to the secondary engine produced.
+enum FallbackAsk {
+    Answer(String),
+    Quota,
+    Error,
+}
+
+async fn ask_fallback(
+    client: &reqwest::Client,
+    text: &str,
+    source: &str,
+    target: &str,
+) -> FallbackAsk {
+    let url = format!(
+        "https://api.mymemory.translated.net/get?q={}&langpair={source}|{target}",
+        crate::permissions::encode(text)
+    );
+    let Ok(response) = client.get(&url).send().await else {
+        return FallbackAsk::Error;
+    };
+    let body: serde_json::Value = response.json().await.unwrap_or_default();
+    let status = body
+        .get("responseStatus")
+        .and_then(|value| value.as_u64())
+        .unwrap_or(200);
+    if status == 429 {
+        return FallbackAsk::Quota;
+    }
+    if status != 200 {
+        crate::logging::warn(&format!("translator: secondary engine answered {status}"));
+        return FallbackAsk::Error;
+    }
+    let translated = body
+        .get("responseData")
+        .and_then(|data| data.get("translatedText"))
+        .and_then(|value| value.as_str())
+        .unwrap_or_default();
+    if translated.contains("MYMEMORY WARNING") {
+        return FallbackAsk::Quota;
+    }
+    let answer = translated.trim();
+    if speaks_for_service(answer) {
+        return FallbackAsk::Error;
+    }
+    FallbackAsk::Answer(answer.to_string())
 }
 
 async fn translate_fallback(texts: Vec<String>, to: &str) -> Vec<String> {
@@ -410,33 +498,37 @@ async fn translate_fallback(texts: Vec<String>, to: &str) -> Vec<String> {
         }
         budget -= trimmed.len();
 
-        let url = format!(
-            "https://api.mymemory.translated.net/get?q={}&langpair={source}|{target}",
-            crate::permissions::encode(trimmed)
-        );
-        let Ok(response) = client.get(&url).send().await else {
-            continue;
-        };
-        let body: serde_json::Value = response.json().await.unwrap_or_default();
-        let status = body
-            .get("responseStatus")
-            .and_then(|value| value.as_u64())
-            .unwrap_or(200);
-        let translated = body
-            .get("responseData")
-            .and_then(|data| data.get("translatedText"))
-            .and_then(|value| value.as_str())
-            .unwrap_or_default()
-            .to_string();
-        if translated.contains("MYMEMORY WARNING") || status == 429 {
+        let pieces = fallback_pieces(trimmed);
+        let mut joined = String::new();
+        let mut failed = false;
+        let mut quota = false;
+        for (position, (piece, spaced)) in pieces.iter().enumerate() {
+            match ask_fallback(&client, piece, source, target).await {
+                FallbackAsk::Answer(answer) => {
+                    if position > 0 && *spaced {
+                        joined.push(' ');
+                    }
+                    joined.push_str(&answer);
+                }
+                FallbackAsk::Quota => {
+                    quota = true;
+                    failed = true;
+                    break;
+                }
+                FallbackAsk::Error => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if quota {
             crate::logging::warn("translator: secondary engine quota reached");
             break;
         }
-        if status != 200 {
-            crate::logging::warn(&format!("translator: secondary engine answered {status}"));
+        if failed {
             continue;
         }
-        if let Some(answer) = fallback_answer(trimmed, &translated) {
+        if let Some(answer) = fallback_answer(trimmed, &joined) {
             out[index] = answer.to_string();
         }
     }
@@ -446,7 +538,10 @@ async fn translate_fallback(texts: Vec<String>, to: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fallback_answer, fallback_target, guess_source, merge_missing};
+    use super::{
+        fallback_answer, fallback_pieces, fallback_target, guess_source, merge_missing,
+        FALLBACK_QUERY_BYTES,
+    };
 
     #[test]
     fn the_secondary_engine_only_fills_the_slots_the_primary_left_empty() {
@@ -493,6 +588,38 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_long_text_is_split_into_queries_the_secondary_engine_takes() {
+        let english = "alpha beta gamma ".repeat(60);
+        let english = english.trim();
+        let pieces = fallback_pieces(english);
+        assert!(pieces.len() > 1);
+        for (piece, _) in &pieces {
+            assert!(piece.len() <= FALLBACK_QUERY_BYTES);
+            assert!(!piece.is_empty());
+        }
+        assert!(pieces.iter().skip(1).all(|(_, spaced)| *spaced));
+        let rebuilt = pieces
+            .iter()
+            .map(|(piece, _)| *piece)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(rebuilt, english);
+
+        // Chinese has no spaces to break on, so cuts land between characters and the
+        // answers join back without inserting spaces.
+        let chinese = "\u{4e2d}".repeat(400);
+        let pieces = fallback_pieces(&chinese);
+        assert!(pieces.len() >= 3);
+        for (piece, _) in &pieces {
+            assert!(piece.len() <= FALLBACK_QUERY_BYTES);
+            assert!(piece.chars().all(|ch| ch == '\u{4e2d}'));
+        }
+        assert!(pieces.iter().skip(1).all(|(_, spaced)| !*spaced));
+        let chars: usize = pieces.iter().map(|(piece, _)| piece.chars().count()).sum();
+        assert_eq!(chars, 400);
     }
 
     #[test]
