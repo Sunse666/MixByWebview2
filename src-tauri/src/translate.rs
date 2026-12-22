@@ -360,6 +360,34 @@ fn fallback_target(to: &str) -> &str {
     }
 }
 
+/// Whether an answer from the secondary engine is a translation and not a message about
+/// the service itself.
+///
+/// MyMemory reports some failures (the same source and target, an invalid pair, a query
+/// over its limit) as an ordinary answer whose `translatedText` is an English explanation.
+/// Writing that explanation into the page is worse than leaving the original sentence, so
+/// anything that speaks for the service is refused.
+fn fallback_answer<'a>(trimmed: &str, answer: &'a str) -> Option<&'a str> {
+    let text = answer.trim();
+    if text.is_empty() || text == trimmed {
+        return None;
+    }
+    let speaks_for_service = [
+        "MYMEMORY WARNING",
+        "PLEASE SELECT TWO DISTINCT LANGUAGES",
+        "INVALID LANGUAGE PAIR",
+        "QUERY LENGTH LIMIT",
+        "NO QUERY SPECIFIED",
+    ];
+    if speaks_for_service
+        .iter()
+        .any(|marker| text.contains(marker))
+    {
+        return None;
+    }
+    Some(text)
+}
+
 async fn translate_fallback(texts: Vec<String>, to: &str) -> Vec<String> {
     let mut out = vec![String::new(); texts.len()];
     let Ok(client) = client() else {
@@ -376,6 +404,10 @@ async fn translate_fallback(texts: Vec<String>, to: &str) -> Vec<String> {
         let Some(source) = guess_source(trimmed) else {
             continue;
         };
+        // Asking the engine to translate a language into itself only earns a refusal.
+        if source.eq_ignore_ascii_case(target) {
+            continue;
+        }
         budget -= trimmed.len();
 
         let url = format!(
@@ -386,18 +418,26 @@ async fn translate_fallback(texts: Vec<String>, to: &str) -> Vec<String> {
             continue;
         };
         let body: serde_json::Value = response.json().await.unwrap_or_default();
+        let status = body
+            .get("responseStatus")
+            .and_then(|value| value.as_u64())
+            .unwrap_or(200);
         let translated = body
             .get("responseData")
             .and_then(|data| data.get("translatedText"))
             .and_then(|value| value.as_str())
             .unwrap_or_default()
             .to_string();
-        if translated.contains("MYMEMORY WARNING") {
+        if translated.contains("MYMEMORY WARNING") || status == 429 {
             crate::logging::warn("translator: secondary engine quota reached");
             break;
         }
-        if !translated.is_empty() && translated != trimmed {
-            out[index] = translated;
+        if status != 200 {
+            crate::logging::warn(&format!("translator: secondary engine answered {status}"));
+            continue;
+        }
+        if let Some(answer) = fallback_answer(trimmed, &translated) {
+            out[index] = answer.to_string();
         }
     }
 
@@ -406,7 +446,7 @@ async fn translate_fallback(texts: Vec<String>, to: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fallback_target, guess_source, merge_missing};
+    use super::{fallback_answer, fallback_target, guess_source, merge_missing};
 
     #[test]
     fn the_secondary_engine_only_fills_the_slots_the_primary_left_empty() {
@@ -431,6 +471,28 @@ mod tests {
         assert_eq!(guess_source("Привет"), Some("ru"));
         assert_eq!(guess_source("مرحبا"), Some("ar"));
         assert_eq!(guess_source("12345 !?"), None);
+    }
+
+    #[test]
+    fn a_service_message_is_not_mistaken_for_a_translation() {
+        assert_eq!(fallback_answer("hello", "你好"), Some("你好"));
+        assert_eq!(fallback_answer("hello", " hello "), None);
+        assert_eq!(
+            fallback_answer("hello", "PLEASE SELECT TWO DISTINCT LANGUAGES"),
+            None
+        );
+        assert_eq!(fallback_answer("hello", "INVALID LANGUAGE PAIR"), None);
+        assert_eq!(
+            fallback_answer("hello", "QUERY LENGTH LIMIT EXCEEDED"),
+            None
+        );
+        assert_eq!(
+            fallback_answer(
+                "hello",
+                "MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS"
+            ),
+            None
+        );
     }
 
     #[test]
