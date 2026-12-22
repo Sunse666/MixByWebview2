@@ -4,7 +4,24 @@
 // window says when it takes the whole screen, how much the system is allowed to decide, and
 // finally which programs a page may hand a link to.
 import { t } from "../../../i18n.js";
-import { row, switchEl } from "../ui.js";
+import { row, switchEl, selectField } from "../ui.js";
+
+// The codes both engines accept, with "zh" kept as the stored default: it is what settings
+// already hold, and the translate command maps it to zh-Hans on the way out.
+const TRANSLATE_TARGETS = [
+  ["zh", "Simplified Chinese"],
+  ["zh-Hant", "Traditional Chinese"],
+  ["en", "English"],
+  ["ja", "Japanese"],
+  ["ko", "Korean"],
+  ["fr", "French"],
+  ["de", "German"],
+  ["es", "Spanish"],
+  ["ru", "Russian"],
+  ["pt", "Portuguese"],
+  ["it", "Italian"],
+  ["ar", "Arabic"],
+];
 
 export function buildBrowsing({ settings, invoke }) {
   const save = (patch) => invoke("settings_set", { patch }).catch(() => {});
@@ -62,6 +79,15 @@ export function buildBrowsing({ settings, invoke }) {
   schemesBlock.className = "field-block";
   schemesBlock.append(schemes);
 
+  // --- translation target --------------------------------------------------
+  // A code typed into settings.json by hand must stay visible instead of silently showing
+  // the first option as if it had been chosen.
+  const currentTarget = settings.translate_to || "zh";
+  const targetOptions = TRANSLATE_TARGETS.some(([value]) => value === currentTarget)
+    ? TRANSLATE_TARGETS
+    : [...TRANSLATE_TARGETS, [currentTarget, currentTarget]];
+  const targetField = selectField(invoke, targetOptions, currentTarget, "translate_to");
+
   card.append(
     switchRow("Autoscroll with the middle button", "autoscroll"),
     // Not offered as a switch. Pasting on a middle click needs the clipboard read from inside
@@ -109,6 +135,11 @@ export function buildBrowsing({ settings, invoke }) {
       switchEl(Boolean(settings.ignore_system_dpi), (on) => save({ ignore_system_dpi: on })),
     ),
     eyeRow,
+    row(
+      t("Translate pages into"),
+      t("Used by page translation and the selected-text bubble"),
+      targetField,
+    ),
     row(
       t("Fall back to MyMemory when translation fails"),
       t("Sends the text to a second translation service; off keeps translation at Microsoft only"),

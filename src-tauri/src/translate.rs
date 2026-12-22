@@ -290,8 +290,12 @@ fn guess_source(text: &str) -> Option<&'static str> {
     Some("en")
 }
 
+/// MyMemory does not know Bing's script codes: `zh-Hans` is refused, and a traditional
+/// target mapped to `zh-CN` would come back in the wrong script.
 fn fallback_target(to: &str) -> &str {
-    if to.starts_with("zh") {
+    if to == "zh-Hant" || to == "zh-TW" {
+        "zh-TW"
+    } else if to.starts_with("zh") {
         "zh-CN"
     } else {
         to
@@ -340,4 +344,17 @@ async fn translate_fallback(texts: Vec<String>, to: &str) -> Vec<String> {
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fallback_target;
+
+    #[test]
+    fn the_secondary_engine_gets_a_regional_chinese_code() {
+        assert_eq!(fallback_target("zh"), "zh-CN");
+        assert_eq!(fallback_target("zh-Hans"), "zh-CN");
+        assert_eq!(fallback_target("zh-Hant"), "zh-TW");
+        assert_eq!(fallback_target("ja"), "ja");
+    }
 }
