@@ -138,15 +138,23 @@
       var replacement = translated[nodes[i].slot];
       if (!replacement) continue;
       settled++;
-      if (replacement === nodes[i].original) {
+      // The engine is handed trimmed text and answers without the surrounding whitespace;
+      // putting it back keeps spaces, newlines and indentation that separate inline nodes.
+      var raw = nodes[i].original;
+      var withoutLead = raw.replace(/^\s+/, "");
+      var lead = raw.slice(0, raw.length - withoutLead.length);
+      var withoutTrail = withoutLead.replace(/\s+$/, "");
+      var trail = withoutLead.slice(withoutTrail.length);
+      var answer = lead + replacement.trim() + trail;
+      if (answer === raw) {
         // Already in the target language: remember it was handled so later passes do not
         // keep asking the engine about it, but there is nothing to put back on restore.
         done.add(nodes[i].node);
         continue;
       }
-      nodes[i].node.nodeValue = replacement;
+      nodes[i].node.nodeValue = answer;
       done.add(nodes[i].node);
-      originals.push({ node: nodes[i].node, original: nodes[i].original });
+      originals.push({ node: nodes[i].node, original: raw });
       applied++;
     }
     return { applied: applied, settled: settled };
