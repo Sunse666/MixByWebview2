@@ -65,7 +65,11 @@
 
   var collect = function () {
     nodes = [];
-    var seen = new Set();
+    // Identical strings share one request slot, and the answer is written to every node
+    // that carries the string. Dropping the later nodes instead left every repeat of a
+    // label - a menu entry, a button, a footer line - untranslated.
+    var slots = new Map();
+    var texts = [];
     var total = 0;
     var docs = documents();
     var full = false;
@@ -91,14 +95,18 @@
           var node = walker.currentNode;
           var text = node.nodeValue;
           if (done.has(node)) continue;
-          if (seen.has(text)) continue;
-          if (total + text.length > 6000) {
-            full = true;
-            break;
+          var slot = slots.get(text);
+          if (slot === undefined) {
+            if (total + text.length > 6000) {
+              full = true;
+              break;
+            }
+            slot = texts.length;
+            slots.set(text, slot);
+            texts.push(text);
+            total += text.length;
           }
-          seen.add(text);
-          total += text.length;
-          nodes.push({ node: node, original: text });
+          nodes.push({ node: node, original: text, slot: slot });
           if (nodes.length >= 400) {
             full = true;
             break;
@@ -107,15 +115,13 @@
       }
     }
 
-    return nodes.map(function (item) {
-      return item.original;
-    });
+    return texts;
   };
 
   var apply = function (translated) {
     var applied = 0;
     for (var i = 0; i < nodes.length; i++) {
-      var replacement = translated[i];
+      var replacement = translated[nodes[i].slot];
       if (!replacement) continue;
       if (replacement === nodes[i].original) continue;
       nodes[i].node.nodeValue = replacement;
