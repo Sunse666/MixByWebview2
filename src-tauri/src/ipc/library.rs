@@ -430,6 +430,75 @@ pub async fn bookmark_add(
     Ok(())
 }
 
+/// Summary of a bookmark file import, for the settings page to show.
+#[derive(Debug, Serialize)]
+pub struct BookmarkImportSummary {
+    pub added: usize,
+    pub duplicates: usize,
+    pub skipped: usize,
+}
+
+/// Merges bookmarks from an HTML file exported by another browser.
+///
+/// Existing bookmarks are matched by URL and left alone, so importing the same export
+/// twice adds nothing. Only the link text is read; the chosen file is never modified.
+#[tauri::command]
+pub async fn bookmark_import(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+) -> Result<BookmarkImportSummary, AppError> {
+    require_trusted(&webview)?;
+    let Some(source) = rfd::FileDialog::new()
+        .add_filter("bookmarks", &["html", "htm"])
+        .set_title("Import bookmarks")
+        .pick_file()
+    else {
+        return Err(AppError::new("cancelled", "no file chosen"));
+    };
+    let bytes =
+        std::fs::read(&source).map_err(|err| AppError::new("bookmark_import", err.to_string()))?;
+    let crate::library::ImportedBookmarks { items, skipped } =
+        crate::library::bookmark_html(&String::from_utf8_lossy(&bytes));
+    if items.is_empty() && skipped == 0 {
+        return Err(AppError::new(
+            "no_bookmarks",
+            "no bookmarks found in that file",
+        ));
+    }
+    let (added, duplicates, snapshot) = {
+        let mut bookmarks = state.bookmarks_mut();
+        let mut seen: std::collections::HashSet<String> = bookmarks
+            .iter()
+            .map(|bookmark| bookmark.url.clone())
+            .collect();
+        let mut added = 0usize;
+        let mut duplicates = 0usize;
+        for item in items {
+            if seen.insert(item.url.clone()) {
+                bookmarks.push(item);
+                added += 1;
+            } else {
+                duplicates += 1;
+            }
+        }
+        (added, duplicates, bookmarks.clone())
+    };
+    if added > 0 {
+        crate::library::save_bookmarks(&state.dirs.bookmarks_file, &snapshot)?;
+        let _ = app.emit("bookmarks:changed", true);
+    }
+    crate::logging::info(&format!(
+        "bookmarks imported from {}: {added} added, {duplicates} already present, {skipped} skipped",
+        source.display()
+    ));
+    Ok(BookmarkImportSummary {
+        added,
+        duplicates,
+        skipped,
+    })
+}
+
 #[tauri::command]
 pub async fn bookmark_move(
     app: AppHandle,

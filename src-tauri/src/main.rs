@@ -247,6 +247,7 @@ fn main() {
             ipc::bookmark_list,
             ipc::bookmark_toggle,
             ipc::bookmark_add,
+            ipc::bookmark_import,
             ipc::bookmark_move,
             ipc::bookmark_set_folder,
             ipc::bookmark_update,

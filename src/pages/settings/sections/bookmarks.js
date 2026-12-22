@@ -157,7 +157,39 @@ export function buildBookmarks({ settings, invoke }) {
     (value) => save({ bookmark_bar_newtab: value === "always" }),
   );
 
+  // --- importing from another browser -------------------------------------
+  // Chrome, Edge and Firefox export bookmarks as one HTML file; merging them by URL is
+  // all this needs, and nested folders arrive flattened as "Parent / Child".
+  const importNote = document.createElement("span");
+  importNote.className = "card-note";
+  const importButton = document.createElement("button");
+  importButton.className = "button";
+  importButton.textContent = t("Import bookmarks...");
+  importButton.addEventListener("click", async () => {
+    try {
+      const result = await invoke("bookmark_import");
+      importNote.textContent =
+        `${t("Imported")} ${result.added} · ` +
+        `${t("Already present")} ${result.duplicates} · ` +
+        `${t("Skipped")} ${result.skipped}`;
+    } catch (error) {
+      if (error && error.code === "cancelled") return;
+      const message = (error && (error.message || error.code)) || String(error);
+      importNote.textContent = t(message);
+    }
+  });
+  const importRow = document.createElement("div");
+  importRow.className = "card-actions";
+  importRow.append(importButton, importNote);
+  const importText = document.createElement("div");
+  importText.className = "card-note";
+  importText.textContent = t(
+    "Merge the bookmarks from an HTML file exported by Chrome, Edge or Firefox",
+  );
+
   card.append(
+    importText,
+    importRow,
     row(t("Show the folders in columns"), t("Each column is this wide, in pixels"), columnsRow),
     revealRow,
     row(

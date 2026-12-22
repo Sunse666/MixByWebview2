@@ -180,6 +180,217 @@ pub fn toggle_bookmark_at(
     true
 }
 
+/// Bookmarks read from a Netscape bookmark file, the format Chrome, Edge and Firefox export.
+pub struct ImportedBookmarks {
+    pub items: Vec<Bookmark>,
+    /// Links whose schemes Mix does not open (javascript: bookmarklets, place: queries and so on).
+    pub skipped: usize,
+}
+
+/// Parses the HTML bookmark export the major browsers share.
+///
+/// Mix stores one folder string per bookmark, so nested folders are joined with " / ". The
+/// browser's own top-level bar container is left out: turning "Bookmarks bar" into a
+/// folder would put every imported link inside one folder instead of directly on the bar.
+pub fn bookmark_html(text: &str) -> ImportedBookmarks {
+    let mut items = Vec::new();
+    let mut skipped = 0usize;
+    let mut folders: Vec<String> = Vec::new();
+    let mut pending: Option<String> = None;
+    let mut cursor = 0usize;
+
+    while let Some(rel) = text[cursor..].find('<') {
+        let open = cursor + rel;
+        let Some(close_rel) = text[open..].find('>') else {
+            break;
+        };
+        let close = open + close_rel;
+        let raw_tag = text[open + 1..close].trim();
+        let lower = raw_tag.to_ascii_lowercase();
+        let closing = lower.starts_with('/');
+        let name = lower
+            .trim_start_matches('/')
+            .split(char::is_whitespace)
+            .next()
+            .unwrap_or_default()
+            .to_string();
+
+        if !closing && name == "dl" {
+            folders.push(pending.take().unwrap_or_default());
+        } else if closing && name == "dl" {
+            folders.pop();
+        } else if !closing && name == "h3" {
+            if let Some(end) = find_ascii_ci(text, close + 1, "</h3>") {
+                let label = clean_text(&text[close + 1..end]);
+                let top_level = folders.iter().all(|folder| folder.is_empty());
+                pending = Some(if top_level && is_bar_container(&label) {
+                    String::new()
+                } else {
+                    label
+                });
+                cursor = end + "</h3>".len();
+                continue;
+            }
+        } else if !closing && name == "a" {
+            if let Some(end) = find_ascii_ci(text, close + 1, "</a>") {
+                if let Some(href) = attr_value(raw_tag, "href") {
+                    let url = decode_entities(&href).trim().to_string();
+                    if is_web_url(&url) {
+                        let mut title = clean_text(&text[close + 1..end]);
+                        if title.is_empty() {
+                            title = url.clone();
+                        }
+                        let folder = folders
+                            .iter()
+                            .filter(|folder| !folder.is_empty())
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(" / ");
+                        items.push(Bookmark {
+                            url,
+                            title,
+                            at: now(),
+                            folder,
+                        });
+                    } else {
+                        skipped += 1;
+                    }
+                }
+                cursor = end + "</a>".len();
+                continue;
+            }
+        }
+        cursor = close + 1;
+    }
+
+    ImportedBookmarks { items, skipped }
+}
+
+/// Browsers sometimes export an upper-case scheme; the rest of the address is left as written.
+fn is_web_url(url: &str) -> bool {
+    url.get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
+        || url
+            .get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+}
+
+fn is_bar_container(label: &str) -> bool {
+    matches!(
+        label.to_ascii_lowercase().as_str(),
+        "bookmarks bar" | "bookmarks toolbar" | "favorites bar" | "favorites toolbar"
+    ) || label == "书签栏"
+        || label == "收藏夹栏"
+}
+
+/// Finds an ASCII needle from `from` without requiring the haystack to be lower-cased, which
+/// would change byte offsets around non-ASCII text.
+fn find_ascii_ci(text: &str, from: usize, needle: &str) -> Option<usize> {
+    let hay = text.as_bytes();
+    let target = needle.as_bytes();
+    if target.is_empty() || from >= hay.len() {
+        return None;
+    }
+    let mut at = from;
+    while at + target.len() <= hay.len() {
+        if hay[at..at + target.len()].eq_ignore_ascii_case(target) {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
+}
+
+/// Reads one quoted attribute out of a start tag.
+fn attr_value(tag: &str, attr: &str) -> Option<String> {
+    let bytes = tag.as_bytes();
+    let target = attr.as_bytes();
+    let mut at = 0;
+    while at + target.len() <= bytes.len() {
+        if bytes[at..at + target.len()].eq_ignore_ascii_case(target) {
+            let preceded = at == 0 || bytes[at - 1].is_ascii_whitespace();
+            let mut next = at + target.len();
+            while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if preceded && next < bytes.len() && bytes[next] == b'=' {
+                next += 1;
+                while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                    next += 1;
+                }
+                if next < bytes.len() && (bytes[next] == b'"' || bytes[next] == b'\'') {
+                    let quote = bytes[next];
+                    let start = next + 1;
+                    if let Some(len) = bytes[start..].iter().position(|&byte| byte == quote) {
+                        return Some(tag[start..start + len].to_string());
+                    }
+                }
+            }
+        }
+        at += 1;
+    }
+    None
+}
+
+/// Strips tags from a title, decodes entities and collapses the browser's indentation.
+fn clean_text(raw: &str) -> String {
+    let mut text = String::new();
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => text.push(ch),
+            _ => {}
+        }
+    }
+    decode_entities(&text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find('&') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 1..];
+        let Some(semi) = after.find(';').filter(|&end| end > 0 && end <= 10) else {
+            out.push('&');
+            rest = after;
+            continue;
+        };
+        let entity = &after[..semi];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "nbsp" => Some(' '),
+            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                u32::from_str_radix(&entity[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+            }
+            _ if entity.starts_with('#') => {
+                entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+            }
+            _ => None,
+        };
+        if let Some(ch) = decoded {
+            out.push(ch);
+            rest = &after[semi + 1..];
+        } else {
+            out.push('&');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,5 +483,56 @@ mod tests {
             back.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(),
             ["First", "Second"]
         );
+    }
+
+    #[test]
+    fn a_browser_bookmark_export_keeps_folders_and_decodes_entities() {
+        let html = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
+<TITLE>Bookmarks</TITLE>
+<H1>Bookmarks</H1>
+<DL><p>
+    <DT><H3 ADD_DATE="1" PERSONAL_TOOLBAR_FOLDER="true">Bookmarks bar</H3>
+    <DL><p>
+        <DT><A HREF="https://example.com/a?x=1&amp;y=2" ADD_DATE="2">A &amp; B</A>
+        <DT><H3 ADD_DATE="3">Work</H3>
+        <DL><p>
+            <DT><A HREF="https://work.example/docs">Docs &#39;n&#x27; stuff</A>
+        </DL><p>
+        <DT><A HREF="javascript:alert(1)">Bookmarklet</A>
+    </DL><p>
+    <DT><H3>Other bookmarks</H3>
+    <DL><p>
+        <DT><A HREF="http://other.example/"> </A>
+    </DL><p>
+</DL><p>
+"#;
+        let parsed = bookmark_html(html);
+        assert_eq!(parsed.skipped, 1, "javascript: is not something Mix opens");
+        assert_eq!(parsed.items.len(), 3);
+        assert_eq!(parsed.items[0].url, "https://example.com/a?x=1&y=2");
+        assert_eq!(parsed.items[0].title, "A & B");
+        assert_eq!(
+            parsed.items[0].folder, "",
+            "links on the bookmarks bar stay at the top level"
+        );
+        assert_eq!(parsed.items[1].folder, "Work");
+        assert_eq!(parsed.items[1].title, "Docs 'n' stuff");
+        assert_eq!(parsed.items[2].folder, "Other bookmarks");
+        assert_eq!(
+            parsed.items[2].title, "http://other.example/",
+            "an empty title falls back to the address"
+        );
+    }
+
+    #[test]
+    fn an_export_with_odd_case_and_spacing_still_parses() {
+        let parsed = bookmark_html(
+            r#"<DL><DT><A HREF="HTTPS://Example.COM/x">  Spaced   title  </A><DT><A HREF="place:type=6">Firefox query</A></DL>"#,
+        );
+        assert_eq!(parsed.items.len(), 1);
+        assert_eq!(parsed.items[0].url, "HTTPS://Example.COM/x");
+        assert_eq!(parsed.items[0].title, "Spaced title");
+        assert_eq!(parsed.skipped, 1, "place: queries are not web pages");
     }
 }

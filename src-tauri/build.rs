@@ -125,6 +125,7 @@ fn main() {
         "bookmark_list",
         "bookmark_toggle",
         "bookmark_add",
+        "bookmark_import",
         "bookmark_move",
         "bookmark_set_folder",
         "bookmark_update",

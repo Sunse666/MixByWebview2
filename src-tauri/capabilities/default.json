@@ -97,6 +97,7 @@
     "allow-bookmark-list",
     "allow-bookmark-toggle",
     "allow-bookmark-add",
+    "allow-bookmark-import",
     "allow-bookmark-move",
     "allow-bookmark-set-folder",
     "allow-bookmark-update",

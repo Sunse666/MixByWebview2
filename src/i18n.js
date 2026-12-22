@@ -7,6 +7,13 @@ const DICT = {
     Tools: "工具",
     Help: "帮助",
     Bookmarks: "书签",
+    "Import bookmarks...": "导入书签...",
+    "Merge the bookmarks from an HTML file exported by Chrome, Edge or Firefox":
+      "合并 Chrome、Edge 或 Firefox 导出的 HTML 书签文件",
+    Imported: "已导入",
+    "Already present": "已存在",
+    Skipped: "已跳过",
+    "no bookmarks found in that file": "文件里没有找到书签",
     History: "历史记录",
     Shortcuts: "快捷键",
     Toolbar: "工具栏",
