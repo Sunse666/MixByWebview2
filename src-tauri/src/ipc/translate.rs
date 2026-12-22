@@ -17,19 +17,27 @@ pub async fn translate_page_inplace(
     Ok(())
 }
 
-/// Progress of the in-page translation, polled by the bubble.
+/// Progress of the selected tab's in-page translation, polled by the toolbar.
 #[tauri::command]
 pub async fn translate_status(
+    window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<(usize, Option<String>), AppError> {
-    Ok(state.ui.read().translate_result.clone())
+    let id = selected_label(&state, &window);
+    Ok(state
+        .ui
+        .read()
+        .translate_results
+        .get(&id)
+        .cloned()
+        .unwrap_or((0, None)))
 }
 
 /// Starts the in-page translator for one tab.
 fn start_tab(app: &AppHandle, state: &AppState, id: &str) {
     {
         let mut ui = state.ui.write();
-        ui.translate_result = (0, None);
+        ui.translate_results.insert(id.to_string(), (0, None));
         ui.translate_skip.remove(id);
     }
     if let Some(webview) = app.get_webview(id) {
@@ -397,7 +405,8 @@ pub async fn translate_done(
     let tab = webview.label().to_string();
     if let Some(state) = app.try_state::<AppState>() {
         let mut ui = state.ui.write();
-        ui.translate_result = (count, error.clone());
+        ui.translate_results
+            .insert(tab.clone(), (count, error.clone()));
         if error.is_none() && count > 0 {
             ui.translated_tabs.insert(tab.clone());
         } else if error.is_some() {
@@ -416,7 +425,9 @@ pub async fn translate_done(
     } else {
         crate::logging::info(&format!("translated {count} text nodes"));
     }
-    let _ = app.emit_to(owner, "translate:done", (count, error));
+    // The payload names the tab so a background tab finishing its page does not decide the
+    // lit state of the tab on screen.
+    let _ = app.emit_to(owner, "translate:done", (count, error, tab));
     Ok(())
 }
 /// What one page is allowed to ask for in one call.

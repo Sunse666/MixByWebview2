@@ -600,7 +600,11 @@ pub fn create(
                     // with the old page. Leaving the tab in the set would make the toolbar
                     // claim the page is still translated, and `always translate` would skip
                     // the new page because it checks the same set.
-                    state.ui.write().translated_tabs.remove(&id);
+                    {
+                        let mut ui = state.ui.write();
+                        ui.translated_tabs.remove(&id);
+                        ui.translate_results.remove(&id);
+                    }
                     let level = state.zoom().level_for(payload.url().as_str());
                     if (level - 1.0).abs() > f64::EPSILON {
                         let _ = webview.set_zoom(level);

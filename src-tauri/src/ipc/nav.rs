@@ -795,7 +795,7 @@ mod tests {
         let mut ui = Ui {
             menu_context: Default::default(),
             suggest_width: 0.0,
-            translate_result: (0, None),
+            translate_results: Default::default(),
             translated_tabs: Default::default(),
             translate_skip: Default::default(),
             find_hit: false,

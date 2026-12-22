@@ -102,8 +102,10 @@ pub struct Library {
 pub struct Ui {
     pub menu_context: MenuContext,
     pub suggest_width: f64,
-    /// Result of the last in-page translation.
-    pub translate_result: (usize, Option<String>),
+    /// Tab -> result of its current in-page translation. Keyed by tab: a background tab
+    /// translating because its site is on the always-translate list must not answer for
+    /// the tab the reader is looking at.
+    pub translate_results: std::collections::HashMap<String, (usize, Option<String>)>,
     /// Tabs whose text the translator replaced.
     pub translated_tabs: std::collections::HashSet<String>,
     /// Tab -> the url the user asked to see in its original language. The always-translate
@@ -211,7 +213,7 @@ impl AppState {
             ui: parking_lot::RwLock::new(Ui {
                 menu_context: MenuContext::default(),
                 suggest_width: 420.0,
-                translate_result: (0, None),
+                translate_results: std::collections::HashMap::new(),
                 translated_tabs: std::collections::HashSet::new(),
                 translate_skip: std::collections::HashMap::new(),
                 find_hit: true,

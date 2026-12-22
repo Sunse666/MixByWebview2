@@ -344,6 +344,7 @@ pub async fn tab_close(
     {
         let mut ui = state.ui.write();
         ui.translated_tabs.remove(&id);
+        ui.translate_results.remove(&id);
         ui.translate_skip.remove(&id);
     }
 

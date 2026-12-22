@@ -1727,8 +1727,9 @@ async function boot() {
   // Translation can also be started from the app menu, which is a webview of its own: the
   // toolbar has to follow whatever happened over there.
   await listen("translate:done", (event) => {
-    const [count, error] = event.payload || [0, null];
-    if (!error) translateOn = count > 0;
+    const [count, error, tab] = event.payload || [0, null, ""];
+    // A background tab finishing must not change the icon of the tab on screen.
+    if (!error && (!tab || tab === selected)) translateOn = count > 0;
     renderToolbar();
   });
   await listen("tab:audio", (event) => {
