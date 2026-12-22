@@ -35,6 +35,7 @@
   var running = false;
   var timer = null;
   var totalApplied = 0;
+  var totalSettled = 0;
   // Bumped whenever a run starts or stops, so answers from an abandoned run are ignored
   // instead of being written into the next one.
   var session = 0;
@@ -127,16 +128,23 @@
 
   var apply = function (translated) {
     var applied = 0;
+    var settled = 0;
     for (var i = 0; i < nodes.length; i++) {
       var replacement = translated[nodes[i].slot];
       if (!replacement) continue;
-      if (replacement === nodes[i].original) continue;
+      settled++;
+      if (replacement === nodes[i].original) {
+        // Already in the target language: remember it was handled so later passes do not
+        // keep asking the engine about it, but there is nothing to put back on restore.
+        done.add(nodes[i].node);
+        continue;
+      }
       nodes[i].node.nodeValue = replacement;
       done.add(nodes[i].node);
       originals.push({ node: nodes[i].node, original: nodes[i].original });
       applied++;
     }
-    return applied;
+    return { applied: applied, settled: settled };
   };
 
   var restore = function () {
@@ -159,7 +167,12 @@
       if (!quiet) {
         window.__TAURI_INTERNALS__.invoke("translate_done", {
           count: totalApplied,
-          error: totalApplied === 0 ? "no translatable text" : null,
+          error:
+            totalApplied === 0
+              ? totalSettled === 0
+                ? "no translatable text"
+                : "translation returned nothing"
+              : null,
         });
       }
       return;
@@ -170,9 +183,10 @@
       .then(function (translated) {
         // The reader may have restored the page while this request was in flight.
         if (mine !== session || !running) return;
-        var applied = apply(translated || []);
-        totalApplied += applied;
-        if (applied === 0) {
+        var result = apply(translated || []);
+        totalApplied += result.applied;
+        totalSettled += result.settled;
+        if (result.settled === 0) {
           running = false;
           if (!quiet || totalApplied === 0) {
             window.__TAURI_INTERNALS__.invoke("translate_done", {
@@ -230,6 +244,7 @@
     if (running) return;
     session += 1;
     totalApplied = 0;
+    totalSettled = 0;
     running = true;
     rounds(false, session);
     watch();
