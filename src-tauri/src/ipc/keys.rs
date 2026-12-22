@@ -261,10 +261,10 @@ pub async fn shortcut(
             .await?;
         }
         "translate" => {
-            let target = selected_label(&state, &window);
-            if let Some(webview) = app.get_webview(&target) {
-                let _ = webview.eval("window.__mixStartTranslate && window.__mixStartTranslate()");
-            }
+            // Same command as the toolbar and the menus: the palette row used to start the
+            // page script directly, so it could not put the original back, did not reset the
+            // progress state, and reported a failure on a page that was already translated.
+            let _ = translate_toggle(app, window, state).await?;
         }
         "group_tab" => {
             let selected = selected_label(&state, &window);
