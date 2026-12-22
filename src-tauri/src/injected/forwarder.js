@@ -286,15 +286,25 @@
 
   var chunkSelection = function (text) {
     var chunks = [];
+    // gaps[i] is the separator to put between chunks i and i + 1: a space where the cut
+    // landed on whitespace, nothing where a run without spaces was cut between characters.
+    var gaps = [];
     var rest = text.replace(/\s+/g, " ").trim();
     while (rest.length > CHUNK_CHARS) {
       var cut = rest.lastIndexOf(" ", CHUNK_CHARS);
-      if (cut < CHUNK_CHARS / 2) cut = CHUNK_CHARS;
-      chunks.push(rest.slice(0, cut));
-      rest = rest.slice(cut).replace(/^\s+/, "");
+      if (cut >= CHUNK_CHARS / 2) {
+        chunks.push(rest.slice(0, cut));
+        gaps.push(" ");
+        rest = rest.slice(cut).replace(/^\s+/, "");
+      } else {
+        cut = CHUNK_CHARS;
+        chunks.push(rest.slice(0, cut));
+        gaps.push("");
+        rest = rest.slice(cut).replace(/^\s+/, "");
+      }
     }
     if (rest) chunks.push(rest);
-    return chunks;
+    return { chunks: chunks, gaps: gaps };
   };
 
   var showSelectionBubble = function (text, words) {
@@ -363,17 +373,19 @@
       body.textContent = word("unavailable", "Translation is unavailable");
       return;
     }
+    var parts = chunkSelection(text);
     window.__TAURI_INTERNALS__
-      .invoke("translate_texts", { texts: chunkSelection(text) })
+      .invoke("translate_texts", { texts: parts.chunks })
       .then(function (translated) {
         // The bubble may have been closed or replaced while the request was in flight.
         if (!body.parentNode) return;
-        var answer = (translated || [])
-          .map(function (part) {
-            return part || "";
-          })
-          .join(" ")
-          .trim();
+        var list = translated || [];
+        var answer = "";
+        for (var i = 0; i < parts.chunks.length; i++) {
+          if (i > 0) answer += parts.gaps[i - 1] || "";
+          answer += list[i] || "";
+        }
+        answer = answer.trim();
         body.textContent = answer || word("empty", "translation returned nothing");
       })
       .catch(function (error) {
