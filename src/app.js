@@ -1240,7 +1240,11 @@ async function renderToolbar(extensions) {
   }
 
   const hidden = new Set(settings.hidden_extensions || []);
-  for (const ext of (extensions || []).filter((item) => item.status === "loaded" && item.icon)) {
+  // Calls that only refresh one button (translation done, tab loading, audio) leave the
+  // argument out; the cached list is what keeps their extension buttons on the strip.
+  for (const ext of (currentExtensions || []).filter(
+    (item) => item.status === "loaded" && item.icon,
+  )) {
     // Either name hides it: the copy name is what this build writes, the display name is what a
     // list from an older build holds. Checking only the display name hid every extension that
     // shared it, not the one the reader chose.
