@@ -276,11 +276,26 @@ fn is_web_url(url: &str) -> bool {
 }
 
 fn is_bar_container(label: &str) -> bool {
+    let lower = label.to_ascii_lowercase();
     matches!(
-        label.to_ascii_lowercase().as_str(),
-        "bookmarks bar" | "bookmarks toolbar" | "favorites bar" | "favorites toolbar"
-    ) || label == "书签栏"
-        || label == "收藏夹栏"
+        lower.as_str(),
+        "bookmarks bar"
+            | "bookmarks toolbar"
+            | "favourites bar"
+            | "favourites toolbar"
+            | "favorites bar"
+            | "favorites toolbar"
+    ) || matches!(
+        label,
+        "书签栏"
+            | "书签工具栏"
+            | "收藏夹栏"
+            | "收藏夹工具栏"
+            | "書籤列"
+            | "書籤工具列"
+            | "書籤工具欄"
+            | "收藏夾列"
+    )
 }
 
 /// Finds an ASCII needle from `from` without requiring the haystack to be lower-cased, which
@@ -483,6 +498,29 @@ mod tests {
             back.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(),
             ["First", "Second"]
         );
+    }
+
+    #[test]
+    fn the_bookmark_bar_is_recognised_in_the_exports_people_actually_have() {
+        for label in [
+            "Bookmarks bar",
+            "Bookmarks toolbar",
+            "Favourites Bar",
+            "书签栏",
+            "书签工具栏",
+            "收藏夹栏",
+            "收藏夹工具栏",
+            "書籤列",
+            "書籤工具列",
+        ] {
+            assert!(
+                is_bar_container(label),
+                "{label} should be the bar container"
+            );
+        }
+        assert!(!is_bar_container("Other bookmarks"));
+        assert!(!is_bar_container("其他书签"));
+        assert!(!is_bar_container("Work"));
     }
 
     #[test]
