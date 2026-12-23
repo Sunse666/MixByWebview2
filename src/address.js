@@ -29,7 +29,10 @@ export function internalPage(name) {
  * space in it, because `rust async` is a question and not a typo'd domain.
  */
 export function looksLikeAddress(text) {
-  const value = (text || "").trim();
+  // A backslash is a path separator to the url parser: one typed by accident after a host
+  // (`github.com\`) used to become `https://github.com\`, which the webview cannot open.
+  // The web's own parsers treat `\` as `/`, so the same reading is applied before deciding.
+  const value = (text || "").trim().replace(/\\/g, "/");
   if (!value) return null;
   // Before the scheme test: `mix://` is itself a well formed scheme, so the generic branch
   // used to swallow it and navigate to an address no webview can open. The app's own names
