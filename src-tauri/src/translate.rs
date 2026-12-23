@@ -389,11 +389,56 @@ fn google_target(to: &str) -> &str {
     }
 }
 
+/// Asks the backup engine for one batch; answers line up with the `q` values, empty on any
+/// failure. Failures are logged here so a batch that drops out is visible in the log.
+async fn google_batch(client: &reqwest::Client, url: &str, pieces: &[String]) -> Vec<String> {
+    let form: Vec<(&str, &str)> = pieces.iter().map(|piece| ("q", piece.as_str())).collect();
+    let response = match client.post(url).form(&form).send().await {
+        Ok(response) => response,
+        Err(err) => {
+            crate::logging::warn(&format!("translator: backup engine unreachable: {err}"));
+            return Vec::new();
+        }
+    };
+    if !response.status().is_success() {
+        crate::logging::warn(&format!(
+            "translator: backup engine answered {}",
+            response.status()
+        ));
+        return Vec::new();
+    }
+    let body: serde_json::Value = response.json().await.unwrap_or_default();
+    let Some(items) = body.as_array() else {
+        crate::logging::warn("translator: backup engine sent an unexpected answer");
+        return Vec::new();
+    };
+    if items.len() != pieces.len() {
+        crate::logging::warn(&format!(
+            "translator: backup engine answered {} for {} blocks",
+            items.len(),
+            pieces.len()
+        ));
+        return Vec::new();
+    }
+    items
+        .iter()
+        .map(|item| {
+            item.get(0)
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        })
+        .collect()
+}
+
 /// Translates the slots Microsoft left empty through Google's free endpoint.
 ///
 /// One request carries many `q` values and answers one entry per value in order, so a whole
-/// page costs a handful of requests. Each text is split the same way the primary engine
-/// splits it, and the answers are put back together with the separator the cut stood for.
+/// page costs a handful of requests. The batches run side by side: they do not depend on
+/// each other, and waiting for them one after another made a long page take a second per
+/// batch. Each text is split the same way the primary engine splits it, and the answers are
+/// put back together with the separator the cut stood for.
 async fn translate_google(client: &reqwest::Client, texts: &[String], to: &str) -> Vec<String> {
     let mut out = vec![String::new(); texts.len()];
     let mut plan: Vec<(usize, &str, bool)> = Vec::new();
@@ -409,42 +454,29 @@ async fn translate_google(client: &reqwest::Client, texts: &[String], to: &str) 
     let target = google_target(to);
     let url =
         format!("https://translate.googleapis.com/translate_a/t?client=gtx&sl=auto&tl={target}");
-    let mut answers = vec![String::new(); plan.len()];
+    let mut handles = Vec::new();
     for start in (0..plan.len()).step_by(GOOGLE_BATCH) {
         let end = (start + GOOGLE_BATCH).min(plan.len());
-        let batch = &plan[start..end];
-        let form: Vec<(&str, &str)> = batch.iter().map(|(_, piece, _)| ("q", *piece)).collect();
-        let response = client.post(&url).form(&form).send().await;
-        let Ok(response) = response else {
-            crate::logging::warn("translator: backup engine unreachable");
-            break;
-        };
-        if !response.status().is_success() {
-            crate::logging::warn(&format!(
-                "translator: backup engine answered {}",
-                response.status()
-            ));
-            break;
+        let pieces: Vec<String> = plan[start..end]
+            .iter()
+            .map(|(_, piece, _)| (*piece).to_string())
+            .collect();
+        let client = client.clone();
+        let url = url.clone();
+        handles.push((
+            start,
+            pieces.len(),
+            tauri::async_runtime::spawn(async move { google_batch(&client, &url, &pieces).await }),
+        ));
+    }
+    let mut answers = vec![String::new(); plan.len()];
+    for (start, expected, handle) in handles {
+        let Ok(batch) = handle.await else { continue };
+        if batch.len() != expected {
+            continue;
         }
-        let body: serde_json::Value = response.json().await.unwrap_or_default();
-        let Some(items) = body.as_array() else {
-            crate::logging::warn("translator: backup engine sent an unexpected answer");
-            break;
-        };
-        if items.len() != batch.len() {
-            crate::logging::warn(&format!(
-                "translator: backup engine answered {} for {} blocks",
-                items.len(),
-                batch.len()
-            ));
-            break;
-        }
-        for (offset, item) in items.iter().enumerate() {
-            let answer = item
-                .get(0)
-                .and_then(|value| value.as_str())
-                .unwrap_or_default();
-            answers[start + offset] = answer.trim().to_string();
+        for (offset, answer) in batch.into_iter().enumerate() {
+            answers[start + offset] = answer;
         }
     }
 
