@@ -75,6 +75,9 @@ async function boot() {
   clear.textContent = t("Clear list");
   clear.addEventListener("click", async () => {
     await invoke("download_clear").catch(() => {});
+    // The backend keeps the rows that are still running; repaint from what it kept rather
+    // than the list held here, which still has every finished row the clear just removed.
+    tasks = (await invoke("download_list").catch(() => tasks.filter((task) => task.state === "started"))) || [];
     paint(tasks);
   });
   bar.append(folder, clear);

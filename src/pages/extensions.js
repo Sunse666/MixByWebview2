@@ -107,7 +107,7 @@ async function boot() {
     return;
   }
 
-  const hidden = new Set(settings.hidden_extensions || []);
+  let hidden = new Set(settings.hidden_extensions || []);
   const disabledList = settings.disabled_extensions || [];
 
   for (const ext of loaded) {
@@ -176,8 +176,12 @@ async function boot() {
       const next = new Set(hidden);
       if (isHidden()) for (const one of myKeys) next.delete(one);
       else next.add(ext.key || ext.name);
+      const saved = await invoke("settings_set", { patch: { hidden_extensions: [...next] } });
+      if (!saved) return;
+      // `hidden` is what isHidden() reads; without storing the new set here the label
+      // never flipped and a second click repeated the first one.
+      hidden = next;
       syncBar();
-      await invoke("settings_set", { patch: { hidden_extensions: [...next] } }).catch(() => {});
     });
     actions.append(bar);
 
@@ -185,7 +189,9 @@ async function boot() {
     const liveEntry = live.find((item) => norm(item.name) === norm(ext.name))
       || live.find((item) => norm(item.name).includes(norm(ext.name)))
       || live.find((item) => norm(ext.name).includes(norm(item.name)) && norm(item.name).length > 3);
-    const enabledNow = !(disabledList || []).includes(ext.name);
+    // The list stores the copy key for entries this build wrote and the display name for
+    // older ones; matching only the name showed a switched-off extension as enabled.
+    const enabledNow = !(disabledList || []).some((entry) => myKeys.includes(entry));
     const toggle = document.createElement("button");
     toggle.className = "switch";
     toggle.setAttribute("role", "switch");

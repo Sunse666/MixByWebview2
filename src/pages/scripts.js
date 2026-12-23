@@ -66,7 +66,9 @@ async function boot() {
       const empty = document.createElement("div");
       empty.className = "empty";
       empty.textContent = t("No userscripts.");
-      main.append(empty);
+      // Into the grid, which paint() replaces: appending to main left the message there
+      // after a later paint found scripts again.
+      grid.append(empty);
       return;
     }
 
