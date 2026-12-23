@@ -80,15 +80,13 @@ pub fn normalize(level: f64) -> f64 {
 }
 
 /// Host part of a url, without the "www." prefix.
+///
+/// Parsed rather than split by hand: the hand version cut at the first colon, so an IPv6
+/// literal (`[::1]:3000`) became `[` and every IPv6 site shared one zoom level.
 pub fn host_of(url: &str) -> Option<String> {
-    let rest = url.split_once("://").map(|(_, tail)| tail)?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority
-        .rsplit_once('@')
-        .map(|(_, tail)| tail)
-        .unwrap_or(authority);
-    let host = host.split(':').next().unwrap_or(host);
-    if host.is_empty() || host == "about:blank" {
+    let parsed = tauri::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    if host.is_empty() {
         return None;
     }
     Some(host.trim_start_matches("www.").to_lowercase())
@@ -115,6 +113,15 @@ mod tests {
         assert_eq!(
             host_of("https://user:pw@Example.COM/").as_deref(),
             Some("example.com")
+        );
+        assert_eq!(
+            host_of("http://[::1]:3000/x").as_deref(),
+            Some("[::1]"),
+            "an IPv6 literal is its own host, not the bracket before its first colon"
+        );
+        assert_eq!(
+            host_of("http://[2001:db8::1]/").as_deref(),
+            Some("[2001:db8::1]")
         );
         assert_eq!(host_of("about:blank"), None);
     }

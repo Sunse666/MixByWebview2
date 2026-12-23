@@ -68,13 +68,32 @@ impl Favicons {
 
 /// Cached icon file for a host, when one was downloaded.
 pub fn cache_path(dir: &Path, host: &str) -> Option<std::path::PathBuf> {
+    let stem = file_stem(host);
     for extension in ["png", "ico", "svg", "jpg", "webp"] {
-        let candidate = dir.join(format!("{host}.{extension}"));
+        let candidate = dir.join(format!("{stem}.{extension}"));
         if candidate.is_file() {
             return Some(candidate);
         }
     }
     None
+}
+
+/// The host as a file name Windows accepts.
+///
+/// An IPv6 literal is written with brackets and colons (`[::1]`) and a colon cannot appear
+/// in a Windows file name at all, so those characters are swapped for the file only;
+/// `favicons.json` keeps the real host.
+fn file_stem(host: &str) -> String {
+    let cleaned: String = host
+        .trim_matches(['[', ']'])
+        .chars()
+        .map(|ch| if ch == ':' { '-' } else { ch })
+        .collect();
+    if cleaned.is_empty() {
+        "icon".to_string()
+    } else {
+        cleaned
+    }
 }
 
 /// Writes the icon bytes and returns the file it landed in.
@@ -99,7 +118,7 @@ pub fn store_icon(
         "png"
     };
     std::fs::create_dir_all(dir).ok()?;
-    let path = dir.join(format!("{host}.{extension}"));
+    let path = dir.join(format!("{}.{extension}", file_stem(host)));
     crate::paths::write_atomic(&path, bytes).ok()?;
     Some(path)
 }
@@ -121,10 +140,39 @@ pub fn data_url(path: &Path) -> Option<String> {
 }
 
 /// Host part of a url, without a leading "www." so both forms share an entry.
+///
+/// Parsed rather than split by hand: the hand version cut at the first colon, so an IPv6
+/// literal (`[::1]:3000`) came out as `[` and its icon could never be cached.
 pub fn host_of(url: &str) -> String {
-    let rest = url.split("://").nth(1).unwrap_or(url);
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = host.split('@').next_back().unwrap_or(host);
-    let host = host.split(':').next().unwrap_or(host);
+    let Ok(parsed) = tauri::Url::parse(url) else {
+        return String::new();
+    };
+    let Some(host) = parsed.host_str() else {
+        return String::new();
+    };
     host.trim_start_matches("www.").to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_of_reads_ipv6_literals_and_www_the_same() {
+        assert_eq!(host_of("https://www.Example.com/a"), "example.com");
+        assert_eq!(host_of("http://[::1]:3000/x"), "[::1]");
+        assert_eq!(host_of("about:blank"), "");
+    }
+
+    #[test]
+    fn an_ipv6_host_gets_a_cache_file_windows_accepts() {
+        let dir = std::env::temp_dir().join("mix-favicon-ipv6-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = store_icon(&dir, "[::1]", b"\x89PNG\r\n\x1a\n", "image/png").expect("stored");
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("--1.png")
+        );
+        assert_eq!(cache_path(&dir, "[::1]").as_deref(), Some(path.as_path()));
+    }
 }
