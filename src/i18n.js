@@ -14,9 +14,9 @@ const DICT = {
     "Already present": "已存在",
     Skipped: "已跳过",
     "no bookmarks found in that file": "文件里没有找到书签",
-    "Fall back to MyMemory when translation fails": "翻译失败时回退到 MyMemory",
-    "Sends the text to a second translation service; off keeps translation at Microsoft only":
-      "把正文发给第二个翻译服务；关闭后只用 Microsoft",
+    "Fall back to a backup engine when translation fails": "翻译失败时回退到备用引擎",
+    "Sends the text to backup translation services; off keeps translation at Microsoft only":
+      "把正文发给备用翻译服务；关闭后只用 Microsoft",
     "Translate pages into": "网页翻译为",
     "Used by page translation and the selected-text bubble": "整页翻译和选中内容气泡的目标语言",
     "Sites translated on sight": "总是翻译的站点",
@@ -98,6 +98,7 @@ const DICT = {
     "Translate failed": "翻译失败",
     "translation returned nothing": "没有返回结果",
     "no translatable text": "没有可翻译的文字",
+    "already in the target language": "页面已经是目标语言",
     "no token": "无法获取翻译服务令牌",
     "nothing to translate": "没有可翻译的内容",
     "document_start": "文档开始",

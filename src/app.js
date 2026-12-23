@@ -1573,7 +1573,13 @@ function act(command, args) {
 
 window.__mixTranslateFailed = (message) => {
   translateError = String(message || "failed");
-  showToast(`${t("Translate failed")}: ${t(translateError)}`);
+  // A page already in the target language is not a failure; telling the reader it failed
+  // sends them looking for a fault in a translation that simply had nothing to do.
+  if (translateError === "already in the target language") {
+    showToast(t(translateError));
+  } else {
+    showToast(`${t("Translate failed")}: ${t(translateError)}`);
+  }
   renderToolbar(currentExtensions);
 };
 report("chrome boot v2");

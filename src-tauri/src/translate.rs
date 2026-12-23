@@ -136,6 +136,11 @@ async fn translate_chunk(
         .await
         .map_err(|err| err.to_string())?;
 
+    // A refused request comes back with an empty body, and parsing that only says the JSON
+    // was empty; keeping the status makes the log say what actually happened.
+    if !response.status().is_success() {
+        return Err(format!("http {}", response.status()));
+    }
     let body: serde_json::Value = response.json().await.map_err(|err| err.to_string())?;
     body.get(0)
         .and_then(|item| item.get("translations"))
@@ -251,23 +256,20 @@ async fn translate_many(
 
 /// Translates one string per slot; empty results mean "leave it alone".
 ///
-/// `allow_fallback` gates the second engine: it is a second third party receiving the
+/// `allow_fallback` gates the backup engines: they are other third parties receiving the
 /// same text, so when the reader turns it off a failed Microsoft request returns nothing
-/// instead of asking MyMemory. Only the slots Microsoft left empty go to the second engine:
-/// resending text it already translated would hand the same page to a second service for no
-/// reason and spend the fallback's request budget on answers already held.
+/// instead of asking anyone else. Only the slots Microsoft left empty go further: resending
+/// text it already translated would hand the same page to another service for no reason and
+/// spend the backup's request budget on answers already held. The backup engine comes first
+/// and MyMemory only sees what is still empty, so a working backup keeps the page with one
+/// extra service.
 pub async fn translate(texts: Vec<String>, to: &str, allow_fallback: bool) -> Vec<String> {
     let wanted = texts.len();
     let mut primary = translate_microsoft(texts.clone(), to).await;
     if wanted == 0 {
         return primary;
     }
-    let missing: Vec<usize> = primary
-        .iter()
-        .enumerate()
-        .filter(|(_, text)| text.is_empty())
-        .map(|(index, _)| index)
-        .collect();
+    let mut missing = missing_slots(&primary);
     if missing.is_empty() {
         return primary;
     }
@@ -277,6 +279,24 @@ pub async fn translate(texts: Vec<String>, to: &str, allow_fallback: bool) -> Ve
             missing.len()
         ));
         return primary;
+    }
+
+    if let Ok(client) = client() {
+        crate::logging::warn(&format!(
+            "translator: asking the backup engine for {} of {wanted} blocks",
+            missing.len()
+        ));
+        let ask: Vec<String> = missing.iter().map(|index| texts[*index].clone()).collect();
+        let backup = translate_google(&client, &ask, to).await;
+        let recovered = merge_missing(&mut primary, &missing, backup);
+        crate::logging::info(&format!(
+            "translator: backup engine recovered {recovered}/{}",
+            missing.len()
+        ));
+        missing = missing_slots(&primary);
+        if missing.is_empty() {
+            return primary;
+        }
     }
 
     crate::logging::warn(&format!(
@@ -291,6 +311,102 @@ pub async fn translate(texts: Vec<String>, to: &str, allow_fallback: bool) -> Ve
         missing.len()
     ));
     primary
+}
+
+fn missing_slots(results: &[String]) -> Vec<usize> {
+    results
+        .iter()
+        .enumerate()
+        .filter(|(_, text)| text.is_empty())
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// How many texts one request to the backup engine may carry.
+const GOOGLE_BATCH: usize = 40;
+
+/// The backup engine's names for the target languages this app offers.
+///
+/// It knows `zh-CN` and `zh-TW` rather than the script codes Bing uses, and a regional code
+/// mapped to the wrong one would answer in the wrong script.
+fn google_target(to: &str) -> &str {
+    match to {
+        "zh" | "zh-Hans" => "zh-CN",
+        "zh-Hant" | "zh-TW" => "zh-TW",
+        other => other,
+    }
+}
+
+/// Translates the slots Microsoft left empty through Google's free endpoint.
+///
+/// One request carries many `q` values and answers one entry per value in order, so a whole
+/// page costs a handful of requests. Each text is split the same way the primary engine
+/// splits it, and the answers are put back together with the separator the cut stood for.
+async fn translate_google(client: &reqwest::Client, texts: &[String], to: &str) -> Vec<String> {
+    let mut out = vec![String::new(); texts.len()];
+    let mut plan: Vec<(usize, &str, bool)> = Vec::new();
+    for (slot, text) in texts.iter().enumerate() {
+        for (piece, spaced) in split_long(text) {
+            plan.push((slot, piece, spaced));
+        }
+    }
+    if plan.is_empty() {
+        return out;
+    }
+
+    let target = google_target(to);
+    let url =
+        format!("https://translate.googleapis.com/translate_a/t?client=gtx&sl=auto&tl={target}");
+    let mut answers = vec![String::new(); plan.len()];
+    for start in (0..plan.len()).step_by(GOOGLE_BATCH) {
+        let end = (start + GOOGLE_BATCH).min(plan.len());
+        let batch = &plan[start..end];
+        let form: Vec<(&str, &str)> = batch.iter().map(|(_, piece, _)| ("q", *piece)).collect();
+        let response = client.post(&url).form(&form).send().await;
+        let Ok(response) = response else {
+            crate::logging::warn("translator: backup engine unreachable");
+            break;
+        };
+        if !response.status().is_success() {
+            crate::logging::warn(&format!(
+                "translator: backup engine answered {}",
+                response.status()
+            ));
+            break;
+        }
+        let body: serde_json::Value = response.json().await.unwrap_or_default();
+        let Some(items) = body.as_array() else {
+            crate::logging::warn("translator: backup engine sent an unexpected answer");
+            break;
+        };
+        if items.len() != batch.len() {
+            crate::logging::warn(&format!(
+                "translator: backup engine answered {} for {} blocks",
+                items.len(),
+                batch.len()
+            ));
+            break;
+        }
+        for (offset, item) in items.iter().enumerate() {
+            let answer = item
+                .get(0)
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            answers[start + offset] = answer.trim().to_string();
+        }
+    }
+
+    for (index, (slot, _, spaced)) in plan.iter().enumerate() {
+        let answer = answers[index].as_str();
+        if answer.is_empty() {
+            continue;
+        }
+        if !out[*slot].is_empty() && *spaced {
+            out[*slot].push(' ');
+        }
+        out[*slot].push_str(answer);
+    }
+    out
 }
 
 /// Puts the secondary engine's answers into the slots the primary engine left empty.
@@ -599,8 +715,8 @@ async fn translate_fallback(texts: Vec<String>, to: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        fallback_answer, fallback_pieces, fallback_target, guess_source, merge_missing, split_long,
-        CHUNK, FALLBACK_QUERY_BYTES,
+        fallback_answer, fallback_pieces, fallback_target, google_target, guess_source,
+        merge_missing, split_long, CHUNK, FALLBACK_QUERY_BYTES,
     };
 
     #[test]
@@ -717,5 +833,13 @@ mod tests {
         assert_eq!(fallback_target("zh-Hans"), "zh-CN");
         assert_eq!(fallback_target("zh-Hant"), "zh-TW");
         assert_eq!(fallback_target("ja"), "ja");
+    }
+
+    #[test]
+    fn the_backup_engine_gets_a_regional_chinese_code() {
+        assert_eq!(google_target("zh"), "zh-CN");
+        assert_eq!(google_target("zh-Hans"), "zh-CN");
+        assert_eq!(google_target("zh-Hant"), "zh-TW");
+        assert_eq!(google_target("ja"), "ja");
     }
 }

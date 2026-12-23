@@ -184,7 +184,7 @@
             totalApplied === 0
               ? totalSettled === 0
                 ? "no translatable text"
-                : "translation returned nothing"
+                : "already in the target language"
               : null,
         });
       }

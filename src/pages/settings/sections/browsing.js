@@ -243,8 +243,8 @@ export function buildBrowsing({ settings, invoke }) {
       targetField,
     ),
     row(
-      t("Fall back to MyMemory when translation fails"),
-      t("Sends the text to a second translation service; off keeps translation at Microsoft only"),
+      t("Fall back to a backup engine when translation fails"),
+      t("Sends the text to backup translation services; off keeps translation at Microsoft only"),
       switchEl(settings.translate_fallback !== false, (on) => save({ translate_fallback: on })),
     ),
     row(
