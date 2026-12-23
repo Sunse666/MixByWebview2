@@ -825,7 +825,7 @@ async function bootAppMenu() {
       minus.textContent = "\u2212";
       const level = document.createElement("button");
       level.className = "level";
-      level.title = "Reset zoom";
+      level.title = t("Reset zoom");
       const plus = document.createElement("button");
       plus.className = "step";
       plus.textContent = "+";
@@ -898,7 +898,7 @@ async function bootAppMenu() {
       if (!list.length) {
         const empty = document.createElement("div");
         empty.className = "menu-note";
-        empty.textContent = "No userscripts loaded. Drop *.user.js files into javascript/ and restart.";
+        empty.textContent = t("No userscripts loaded. Drop *.user.js files into javascript/ and restart.");
         appMenu.append(empty);
       }
       for (const script of list) {
@@ -930,7 +930,7 @@ async function bootAppMenu() {
       if (!loaded.length) {
         const empty = document.createElement("div");
         empty.className = "menu-note";
-        empty.textContent = "No extensions loaded. Drop an MV3 extension into crx/ and restart.";
+        empty.textContent = t("No extensions loaded. Drop an MV3 extension into crx/ and restart.");
         appMenu.append(empty);
       }
 
@@ -1052,7 +1052,7 @@ async function bootAppMenu() {
       if (!loaded.length) {
         const note = document.createElement("div");
         note.className = "menu-note";
-        note.textContent = "No extensions loaded.";
+        note.textContent = t("No extensions loaded.");
         appMenu.append(note);
         return;
       }
@@ -1136,7 +1136,7 @@ async function bootAppMenu() {
         key.textContent = combo;
         const text = document.createElement("span");
         text.className = "hint";
-        text.textContent = what;
+        text.textContent = t(what);
         item.append(key, text);
         appMenu.append(item);
       }
@@ -1239,7 +1239,7 @@ async function bootSuggest() {
     if (!items.length) {
       const note = document.createElement("div");
       note.className = "menu-note";
-      note.textContent = "No matches";
+      note.textContent = t("No matches");
       menu.append(note);
       return;
     }
@@ -1871,7 +1871,7 @@ async function bootZoom() {
   minus.textContent = "\u2212";
   const level = document.createElement("button");
   level.className = "zoom-level";
-  level.title = "Reset to 100%";
+  level.title = t("Reset to 100%");
   const plus = document.createElement("button");
   plus.className = "find-step";
   plus.textContent = "+";
@@ -2313,7 +2313,9 @@ async function bootPermission() {
   const name = params.get("kind") || "something";
 
   const text = document.getElementById("permission-text");
-  text.textContent = `${origin} wants to use ${name}.`;
+  text.textContent = t("{origin} wants to use {name}.")
+    .replace("{origin}", () => origin)
+    .replace("{name}", () => t(name));
 
   const answer = async (allow) => {
     await invoke("permission_reply", { id, allow });

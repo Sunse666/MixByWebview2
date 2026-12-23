@@ -65,7 +65,7 @@ export function buildPermissions({ invoke }) {
 
       const kind = document.createElement("span");
       kind.className = "hint-text";
-      kind.textContent = entry.kind;
+      kind.textContent = t(entry.kind);
 
       const verdict = document.createElement("span");
       verdict.className = "hint-text";

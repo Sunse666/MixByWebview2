@@ -612,6 +612,16 @@ const DICT = {
     "Stop translating this site": "不再翻译此站点",
     "In use": "正在使用",
     "Restart Mix": "重启 Mix",
+    "No userscripts loaded. Drop *.user.js files into javascript/ and restart.":
+      "没有加载用户脚本。把 *.user.js 放进 javascript/ 后重启。",
+    "Pinned": "已固定",
+    "Pin tab": "固定标签页",
+    "Unpin tab": "取消固定标签页",
+    "camera": "摄像头",
+    "microphone": "麦克风",
+    "geolocation": "位置信息",
+    "notifications": "通知",
+    "{origin} wants to use {name}.": "{origin} 想要使用 {name}。",
     "Show the original": "显示原文",
   },
 };

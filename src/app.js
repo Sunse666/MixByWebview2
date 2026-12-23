@@ -661,7 +661,7 @@ function fillTab(el, tab) {
     close = document.createElement("button");
     close.className = "tab-close";
     close.textContent = "x";
-    close.title = "Close tab";
+    close.title = t("Close tab");
     close.addEventListener("mousedown", (event) => event.stopPropagation());
     close.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -739,7 +739,7 @@ function fillTab(el, tab) {
       pin = document.createElement("span");
       pin.className = "tab-pin";
       pin.textContent = "\u25C6";
-      pin.title = "Pinned";
+      pin.title = t("Pinned");
     }
   } else if (pin) {
     pin.remove();
@@ -1500,7 +1500,7 @@ function renderBookmarks(list) {
   if (!items.length) {
     const hint = document.createElement("span");
     hint.className = "bookmark-hint";
-    hint.textContent = "Drag a link here to bookmark it";
+    hint.textContent = t("Drag a link here to bookmark it");
     bar.append(hint);
   }
 }
@@ -2183,7 +2183,7 @@ async function boot() {
   let badUrlTimer = null;
   const flagBadUrl = () => {
     urlInput.classList.add("invalid");
-    urlInput.title = "Not a web address";
+    urlInput.title = t("Not a web address");
     if (badUrlTimer) clearTimeout(badUrlTimer);
     badUrlTimer = setTimeout(() => {
       urlInput.classList.remove("invalid");
