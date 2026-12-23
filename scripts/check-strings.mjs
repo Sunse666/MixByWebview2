@@ -21,7 +21,9 @@ function walk(dir) {
 const problems = [];
 for (const file of walk(root)) {
   if (file.endsWith("i18n.js")) continue;
-  const lines = readFileSync(file, "utf8").split("\n");
+  // Split on either ending: a checkout with CRLF leaves "\r" at the end of every line,
+  // and `.` does not match it, so `//.*$` would stop stripping comments and flag them.
+  const lines = readFileSync(file, "utf8").split(/\r?\n/);
   lines.forEach((line, index) => {
     if (!CJK.test(line)) return;
     // Comments explain things to the next reader; they are not interface text.
