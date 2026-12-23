@@ -2,6 +2,7 @@ import { setLanguage, t } from "../i18n.js";
 import { toast, withFeedback, setFeedbackText } from "./feedback.js";
 
 const invoke = withFeedback(window.__TAURI__.core.invoke);
+const { listen } = window.__TAURI__.event;
 
 const nav = document.getElementById("nav");
 const main = document.getElementById("main");
@@ -287,6 +288,17 @@ async function boot() {
   main.insertBefore(newFolder, list);
 
   search.addEventListener("input", paint);
+  // The page is a tab of its own: a bookmark added or removed from the toolbar or another
+  // window left this list showing what it was read with until the page was reopened.
+  await listen("bookmarks:changed", () => {
+    invoke("bookmark_list")
+      .then((fresh) => {
+        if (!Array.isArray(fresh)) return;
+        items = fresh;
+        paint();
+      })
+      .catch(() => {});
+  }).catch(() => {});
   paint();
 
 }
