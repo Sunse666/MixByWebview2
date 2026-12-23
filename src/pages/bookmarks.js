@@ -170,7 +170,7 @@ async function boot() {
           folder: folderSelect.value,
         }).catch(() => {});
         item.folder = folderSelect.value;
-        paintName();
+        paint();
       });
 
       const remove = document.createElement("button");
@@ -214,14 +214,21 @@ async function boot() {
         if (!from || from === item.url) return;
         const index = items.findIndex((entry) => entry.url === item.url);
         if (index < 0) return;
-        await invoke("bookmark_move", { from, to: index }).catch(() => {});
         const moved = items.find((entry) => entry.url === from);
+        // Text dragged in from another window is not a bookmark; splicing `undefined` into
+        // the list used to make the next paint throw on item.url and blank the page.
+        if (!moved) return;
+        await invoke("bookmark_move", { from, to: index }).catch(() => {});
         items = items.filter((entry) => entry.url !== from);
         items.splice(index, 0, moved);
         paint();
       });
       row.addEventListener("click", (event) => {
+        // The title is the rename target (double click) and the controls edit the row;
+        // a click there is not a request to leave the page.
         if (event.target === remove) return;
+        if (event.target === title || title.contains(event.target)) return;
+        if (event.target.closest && event.target.closest("input, select, textarea")) return;
         invoke("tab_navigate", { url: item.url }).catch(() => {});
       });
       list.append(row);
