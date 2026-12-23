@@ -32,17 +32,24 @@ pub async fn window_control(
 }
 
 #[tauri::command]
-pub async fn window_drag(_app: AppHandle, window: tauri::Window) -> Result<(), AppError> {
+pub async fn window_drag(
+    webview: tauri::Webview,
+    _app: AppHandle,
+    window: tauri::Window,
+) -> Result<(), AppError> {
+    require_trusted(&webview)?;
     window.start_dragging()?;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn window_resize(
+    webview: tauri::Webview,
     _app: AppHandle,
     direction: String,
     window: tauri::Window,
 ) -> Result<(), AppError> {
+    require_trusted(&webview)?;
     let dir = match direction.as_str() {
         "n" => ResizeDirection::North,
         "s" => ResizeDirection::South,
@@ -61,12 +68,14 @@ pub async fn window_resize(
 /// Opens the toolbar menu over the chrome strip.
 #[tauri::command]
 pub async fn chrome_menu(
+    webview: tauri::Webview,
     app: AppHandle,
     window: tauri::Window,
     kind: String,
     x: f64,
     y: f64,
 ) -> Result<(), AppError> {
+    require_trusted(&webview)?;
     let label = match kind.as_str() {
         "url" => "url_menu",
         "tab" => "tab_menu",
@@ -126,6 +135,7 @@ pub async fn context_menu(
 /// Opens the menu for one tab, remembering which tab it was opened for.
 #[tauri::command]
 pub async fn tab_menu(
+    webview: tauri::Webview,
     app: AppHandle,
     window: tauri::Window,
     state: State<'_, AppState>,
@@ -133,6 +143,7 @@ pub async fn tab_menu(
     x: f64,
     y: f64,
 ) -> Result<(), AppError> {
+    require_trusted(&webview)?;
     state.ui.write().menu_context.tab = Some(id);
     let _ = app.emit_to(window.label(), "chrome-menu", ());
     let _ = crate::overlay::open_at(&app, &window, "tab_menu", x, y);
@@ -141,9 +152,11 @@ pub async fn tab_menu(
 
 #[tauri::command]
 pub async fn menu_context_get(
+    webview: tauri::Webview,
     _window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<MenuContext, AppError> {
+    require_trusted(&webview)?;
     Ok(state.ui.read().menu_context.clone())
 }
 
@@ -326,7 +339,12 @@ pub async fn video_pip(
 }
 
 #[tauri::command]
-pub async fn snap(app: AppHandle, direction: String) -> Result<(), AppError> {
+pub async fn snap(
+    webview: tauri::Webview,
+    app: AppHandle,
+    direction: String,
+) -> Result<(), AppError> {
+    require_trusted(&webview)?;
     let dir = match direction.as_str() {
         "left" => crate::snap::Direction::Left,
         "right" => crate::snap::Direction::Right,
@@ -404,11 +422,13 @@ pub async fn page_fullscreen(
 /// laying itself out says 0, and a height of 0 would collapse the window's layout.
 #[tauri::command]
 pub async fn chrome_fit(
+    webview: tauri::Webview,
     app: AppHandle,
     window: tauri::Window,
     state: State<'_, AppState>,
     height: f64,
 ) -> Result<(), AppError> {
+    require_trusted(&webview)?;
     if !(MIN_CHROME_H..=MAX_CHROME_H).contains(&height) {
         crate::logging::warn(&format!("chrome strip reported {height}; ignored"));
         return Ok(());
@@ -431,10 +451,12 @@ pub async fn chrome_fit(
 /// Gives the keyboard to the page once the address bar is done.
 #[tauri::command]
 pub async fn focus_page(
+    webview: tauri::Webview,
     app: AppHandle,
     window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
+    require_trusted(&webview)?;
     crate::overlay::close(&app, window.label());
     let id = selected_label(&state, &window);
     if let Some(webview) = app.get_webview(&id) {
@@ -633,7 +655,12 @@ pub async fn overlay_toggle(
 }
 
 #[tauri::command]
-pub async fn overlay_close(app: AppHandle, window: tauri::Window) -> Result<(), AppError> {
+pub async fn overlay_close(
+    webview: tauri::Webview,
+    app: AppHandle,
+    window: tauri::Window,
+) -> Result<(), AppError> {
+    require_trusted(&webview)?;
     crate::overlay::close(&app, window.label());
     Ok(())
 }
