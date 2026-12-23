@@ -18,16 +18,26 @@ export function buildBackup({ settings, invoke }) {
   exportButton.className = "button";
   exportButton.textContent = t("Export profile");
   exportButton.addEventListener("click", async () => {
-    const path = await invoke("backup_export").catch((error) => "error: " + String(error));
-    backupNote.textContent = String(path);
+    try {
+      const path = await invoke("backup_export");
+      backupNote.textContent = String(path);
+    } catch (error) {
+      backupNote.textContent = t("Could not save:") + " " + String(error);
+    }
   });
 
   const importButton = document.createElement("button");
   importButton.className = "button";
   importButton.textContent = t("Import profile");
   importButton.addEventListener("click", async () => {
-    const result = await invoke("backup_import").catch((error) => "error: " + String(error));
-    backupNote.textContent = t("Restored") + ": " + String(result) + " — " + t("restart to apply");
+    try {
+      const result = await invoke("backup_import");
+      backupNote.textContent = t("Restored") + ": " + String(result) + " — " + t("restart to apply");
+    } catch (error) {
+      // A failed import used to print "Restored: error: ..." under the buttons, which reads
+      // like the profile was replaced.
+      backupNote.textContent = t("Could not restore:") + " " + String(error);
+    }
   });
 
   const backupRow = document.createElement("div");

@@ -45,8 +45,14 @@ export function buildClearData({ settings, invoke }) {
   run.textContent = t("Clear selected data");
   run.addEventListener("click", async () => {
     if (!window.confirm(t("Clear the selected data? This cannot be undone."))) return;
-    const done = await invoke("clear_data", { kinds: [...picked] }).catch(() => []);
-    run.textContent = t("Cleared") + ": " + (done || []).join(", ");
+    let message;
+    try {
+      const done = await invoke("clear_data", { kinds: [...picked] });
+      message = t("Cleared") + ": " + (done || []).join(", ");
+    } catch (error) {
+      message = t("Could not clear:") + " " + String(error);
+    }
+    run.textContent = message;
     setTimeout(() => {
       run.textContent = t("Clear selected data");
     }, 2500);

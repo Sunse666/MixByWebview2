@@ -6,21 +6,9 @@ import { t } from "../../../i18n.js";
 import { row, switchEl, slider, selectField } from "../ui.js";
 
 export function buildBookmarks({ settings, invoke }) {
-  const save = (patch) => invoke("settings_set", { patch }).catch(() => {});
-
-  /// A select over [value, label] pairs whose write is the caller's.
-  const choice = (options, selected, onChange) => {
-    const select = document.createElement("select");
-    select.className = "button";
-    for (const [value, label] of options) {
-      const option = document.createElement("option");
-      option.value = String(value);
-      option.textContent = t(label);
-      if (String(selected) === String(value)) option.selected = true;
-      select.append(option);
-    }
-    select.addEventListener("change", () => onChange(select.value));
-    return select;
+  const save = async (patch) => {
+    const saved = await invoke("settings_set", { patch }).catch(() => undefined);
+    return saved !== undefined;
   };
 
   const head = document.createElement("h2");
@@ -47,10 +35,13 @@ export function buildBookmarks({ settings, invoke }) {
   columnsBox.type = "checkbox";
   columnsBox.checked = settings.bookmark_menu_columns !== false;
   columnsBox.addEventListener("change", async () => {
-    columns.disabled = !columnsBox.checked;
-    await save({ bookmark_menu_columns: columnsBox.checked });
+    columns.input.disabled = !columnsBox.checked;
+    if (!(await save({ bookmark_menu_columns: columnsBox.checked }))) {
+      columnsBox.checked = !columnsBox.checked;
+      columns.input.disabled = !columnsBox.checked;
+    }
   });
-  columns.disabled = !columnsBox.checked;
+  columns.input.disabled = !columnsBox.checked;
   columnsRow.append(columnsBox, columns.input, columns.value);
 
   // --- revealing the bar at the edge --------------------------------------
@@ -147,16 +138,6 @@ export function buildBookmarks({ settings, invoke }) {
     "bookmark_bar_mode",
   );
 
-  const newTabMode = choice(
-    [
-      ["inherit", "As everywhere else"],
-      ["always", "Always show"],
-      ["never", "Always hidden"],
-    ],
-    settings.bookmark_bar_newtab ? "always" : "inherit",
-    (value) => save({ bookmark_bar_newtab: value === "always" }),
-  );
-
   // --- importing from another browser -------------------------------------
   // Chrome, Edge and Firefox export bookmarks as one HTML file; merging them by URL is
   // all this needs, and nested folders arrive flattened as "Parent / Child".
@@ -216,16 +197,7 @@ export function buildBookmarks({ settings, invoke }) {
       ),
     ),
     row(t("Widest a bar button may be"), t("In pixels; longer names are cut to fit"), width.holder),
-    row(
-      t("Show the bar"),
-      "",
-      (() => {
-        const wrap = document.createElement("div");
-        wrap.className = "row-inline";
-        wrap.append(barMode, newTabMode);
-        return wrap;
-      })(),
-    ),
+    row(t("Show the bar"), "", barMode),
   );
 
   return [head, card];

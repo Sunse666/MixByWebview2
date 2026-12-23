@@ -7,7 +7,10 @@ import { t } from "../../../i18n.js";
 import { row, switchEl, slider } from "../ui.js";
 
 export function buildTabs({ settings, invoke }) {
-  const save = (patch) => invoke("settings_set", { patch }).catch(() => {});
+  const save = async (patch) => {
+    const saved = await invoke("settings_set", { patch }).catch(() => undefined);
+    return saved !== undefined;
+  };
 
   /// A select over [value, label] pairs whose write is the caller's.
   ///
@@ -77,10 +80,7 @@ export function buildTabs({ settings, invoke }) {
   );
   const minWidthRow = document.createElement("div");
   minWidthRow.className = "row-inline";
-  const minWidthBox = document.createElement("input");
-  minWidthBox.type = "checkbox";
-  minWidthBox.checked = true;
-  minWidthRow.append(minWidthBox, minWidth.input, minWidth.value);
+  minWidthRow.append(minWidth.input, minWidth.value);
 
   const scrollSpeed = slider(
     Number(settings.tab_scroll_speed ?? 3),

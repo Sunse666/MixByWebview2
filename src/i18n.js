@@ -541,6 +541,8 @@ const DICT = {
     "Off after a restart": "关闭（重启后生效）",
     "On after a restart": "开启（重启后生效）",
     "Could not save:": "保存失败：",
+    "Could not restore:": "恢复失败：",
+    "Could not clear:": "清除失败：",
     "Enabled": "已启用",
     "Disabled": "已禁用",
     "Hidden": "已隐藏",

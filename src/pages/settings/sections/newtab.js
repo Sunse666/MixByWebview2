@@ -13,7 +13,8 @@ export function buildNewtab({ settings, invoke }) {
 
   const toggleRow = (label, value, key) => {
     const control = switchEl(value !== false, async (next) => {
-      await invoke("settings_set", { patch: { [key]: next } }).catch(() => {});
+      const saved = await invoke("settings_set", { patch: { [key]: next } }).catch(() => undefined);
+      return saved !== undefined;
     });
     return row(t(label), "", control);
   };

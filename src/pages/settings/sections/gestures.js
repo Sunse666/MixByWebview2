@@ -6,7 +6,8 @@ import { GESTURE_ACTIONS, PATTERNS, DEFAULTS_GESTURE } from "../tables.js";
 export function buildGestures({ settings, invoke }) {
   const tabToggle = (label, note, value, key) => {
     const control = switchEl(value !== false, async (next) => {
-      await invoke("settings_set", { patch: { [key]: next } }).catch(() => {});
+      const saved = await invoke("settings_set", { patch: { [key]: next } }).catch(() => undefined);
+      return saved !== undefined;
     });
     return row(t(label), t(note), control);
   };
@@ -110,9 +111,17 @@ export function buildGestures({ settings, invoke }) {
       select.append(option);
     }
     select.addEventListener("change", async () => {
-      await invoke("settings_set", {
+      const previous = gestureMap[pattern] || "none";
+      const saved = await invoke("settings_set", {
         patch: { gesture_map: { ...gestureMap, [pattern]: select.value } },
-      }).catch(() => {});
+      }).catch(() => undefined);
+      if (saved === undefined) {
+        select.value = previous;
+        return;
+      }
+      // Keep the local map in step: the next pattern's patch spreads this one, so a stale
+      // map would write the previous choice back over the one just made.
+      gestureMap[pattern] = select.value;
     });
 
     cell.append(drawn, select);

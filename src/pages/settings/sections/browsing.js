@@ -24,7 +24,10 @@ const TRANSLATE_TARGETS = [
 ];
 
 export function buildBrowsing({ settings, invoke }) {
-  const save = (patch) => invoke("settings_set", { patch }).catch(() => {});
+  const save = async (patch) => {
+    const saved = await invoke("settings_set", { patch }).catch(() => undefined);
+    return saved !== undefined;
+  };
 
   const head = document.createElement("h2");
   head.textContent = t("Browsing");

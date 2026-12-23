@@ -12,8 +12,9 @@ export function buildPerformance({ settings, invoke }) {
   perfCard.style.maxWidth = "720px";
 
   const perfSwitch = switchEl(settings.memory_saver !== false, async (next) => {
-    await invoke("settings_set", { patch: { memory_saver: next } }).catch(() => {});
-    liveInput.disabled = !next;
+    const saved = await invoke("settings_set", { patch: { memory_saver: next } }).catch(() => undefined);
+    if (saved !== undefined) liveInput.disabled = !next;
+    return saved !== undefined;
   });
 
   const liveInput = document.createElement("input");
@@ -50,11 +51,13 @@ export function buildPerformance({ settings, invoke }) {
   });
 
   const markSwitch = switchEl(settings.mark_suspended !== false, async (next) => {
-    await invoke("settings_set", { patch: { mark_suspended: next } }).catch(() => {});
+    const saved = await invoke("settings_set", { patch: { mark_suspended: next } }).catch(() => undefined);
+    return saved !== undefined;
   });
 
   const freezeSwitch = switchEl(settings.freeze_background !== false, async (next) => {
-    await invoke("settings_set", { patch: { freeze_background: next } }).catch(() => {});
+    const saved = await invoke("settings_set", { patch: { freeze_background: next } }).catch(() => undefined);
+    return saved !== undefined;
   });
 
   perfCard.append(

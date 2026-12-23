@@ -7,7 +7,10 @@ export function buildStartup({ settings, invoke }) {
     "Restore session",
     "Restore the last session on start",
     toggle(settings.restore_session, async (value) => {
-      await invoke("settings_set", { patch: { restore_session: value } }).catch(() => {});
+      const saved = await invoke("settings_set", { patch: { restore_session: value } }).catch(
+        () => undefined,
+      );
+      return saved !== undefined;
     }),
   );
 

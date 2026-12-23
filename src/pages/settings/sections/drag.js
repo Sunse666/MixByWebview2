@@ -12,10 +12,12 @@ export function buildDrag({ settings, invoke }) {
   dragCard.className = "card";
   dragCard.style.maxWidth = "720px";
   const dragSwitch = switchEl(settings.super_drag !== false, async (next) => {
-    await invoke("settings_set", { patch: { super_drag: next } }).catch(() => {});
+    const saved = await invoke("settings_set", { patch: { super_drag: next } }).catch(() => undefined);
+    return saved !== undefined;
   });
   const hintSwitch = switchEl(settings.drag_hint !== false, async (next) => {
-    await invoke("settings_set", { patch: { drag_hint: next } }).catch(() => {});
+    const saved = await invoke("settings_set", { patch: { drag_hint: next } }).catch(() => undefined);
+    return saved !== undefined;
   });
 
   const dragThreshold = document.createElement("input");
@@ -78,9 +80,17 @@ export function buildDrag({ settings, invoke }) {
       select.append(option);
     }
     select.addEventListener("change", async () => {
-      await invoke("settings_set", {
+      const previous = dragMap[dir] || "none";
+      const saved = await invoke("settings_set", {
         patch: { drag_map: { ...dragMap, [dir]: select.value } },
-      }).catch(() => {});
+      }).catch(() => undefined);
+      if (saved === undefined) {
+        select.value = previous;
+        return;
+      }
+      // Keep the local map in step: the next direction's patch spreads this one, so a stale
+      // map would write the previous choice back over the one just made.
+      dragMap[dir] = select.value;
     });
     cell.append(drawn, select);
     dragGrid.append(cell);
