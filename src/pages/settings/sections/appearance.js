@@ -185,8 +185,16 @@ export function buildAppearance({ settings, invoke }) {
     input.style.width = "240px";
     input.placeholder = placeholder;
     input.value = value || "";
+    let current = input.value;
     input.setAttribute("list", listId);
-    input.addEventListener("change", () => save({ [key]: input.value.trim() }));
+    input.addEventListener("change", async () => {
+      const next = input.value.trim();
+      if (!(await save({ [key]: next }))) {
+        input.value = current;
+        return;
+      }
+      current = next;
+    });
 
     const list = document.createElement("datalist");
     list.id = listId;

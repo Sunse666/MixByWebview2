@@ -49,41 +49,64 @@ export function buildBookmarks({ settings, invoke }) {
   // has to get, how long it has to rest there, and how long after leaving the bar goes
   // away. Laid out as a sentence because that is how the browser this copies words it, and
   // because three labelled fields for one behaviour read as three behaviours.
+  const savedReveal = {
+    edge: Number(settings.bookmark_reveal_edge ?? 0),
+    delay: Number(settings.bookmark_reveal_delay ?? 250),
+    hide: Number(settings.bookmark_hide_delay ?? 1200),
+  };
+
   const edgeField = document.createElement("input");
   edgeField.className = "hex num";
   edgeField.type = "number";
   edgeField.min = "0";
   edgeField.max = "200";
-  edgeField.value = String(settings.bookmark_reveal_edge ?? 0);
-  edgeField.addEventListener("change", () =>
-    save({ bookmark_reveal_edge: Number(edgeField.value) || 0 }),
-  );
+  edgeField.value = String(savedReveal.edge);
+  edgeField.addEventListener("change", async () => {
+    const next = Number(edgeField.value) || 0;
+    if (!(await save({ bookmark_reveal_edge: next }))) {
+      edgeField.value = String(savedReveal.edge);
+      revealBox.checked = savedReveal.edge > 0;
+      syncReveal();
+      return;
+    }
+    savedReveal.edge = next;
+  });
 
   const delayField = document.createElement("input");
   delayField.className = "hex num";
   delayField.type = "number";
   delayField.min = "50";
   delayField.max = "2000";
-  delayField.value = String(settings.bookmark_reveal_delay ?? 250);
-  delayField.addEventListener("change", () =>
-    save({ bookmark_reveal_delay: Number(delayField.value) || 250 }),
-  );
+  delayField.value = String(savedReveal.delay);
+  delayField.addEventListener("change", async () => {
+    const next = Number(delayField.value) || 250;
+    if (!(await save({ bookmark_reveal_delay: next }))) {
+      delayField.value = String(savedReveal.delay);
+      return;
+    }
+    savedReveal.delay = next;
+  });
 
   const hideField = document.createElement("input");
   hideField.className = "hex num";
   hideField.type = "number";
   hideField.min = "100";
   hideField.max = "5000";
-  hideField.value = String(settings.bookmark_hide_delay ?? 1200);
-  hideField.addEventListener("change", () =>
-    save({ bookmark_hide_delay: Number(hideField.value) || 1200 }),
-  );
+  hideField.value = String(savedReveal.hide);
+  hideField.addEventListener("change", async () => {
+    const next = Number(hideField.value) || 1200;
+    if (!(await save({ bookmark_hide_delay: next }))) {
+      hideField.value = String(savedReveal.hide);
+      return;
+    }
+    savedReveal.hide = next;
+  });
 
   const revealRow = document.createElement("div");
   revealRow.className = "sentence";
   const revealBox = document.createElement("input");
   revealBox.type = "checkbox";
-  revealBox.checked = (settings.bookmark_reveal_edge ?? 0) > 0;
+  revealBox.checked = savedReveal.edge > 0;
   const syncReveal = () => {
     edgeField.disabled = !revealBox.checked;
     delayField.disabled = !revealBox.checked;
@@ -96,7 +119,14 @@ export function buildBookmarks({ settings, invoke }) {
     if (revealBox.checked && !Number(edgeField.value)) edgeField.value = "10";
     if (!revealBox.checked) edgeField.value = "0";
     syncReveal();
-    await save({ bookmark_reveal_edge: Number(edgeField.value) || 0 });
+    const next = Number(edgeField.value) || 0;
+    if (!(await save({ bookmark_reveal_edge: next }))) {
+      edgeField.value = String(savedReveal.edge);
+      revealBox.checked = savedReveal.edge > 0;
+      syncReveal();
+      return;
+    }
+    savedReveal.edge = next;
   });
   syncReveal();
 

@@ -32,10 +32,18 @@ export function buildDrag({ settings, invoke }) {
   dragThreshold.addEventListener("input", () => {
     dragValue.textContent = dragThreshold.value;
   });
+  let currentThreshold = Number(dragThreshold.value);
   dragThreshold.addEventListener("change", async () => {
-    await invoke("settings_set", {
-      patch: { drag_threshold: Number(dragThreshold.value) },
-    }).catch(() => {});
+    const next = Number(dragThreshold.value);
+    const stored = await invoke("settings_set", {
+      patch: { drag_threshold: next },
+    }).catch(() => undefined);
+    if (stored === undefined) {
+      dragThreshold.value = String(currentThreshold);
+      dragValue.textContent = String(currentThreshold);
+    } else {
+      currentThreshold = next;
+    }
   });
   const dragHolder = document.createElement("div");
   dragHolder.style.display = "flex";

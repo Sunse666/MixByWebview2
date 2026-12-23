@@ -25,16 +25,26 @@ export function buildStartup({ settings, invoke }) {
   startUrl.className = "hex";
   startUrl.style.width = "320px";
   startUrl.value = settings.start_url || "";
+  let currentStart = startUrl.value;
   startUrl.addEventListener("change", async () => {
-    await invoke("settings_set", { patch: { start_url: startUrl.value } }).catch(() => {});
+    const stored = await invoke("settings_set", { patch: { start_url: startUrl.value } }).catch(
+      () => undefined,
+    );
+    if (stored === undefined) startUrl.value = currentStart;
+    else currentStart = startUrl.value;
   });
   const homeUrl = document.createElement("input");
   homeUrl.className = "hex";
   homeUrl.style.width = "320px";
   homeUrl.placeholder = settings.start_url || "https://example.com";
   homeUrl.value = settings.home_url || "";
+  let currentHome = homeUrl.value;
   homeUrl.addEventListener("change", async () => {
-    await invoke("settings_set", { patch: { home_url: homeUrl.value } }).catch(() => {});
+    const stored = await invoke("settings_set", { patch: { home_url: homeUrl.value } }).catch(
+      () => undefined,
+    );
+    if (stored === undefined) homeUrl.value = currentHome;
+    else currentHome = homeUrl.value;
   });
   startCard.append(
     restoreRow,

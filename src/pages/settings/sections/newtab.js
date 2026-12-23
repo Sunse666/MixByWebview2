@@ -29,8 +29,13 @@ export function buildNewtab({ settings, invoke }) {
   urlInput2.style.width = "320px";
   urlInput2.placeholder = "https://example.com";
   urlInput2.value = settings.newtab_url || "";
+  let currentUrl = urlInput2.value;
   urlInput2.addEventListener("change", async () => {
-    await invoke("settings_set", { patch: { newtab_url: urlInput2.value } }).catch(() => {});
+    const stored = await invoke("settings_set", {
+      patch: { newtab_url: urlInput2.value },
+    }).catch(() => undefined);
+    if (stored === undefined) urlInput2.value = currentUrl;
+    else currentUrl = urlInput2.value;
   });
   newtabCard.append(row(t("Custom address"), t("Opens instead of this page"), urlInput2));
 
@@ -44,11 +49,21 @@ export function buildNewtab({ settings, invoke }) {
     const shown = document.createElement("span");
     shown.className = "card-note";
     shown.textContent = String(value);
+    let committed = String(value);
     input.addEventListener("input", () => {
       shown.textContent = input.value;
     });
     input.addEventListener("change", async () => {
-      await invoke("settings_set", { patch: { [key]: Number(input.value) } }).catch(() => {});
+      const next = Number(input.value);
+      const stored = await invoke("settings_set", { patch: { [key]: next } }).catch(
+        () => undefined,
+      );
+      if (stored === undefined) {
+        input.value = committed;
+        shown.textContent = committed;
+      } else {
+        committed = String(next);
+      }
     });
     const holder = document.createElement("div");
     holder.style.display = "flex";

@@ -26,7 +26,12 @@ export function buildTabs({ settings, invoke }) {
       if (String(selected) === String(value)) option.selected = true;
       select.append(option);
     }
-    select.addEventListener("change", () => onChange(select.value));
+    select.addEventListener("change", async () => {
+      const ok = await Promise.resolve()
+        .then(() => onChange(select.value))
+        .catch(() => false);
+      if (ok === false) select.value = String(selected);
+    });
     return select;
   };
 
@@ -49,6 +54,7 @@ export function buildTabs({ settings, invoke }) {
   const shapeWrap = document.createElement("div");
   shapeWrap.className = "shape-choice";
   const shapes = [];
+  let currentShape = settings.tab_shape || "rounded";
   for (const [value, label] of [
     ["rounded", "Rounded corners"],
     ["square", "Square corners"],
@@ -59,9 +65,16 @@ export function buildTabs({ settings, invoke }) {
     radio.type = "radio";
     radio.name = "tab-shape";
     radio.value = value;
-    radio.checked = (settings.tab_shape || "rounded") === value;
-    radio.addEventListener("change", () => {
-      if (radio.checked) save({ tab_shape: value });
+    radio.checked = currentShape === value;
+    radio.addEventListener("change", async () => {
+      if (!radio.checked) return;
+      // A radio has already moved the tick to the option that was clicked; put it back on
+      // the stored shape when the write does not go through.
+      if (!(await save({ tab_shape: value }))) {
+        for (const other of shapes) other.checked = other.value === currentShape;
+        return;
+      }
+      currentShape = value;
     });
     const sketch = document.createElement("span");
     sketch.className = `shape-sketch ${value}`;
@@ -97,9 +110,17 @@ export function buildTabs({ settings, invoke }) {
   hoverField.min = "0";
   hoverField.max = "2000";
   hoverField.value = String(settings.tab_hover_activate ?? 0);
-  hoverField.addEventListener("change", () =>
-    save({ tab_hover_activate: Number(hoverField.value) || 0 }),
-  );
+  const currentHover = { text: hoverField.value };
+  hoverField.addEventListener("change", async () => {
+    const next = Number(hoverField.value) || 0;
+    if (!(await save({ tab_hover_activate: next }))) {
+      hoverField.value = currentHover.text;
+      hoverBox.checked = Number(currentHover.text) > 0;
+      hoverField.disabled = !hoverBox.checked;
+      return;
+    }
+    currentHover.text = String(next);
+  });
   const hoverRow = document.createElement("div");
   hoverRow.className = "sentence";
   const hoverBox = document.createElement("input");
@@ -109,7 +130,14 @@ export function buildTabs({ settings, invoke }) {
     if (hoverBox.checked && !Number(hoverField.value)) hoverField.value = "200";
     if (!hoverBox.checked) hoverField.value = "0";
     hoverField.disabled = !hoverBox.checked;
-    await save({ tab_hover_activate: Number(hoverField.value) || 0 });
+    const next = Number(hoverField.value) || 0;
+    if (!(await save({ tab_hover_activate: next }))) {
+      hoverField.value = currentHover.text;
+      hoverBox.checked = Number(currentHover.text) > 0;
+      hoverField.disabled = !hoverBox.checked;
+      return;
+    }
+    currentHover.text = String(next);
   });
   hoverField.disabled = !hoverBox.checked;
   const sayHover = (text) => {

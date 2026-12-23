@@ -26,13 +26,18 @@ export function buildGestures({ settings, invoke }) {
   const color = document.createElement("input");
   color.type = "color";
   color.value = settings.gesture_color || "#4c8dff";
+  let currentColor = color.value;
   color.style.width = "64px";
   color.style.height = "28px";
   color.style.border = "1px solid #3c4043";
   color.style.borderRadius = "6px";
   color.style.background = "transparent";
   color.addEventListener("change", async () => {
-    await invoke("settings_set", { patch: { gesture_color: color.value } }).catch(() => {});
+    const stored = await invoke("settings_set", { patch: { gesture_color: color.value } }).catch(
+      () => undefined,
+    );
+    if (stored === undefined) color.value = currentColor;
+    else currentColor = color.value;
   });
   gestureCard.append(row(t("Trail colour"), "", color));
 
@@ -45,11 +50,21 @@ export function buildGestures({ settings, invoke }) {
   const widthValue = document.createElement("span");
   widthValue.className = "card-note";
   widthValue.textContent = width.value;
+  let currentWidth = Number(width.value);
   width.addEventListener("input", () => {
     widthValue.textContent = width.value;
   });
   width.addEventListener("change", async () => {
-    await invoke("settings_set", { patch: { gesture_width: Number(width.value) } }).catch(() => {});
+    const next = Number(width.value);
+    const stored = await invoke("settings_set", { patch: { gesture_width: next } }).catch(
+      () => undefined,
+    );
+    if (stored === undefined) {
+      width.value = String(currentWidth);
+      widthValue.textContent = String(currentWidth);
+    } else {
+      currentWidth = next;
+    }
   });
   const widthHolder = document.createElement("div");
   widthHolder.style.display = "flex";
@@ -67,13 +82,21 @@ export function buildGestures({ settings, invoke }) {
   const thresholdValue = document.createElement("span");
   thresholdValue.className = "card-note";
   thresholdValue.textContent = threshold.value;
+  let currentThreshold = Number(threshold.value);
   threshold.addEventListener("input", () => {
     thresholdValue.textContent = threshold.value;
   });
   threshold.addEventListener("change", async () => {
-    await invoke("settings_set", {
-      patch: { gesture_threshold: Number(threshold.value) },
-    }).catch(() => {});
+    const next = Number(threshold.value);
+    const stored = await invoke("settings_set", { patch: { gesture_threshold: next } }).catch(
+      () => undefined,
+    );
+    if (stored === undefined) {
+      threshold.value = String(currentThreshold);
+      thresholdValue.textContent = String(currentThreshold);
+    } else {
+      currentThreshold = next;
+    }
   });
   const thresholdHolder = document.createElement("div");
   thresholdHolder.style.display = "flex";
@@ -134,8 +157,13 @@ export function buildGestures({ settings, invoke }) {
   blocked.style.width = "420px";
   blocked.placeholder = "example.com, another.com";
   blocked.value = settings.gesture_blocked || "";
+  let currentBlocked = blocked.value;
   blocked.addEventListener("change", async () => {
-    await invoke("settings_set", { patch: { gesture_blocked: blocked.value } }).catch(() => {});
+    const stored = await invoke("settings_set", { patch: { gesture_blocked: blocked.value } }).catch(
+      () => undefined,
+    );
+    if (stored === undefined) blocked.value = currentBlocked;
+    else currentBlocked = blocked.value;
   });
   gestureCard.append(row(t("Disable on these hosts"), "Comma separated", blocked));
 

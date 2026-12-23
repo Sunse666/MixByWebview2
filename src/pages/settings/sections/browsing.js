@@ -49,14 +49,28 @@ export function buildBrowsing({ settings, invoke }) {
   tint.type = "color";
   tint.className = "swatch";
   tint.value = settings.eye_comfort_color || "#C7EDCC";
-  tint.addEventListener("change", () => save({ eye_comfort_color: tint.value }));
+  let currentTint = tint.value;
+  tint.addEventListener("change", async () => {
+    const stored = await invoke("settings_set", { patch: { eye_comfort_color: tint.value } }).catch(
+      () => undefined,
+    );
+    if (stored === undefined) tint.value = currentTint;
+    else currentTint = tint.value;
+  });
 
   const eyeBox = document.createElement("input");
   eyeBox.type = "checkbox";
   eyeBox.checked = Boolean(settings.eye_comfort);
   eyeBox.addEventListener("change", async () => {
-    tint.disabled = !eyeBox.checked;
-    await save({ eye_comfort: eyeBox.checked });
+    const next = eyeBox.checked;
+    tint.disabled = !next;
+    const stored = await invoke("settings_set", { patch: { eye_comfort: next } }).catch(
+      () => undefined,
+    );
+    if (stored === undefined) {
+      eyeBox.checked = !next;
+      tint.disabled = !eyeBox.checked;
+    }
   });
   tint.disabled = !eyeBox.checked;
 
@@ -75,9 +89,14 @@ export function buildBrowsing({ settings, invoke }) {
   schemes.style.width = "100%";
   schemes.placeholder = "magnet, ed2k, thunder, …";
   schemes.value = settings.external_schemes || "";
-  schemes.addEventListener("change", () =>
-    save({ external_schemes: schemes.value.trim() }),
-  );
+  let currentSchemes = schemes.value;
+  schemes.addEventListener("change", async () => {
+    if (!(await save({ external_schemes: schemes.value.trim() }))) {
+      schemes.value = currentSchemes;
+      return;
+    }
+    currentSchemes = schemes.value;
+  });
   const schemesBlock = document.createElement("div");
   schemesBlock.className = "field-block";
   schemesBlock.append(schemes);
@@ -96,7 +115,13 @@ export function buildBrowsing({ settings, invoke }) {
   // edited. Entries are stored the way the page-load check compares them - a bare lowercase
   // host without `www.` - so a pasted address is reduced to its host before it is saved.
   let hosts = Array.isArray(settings.translate_hosts) ? [...settings.translate_hosts] : [];
-  const persistHosts = () => save({ translate_hosts: hosts });
+  let savedHosts = [...hosts];
+  const persistHosts = async () => {
+    const ok = await save({ translate_hosts: hosts });
+    if (ok) savedHosts = [...hosts];
+    else hosts = [...savedHosts];
+    return ok;
+  };
 
   /// Reduces whatever was typed (a host, or a whole address) to the stored shape.
   const hostOf = (value) => {
@@ -148,10 +173,10 @@ export function buildBrowsing({ settings, invoke }) {
       const drop = document.createElement("button");
       drop.className = "button";
       drop.textContent = t("Remove");
-      drop.addEventListener("click", () => {
+      drop.addEventListener("click", async () => {
         hosts = hosts.filter((item) => item !== host);
         siteNote.textContent = "";
-        persistHosts();
+        await persistHosts();
         paintSites();
       });
       line.append(name, drop);
@@ -159,7 +184,7 @@ export function buildBrowsing({ settings, invoke }) {
     }
   };
 
-  const addSite = () => {
+  const addSite = async () => {
     const host = hostOf(siteInput.value);
     if (!host) {
       siteNote.textContent = t("Type a site such as example.com");
@@ -169,10 +194,11 @@ export function buildBrowsing({ settings, invoke }) {
       siteNote.textContent = t("Already in the list");
       return;
     }
+    const typed = siteInput.value;
     hosts = [...hosts, host];
     siteInput.value = "";
     siteNote.textContent = "";
-    persistHosts();
+    if (!(await persistHosts())) siteInput.value = typed;
     paintSites();
   };
 

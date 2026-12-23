@@ -30,10 +30,18 @@ export function buildPerformance({ settings, invoke }) {
   liveInput.addEventListener("input", () => {
     liveValue.textContent = liveInput.value;
   });
+  let currentLive = Number(settings.max_live_tabs ?? 12);
   liveInput.addEventListener("change", async () => {
-    await invoke("settings_set", {
-      patch: { max_live_tabs: Number(liveInput.value) },
-    }).catch(() => {});
+    const next = Number(liveInput.value);
+    const stored = await invoke("settings_set", { patch: { max_live_tabs: next } }).catch(
+      () => undefined,
+    );
+    if (stored === undefined) {
+      liveInput.value = String(currentLive);
+      liveValue.textContent = String(currentLive);
+    } else {
+      currentLive = next;
+    }
   });
   const liveHolder = document.createElement("div");
   liveHolder.style.display = "flex";
@@ -46,8 +54,13 @@ export function buildPerformance({ settings, invoke }) {
   keepAlive.style.width = "320px";
   keepAlive.placeholder = "bilibili.com, mail.google.com";
   keepAlive.value = settings.keep_alive_hosts || "";
+  let currentKeepAlive = keepAlive.value;
   keepAlive.addEventListener("change", async () => {
-    await invoke("settings_set", { patch: { keep_alive_hosts: keepAlive.value } }).catch(() => {});
+    const stored = await invoke("settings_set", {
+      patch: { keep_alive_hosts: keepAlive.value },
+    }).catch(() => undefined);
+    if (stored === undefined) keepAlive.value = currentKeepAlive;
+    else currentKeepAlive = keepAlive.value;
   });
 
   const markSwitch = switchEl(settings.mark_suspended !== false, async (next) => {

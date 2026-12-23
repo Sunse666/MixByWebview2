@@ -17,8 +17,13 @@ export function buildSearch({ settings, invoke }) {
     if ((settings.search_engine || "baidu") === value) option.selected = true;
     engine.append(option);
   }
+  let currentEngine = settings.search_engine || "baidu";
   engine.addEventListener("change", async () => {
-    await invoke("settings_set", { patch: { search_engine: engine.value } }).catch(() => {});
+    const stored = await invoke("settings_set", { patch: { search_engine: engine.value } }).catch(
+      () => undefined,
+    );
+    if (stored === undefined) engine.value = currentEngine;
+    else currentEngine = engine.value;
   });
   const engineRow = row("Search engine", "Used when the address bar is not a url", engine);
 
@@ -27,8 +32,13 @@ export function buildSearch({ settings, invoke }) {
   customSearch.style.width = "320px";
   customSearch.placeholder = "https://example.com/search?q=%s";
   customSearch.value = settings.custom_search || "";
+  let currentSearch = customSearch.value;
   customSearch.addEventListener("change", async () => {
-    await invoke("settings_set", { patch: { custom_search: customSearch.value } }).catch(() => {});
+    const stored = await invoke("settings_set", {
+      patch: { custom_search: customSearch.value },
+    }).catch(() => undefined);
+    if (stored === undefined) customSearch.value = currentSearch;
+    else currentSearch = customSearch.value;
   });
   const customSearchRow = row(
     "Custom search url",
