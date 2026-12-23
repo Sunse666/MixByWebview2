@@ -71,6 +71,9 @@ const params = new Map(
 let current = null;
 
 function applyTheme(theme) {
+  // A panel opens with the default stylesheet if the saved theme cannot be read; taking the
+  // whole panel down over a missing colour would leave the menu blank instead.
+  if (!theme || !theme.colors) return;
   const s = root.style;
   s.setProperty("--bg", theme.colors.bg);
   s.setProperty("--panel", theme.colors.chrome);
@@ -102,6 +105,7 @@ function render(theme) {
 }
 
 async function preview() {
+  if (!current || !current.colors) return;
   const colors = { ...current.colors };
   for (const [key, input] of Object.entries(fields)) colors[key] = input.value;
   const next = {
@@ -112,7 +116,18 @@ async function preview() {
     font_size: Number(fontSize.value),
     font_family: fontFamily.value,
   };
-  current = await invoke("theme_apply", { theme: next, persist: false });
+  // A refused preview used to become an unhandled rejection on every keystroke, and the
+  // next preview then read `current` as undefined; the reason goes on the editor's own
+  // error line and the last accepted theme stays current.
+  const applied = await invoke("theme_apply", { theme: next, persist: false }).catch((error) => {
+    const reason = (error && (error.message || error.code)) || String(error);
+    report(`theme preview failed: ${reason}`);
+    const line = document.getElementById("theme-error");
+    if (line) line.textContent = t(reason) || reason;
+    return null;
+  });
+  if (!applied) return;
+  current = applied;
   radiusOut.textContent = `${Math.round(current.radius)}px`;
   tabRadiusOut.textContent = `${Math.round(current.tab_radius)}px`;
   fontOut.textContent = `${Math.round(current.font_size)}px`;
@@ -133,10 +148,10 @@ async function bootAppMenu() {
   appMenu.hidden = false;
   themePanel.hidden = true;
   menu.hidden = true;
-  applyTheme(await invoke("theme_get"));
+  applyTheme(await invoke("theme_get").catch(() => null));
 
   const close = () => invoke("overlay_close");
-  const info = await invoke("app_info");
+  const info = (await invoke("app_info").catch(() => null)) || {};
 
   const clear = () => {
     while (appMenu.firstChild) appMenu.removeChild(appMenu.firstChild);
@@ -820,8 +835,22 @@ async function bootAppMenu() {
       const text = document.createElement("span");
       text.className = "label";
       text.textContent = t(label);
-      button.append(icon, text);
-      button.addEventListener("click", () => invoke("tab_new", { url }));
+      const side = document.createElement("span");
+      side.className = "hint";
+      button.append(icon, text, side);
+      // Same guard as the rest of the column: a refused tab is said on the row instead of
+      // throwing an unhandled rejection into the console.
+      button.addEventListener("click", async () => {
+        try {
+          await invoke("tab_new", { url });
+        } catch (error) {
+          const reason = (error && (error.message || error.code)) || String(error);
+          report(`help row failed: ${reason}`);
+          side.textContent = t(reason) || reason;
+          button.classList.add("failed");
+          button.title = reason;
+        }
+      });
       list.append(button);
     };
     add("\u2261", "Keyboard shortcuts", "http://tauri.localhost/pages/settings.html#shortcuts");
@@ -1261,7 +1290,7 @@ async function bootSuggest() {
   menu.hidden = false;
   appMenu.hidden = true;
   themePanel.hidden = true;
-  applyTheme(await invoke("theme_get"));
+  applyTheme(await invoke("theme_get").catch(() => null));
 
   window.__mixSuggest = (items) => {
     while (menu.firstChild) menu.removeChild(menu.firstChild);
@@ -1692,12 +1721,26 @@ async function bootGroupMenu() {
   const field = document.createElement("input");
   field.className = "group-input";
   field.placeholder = t("Group");
+  // Every control here used to swallow a refusal and close the menu anyway, so a group that
+  // could not be renamed looked saved until the next look at the strip.
+  const fail = document.createElement("div");
+  fail.className = "group-note";
+  fail.hidden = true;
+  const apply = (command, args) => {
+    invoke(command, args).then(
+      () => invoke("overlay_close").catch(() => {}),
+      (error) => {
+        const reason = (error && (error.message || error.code)) || String(error);
+        report(`group menu failed: ${reason}`);
+        fail.textContent = t(reason) || reason;
+        fail.hidden = false;
+      },
+    );
+  };
   field.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault();
-      invoke("group_style", { id, name: field.value, color: null })
-        .catch(() => {})
-        .finally(() => invoke("overlay_close").catch(() => {}));
+      apply("group_style", { id, name: field.value, color: null });
     } else if (event.key === "Escape") {
       invoke("overlay_close").catch(() => {});
     }
@@ -1711,11 +1754,7 @@ async function bootGroupMenu() {
     swatch.className = "group-swatch";
     swatch.style.background = color;
     swatch.title = color;
-    swatch.addEventListener("click", () => {
-      invoke("group_style", { id, name: null, color })
-        .catch(() => {})
-        .finally(() => invoke("overlay_close").catch(() => {}));
-    });
+    swatch.addEventListener("click", () => apply("group_style", { id, name: null, color }));
     palette.append(swatch);
   }
   card.append(palette);
@@ -1723,12 +1762,8 @@ async function bootGroupMenu() {
   const dissolve = document.createElement("button");
   dissolve.className = "group-menu-item";
   dissolve.textContent = t("Ungroup");
-  dissolve.addEventListener("click", () => {
-    invoke("group_dissolve", { id })
-      .catch(() => {})
-      .finally(() => invoke("overlay_close").catch(() => {}));
-  });
-  card.append(dissolve);
+  dissolve.addEventListener("click", () => apply("group_dissolve", { id }));
+  card.append(dissolve, fail);
   menu.append(card);
   setLanguage((await invoke("settings_get").catch(() => null))?.language || "en");
   field.focus();
@@ -1896,7 +1931,7 @@ async function bootZoom() {
   menu.hidden = false;
   appMenu.hidden = true;
   themePanel.hidden = true;
-  applyTheme(await invoke("theme_get"));
+  applyTheme(await invoke("theme_get").catch(() => null));
 
   const bar = document.createElement("div");
   bar.className = "zoom-bar";
@@ -1936,7 +1971,7 @@ async function bootQr() {
   menu.hidden = false;
   appMenu.hidden = true;
   themePanel.hidden = true;
-  applyTheme(await invoke("theme_get"));
+  applyTheme(await invoke("theme_get").catch(() => null));
 
   const bar = document.createElement("div");
   bar.className = "qr";
@@ -1951,7 +1986,13 @@ async function bootQr() {
       image.setAttribute("height", "100%");
     }
   } catch (error) {
-    report("qr failed: " + String(error));
+    const reason = (error && (error.message || error.code)) || String(error);
+    report("qr failed: " + reason);
+    // An empty bubble that closes on a click gave no hint that the picture was not drawn.
+    const note = document.createElement("div");
+    note.className = "menu-note";
+    note.textContent = t(reason) || reason;
+    bar.append(note);
   }
   menu.append(bar);
 
@@ -1964,7 +2005,7 @@ async function bootFind() {
   menu.hidden = false;
   appMenu.hidden = true;
   themePanel.hidden = true;
-  applyTheme(await invoke("theme_get"));
+  applyTheme(await invoke("theme_get").catch(() => null));
 
   const bar = document.createElement("div");
   bar.className = "find-bar";
@@ -2010,7 +2051,7 @@ async function bootExtInfo() {
   appMenu.hidden = false;
   themePanel.hidden = true;
   menu.hidden = true;
-  applyTheme(await invoke("theme_get"));
+  applyTheme(await invoke("theme_get").catch(() => null));
 
   const wanted = params.get("name") || "";
   const list = (await invoke("ext_list").catch(() => [])) || [];
@@ -2088,7 +2129,7 @@ async function bootChromeMenu(kind) {
   menu.hidden = false;
   appMenu.hidden = true;
   themePanel.hidden = true;
-  applyTheme(await invoke("theme_get"));
+  applyTheme(await invoke("theme_get").catch(() => null));
 
   const item = (label, run) => {
     const button = document.createElement("button");
@@ -2230,9 +2271,9 @@ async function bootMenu() {
   menu.hidden = false;
   appMenu.hidden = true;
   themePanel.hidden = true;
-  applyTheme(await invoke("theme_get"));
+  applyTheme(await invoke("theme_get").catch(() => null));
 
-  const context = await invoke("menu_context_get");
+  const context = (await invoke("menu_context_get").catch(() => null)) || {};
 
   const divider = () => menu.append(Object.assign(document.createElement("div"), { className: "divider" }));
 
@@ -2349,7 +2390,7 @@ async function bootPermission() {
   themePanel.hidden = true;
   appMenu.hidden = true;
   menu.hidden = true;
-  applyTheme(await invoke("theme_get"));
+  applyTheme(await invoke("theme_get").catch(() => null));
 
   const id = Number(params.get("id") || 0);
   const origin = params.get("origin") || "this page";
@@ -2473,12 +2514,12 @@ async function bootPanel() {
     invoke("overlay_open", { kind: "app_menu&page=settings" }),
   );
 
-  current = await invoke("theme_get");
-  render(current);
+  current = await invoke("theme_get").catch(() => null);
+  if (current) render(current);
 
-  autostartBox.checked = await invoke("autostart_get");
+  autostartBox.checked = await invoke("autostart_get").catch(() => false);
 
-  const settings = await invoke("settings_get");
+  const settings = (await invoke("settings_get").catch(() => null)) || {};
   restoreBox.checked = !!settings.restore_session;
 
   for (const input of Object.values(fields)) input.addEventListener("input", preview);
@@ -2566,16 +2607,21 @@ async function bootPanel() {
     await close();
   });
 
-  document.getElementById("cancel").addEventListener("click", async () => {
-    await invoke("theme_revert").catch((error) => report(String(error)));
-    await close();
-  });
+  // A refused revert has to leave the editor up: closing anyway would keep the unsaved
+  // preview on screen with no way back to the saved theme, the same as the settings page.
+  const revert = () =>
+    invoke("theme_revert").then(
+      () => close().catch(() => {}),
+      (error) => {
+        const reason = (error && (error.message || error.code)) || String(error);
+        report(`theme revert failed: ${reason}`);
+        themeError.textContent = t(reason) || reason;
+      },
+    );
+  document.getElementById("cancel").addEventListener("click", revert);
 
-  document.addEventListener("keydown", async (event) => {
-    if (event.key === "Escape") {
-      await invoke("theme_revert").catch((error) => report(String(error)));
-      await close();
-    }
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") revert();
   });
 }
 

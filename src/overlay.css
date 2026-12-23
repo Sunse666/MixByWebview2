@@ -934,6 +934,14 @@ body.has-sub #app-menu .row[data-sub].open {
 .group-menu-item:hover {
   background: rgb(255 255 255 / 8%);
 }
+.group-note {
+  color: #ff6b6b;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* Download bubble -------------------------------------------------------- */
 /* The bubble reports its own height, so the list gets a cap of its own rather than a

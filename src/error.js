@@ -29,10 +29,17 @@ function paint() {
   document.title = t("Page not available");
 }
 
+/// A retry that cannot even start would leave the page looking as if the click was missed;
+/// the reason goes where the page already explains itself.
+const fail = (error) => {
+  document.getElementById("hint").textContent =
+    (error && (error.message || error.code)) || String(error);
+};
+
 document.getElementById("retry").addEventListener("click", () => {
-  if (target) invoke("tab_navigate", { url: target }).catch(() => {});
+  if (target) invoke("tab_navigate", { url: target }).catch(fail);
 });
 
 document.getElementById("home").addEventListener("click", () => {
-  invoke("shortcut", { action: "new_tab" }).catch(() => {});
+  invoke("shortcut", { action: "new_tab" }).catch(fail);
 });
