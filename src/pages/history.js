@@ -348,6 +348,7 @@ async function boot() {
     }
     selection.delete(key);
     visits = visits.filter((item) => keyOf(item) !== key);
+    paintSuggestions();
     paintSites();
     paint();
   });
@@ -379,6 +380,8 @@ async function boot() {
     }
     visits = visits.filter((visit) => !selection.has(keyOf(visit)));
     selection.clear();
+    paintSuggestions();
+    paintSites();
     paint();
   });
 
@@ -386,6 +389,12 @@ async function boot() {
     await invoke("history_clear").catch(() => {});
     visits = [];
     selection.clear();
+    // Otherwise "Load more" stays up until the next poll compares the old count with the
+    // empty list.
+    loaded = 0;
+    total = 0;
+    paintSuggestions();
+    paintSites();
     paint();
   });
 

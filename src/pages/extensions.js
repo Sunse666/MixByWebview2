@@ -200,13 +200,15 @@ async function boot() {
     toggle.addEventListener("click", async () => {
       const on = toggle.getAttribute("aria-checked") === "true";
       toggle.disabled = true;
-      const done = await invoke("extension_set", {
+      // withFeedback turns a failed write into a resolved undefined, so a .catch here
+      // never ran: the switch flipped and claimed success while the toast said it failed.
+      // A successful extension_set answers null, which is not undefined.
+      const result = await invoke("extension_set", {
         name: ext.name,
         enabled: !on,
         dir: ext.dir,
-      })
-        .then(() => true)
-        .catch(() => false);
+      });
+      const done = result !== undefined;
       toggle.disabled = false;
       if (!done) {
         note2.textContent = t("Could not save:");
