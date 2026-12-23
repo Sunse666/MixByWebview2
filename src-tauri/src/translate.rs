@@ -142,6 +142,9 @@ async fn translate_chunk(
     joined: &str,
     to: &str,
 ) -> Result<String, String> {
+    if cooling_down() {
+        return Err("cooling down".to_string());
+    }
     let url = format!(
         "https://cn.bing.com/ttranslatev3?isVertical=1&&IG={}&IID=translator.5028.1",
         token.ig
@@ -165,7 +168,11 @@ async fn translate_chunk(
     // was empty; keeping the status makes the log say what actually happened.
     if !response.status().is_success() {
         let status = response.status();
-        if refused(status.as_u16()) {
+        if refused(status.as_u16()) && !cooling_down() {
+            crate::logging::warn(&format!(
+                "translator: primary engine refused with http {status}; sitting out for {} minutes",
+                REFUSAL_COOLDOWN.as_secs() / 60
+            ));
             mark_refused();
         }
         return Err(format!("http {status}"));
@@ -226,17 +233,30 @@ async fn translate_one(
     token: &Token,
     text: &str,
     to: &str,
-) -> Option<String> {
+) -> Result<String, String> {
     let pieces = split_long(text);
     let mut joined = String::new();
     for (index, (piece, spaced)) in pieces.iter().enumerate() {
-        let answer = translate_chunk(client, token, piece, to).await.ok()?;
+        let answer = match translate_chunk(client, token, piece, to).await {
+            Ok(answer) => answer,
+            Err(err) => {
+                // A refusal is logged once where it happens; the blocks that were already
+                // in flight behind it see the cooldown and stay quiet.
+                if !cooling_down() {
+                    crate::logging::warn(&format!("translator chunk failed: {err}"));
+                }
+                return Err(err);
+            }
+        };
         if index > 0 && *spaced {
             joined.push(' ');
         }
         joined.push_str(answer.trim());
     }
-    (!joined.is_empty()).then_some(joined)
+    if joined.is_empty() {
+        return Err("empty answer".to_string());
+    }
+    Ok(joined)
 }
 
 /// Warms the token and the cookie jar so the first click is not slow.
@@ -314,7 +334,7 @@ pub async fn translate(texts: Vec<String>, to: &str, allow_fallback: bool) -> Ve
     }
 
     if let Ok(client) = client() {
-        crate::logging::warn(&format!(
+        crate::logging::info(&format!(
             "translator: asking the backup engine for {} of {wanted} blocks",
             missing.len()
         ));
@@ -462,9 +482,6 @@ async fn translate_microsoft(texts: Vec<String>, to: &str) -> Vec<String> {
         return out;
     };
     if cooling_down() {
-        crate::logging::info(
-            "translator: primary engine refused earlier; leaving this page to the backup",
-        );
         return out;
     }
     let Some(first) = token(&client).await else {
@@ -484,7 +501,7 @@ async fn translate_microsoft(texts: Vec<String>, to: &str) -> Vec<String> {
         }
         if group.len() == 1 {
             let only = &texts[group[0]];
-            if let Some(text) = translate_one(&client, &first, only, to).await {
+            if let Ok(text) = translate_one(&client, &first, only, to).await {
                 out[group[0]] = text;
             }
             continue;
@@ -506,13 +523,18 @@ async fn translate_microsoft(texts: Vec<String>, to: &str) -> Vec<String> {
                 } else {
                     for index in group {
                         let text = &texts[index];
-                        if let Some(one) = translate_one(&client, &first, text, to).await {
+                        if let Ok(one) = translate_one(&client, &first, text, to).await {
                             out[index] = one;
                         }
                     }
                 }
             }
-            Err(err) => crate::logging::warn(&format!("translator chunk failed: {err}")),
+            Err(err) => {
+                // A refusal already warned once where it was detected.
+                if !cooling_down() {
+                    crate::logging::warn(&format!("translator chunk failed: {err}"));
+                }
+            }
         }
     }
 
