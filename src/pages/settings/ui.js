@@ -148,9 +148,17 @@ async function openThemeEditor(holder) {
   reset.textContent = t("Cancel");
   reset.addEventListener("click", async () => {
     // Previews were applied with persist: false, so the theme in memory is the draft;
-    // reverting puts the saved baseline back before the editor goes away.
-    await invoke("theme_revert").catch(() => {});
-    close();
+    // reverting puts the saved baseline back before the editor goes away. A refused revert
+    // has to keep the editor open, or Cancel would leave the draft look on screen with no
+    // saved theme behind it and no way back.
+    const reverted = await invoke("theme_revert").then(
+      () => true,
+      (error) => {
+        toast(t("Could not restore:") + " " + String(error), true);
+        return false;
+      },
+    );
+    if (reverted) close();
   });
 
   const actions = document.createElement("div");

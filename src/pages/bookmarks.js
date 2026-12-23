@@ -1,5 +1,5 @@
 import { setLanguage, t } from "../i18n.js";
-import { withFeedback, setFeedbackText } from "./feedback.js";
+import { toast, withFeedback, setFeedbackText } from "./feedback.js";
 
 const invoke = withFeedback(window.__TAURI__.core.invoke);
 
@@ -255,7 +255,10 @@ async function boot() {
         if (event.target === remove) return;
         if (event.target === title || title.contains(event.target)) return;
         if (event.target.closest && event.target.closest("input, select, textarea")) return;
-        invoke("tab_navigate", { url: item.url }).catch(() => {});
+        invoke("tab_navigate", { url: item.url }).catch((error) => {
+          const detail = (error && (error.message || error.code)) || String(error);
+          toast(String(detail), true);
+        });
       });
       list.append(row);
     }
