@@ -1226,7 +1226,9 @@ let currentExtensions = [];
 
 async function renderToolbar(extensions) {
   if (extensions) currentExtensions = extensions;
-  const saved = new Set((await invoke("bookmark_list")).map((item) => item.url));
+  const saved = new Set(
+    ((await invoke("bookmark_list").catch(() => [])) || []).map((item) => item.url),
+  );
   const active = tabs.find((tab) => tab.id === selected);
   const bookmarked = active ? saved.has(active.url) : false;
 
@@ -1537,7 +1539,7 @@ function syncUrl() {
   if (document.activeElement === urlInput) return;
   const active = tabs.find((tab) => tab.id === selected);
   const next = active ? prettyUrl(active.url) : "";
-  if (next && urlInput.value !== next) urlInput.value = next;
+  if (urlInput.value !== next) urlInput.value = next;
 }
 
 function windowTag() {

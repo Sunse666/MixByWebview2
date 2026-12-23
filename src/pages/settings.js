@@ -44,7 +44,7 @@ const SECTIONS = [
 ];
 
 async function boot() {
-  const settings = await invoke("settings_get").catch(() => null);
+  const settings = (await invoke("settings_get").catch(() => null)) || {};
   setLanguage((settings && settings.language) || "en");
   setFeedbackText(t("Saved"), t("Could not save:"));
   document.title = t("Settings");
