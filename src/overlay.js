@@ -473,7 +473,19 @@ async function bootAppMenu() {
       side.textContent = hint;
       entry.append(side);
     }
-    if (onPick) entry.addEventListener("click", onPick);
+    if (onPick) {
+      // The same guard the menu rows carry: a rejected pick writes its reason into the
+      // hint instead of closing the panel or leaving an unhandled promise behind.
+      entry.addEventListener("click", async (event) => {
+        try {
+          await onPick(event);
+        } catch (error) {
+          const reason = (error && (error.message || error.code)) || String(error);
+          report(`menu entry failed: ${reason}`);
+          failedOn(entry, t(reason) || reason);
+        }
+      });
+    }
     list.append(entry);
     return entry;
   };
@@ -514,8 +526,20 @@ async function bootAppMenu() {
     const text = document.createElement("span");
     text.className = "label";
     text.textContent = t(label);
-    button.append(text);
-    button.addEventListener("click", onPick);
+    const side = document.createElement("span");
+    side.className = "hint";
+    button.append(text, side);
+    // Foot buttons run the same commands as the rows above them; an empty hint keeps the
+    // reason from changing the measured height when a click is refused.
+    button.addEventListener("click", async () => {
+      try {
+        await onPick();
+      } catch (error) {
+        const reason = (error && (error.message || error.code)) || String(error);
+        report(`menu foot failed: ${reason}`);
+        failedOn(button, t(reason) || reason);
+      }
+    });
     foot.append(button);
     return button;
   };
@@ -551,7 +575,7 @@ async function bootAppMenu() {
         hint: hostOf(visit.url),
         title: visit.url,
         onPick: async () => {
-          await invoke("tab_navigate", { url: visit.url }).catch(() => {});
+          await invoke("tab_navigate", { url: visit.url });
           await close();
         },
       });
@@ -560,7 +584,7 @@ async function bootAppMenu() {
     // panel did and nothing called it: clearing history meant opening the page it is trying
     // to save you a visit to.
     footRow(foot, "Clear history", async () => {
-      await invoke("history_clear").catch((error) => report(String(error)));
+      await invoke("history_clear");
       await close();
     });
   }
@@ -597,7 +621,7 @@ async function bootAppMenu() {
           hint: hostOf(mark.url),
           title: mark.url,
           onPick: async () => {
-            await invoke("tab_navigate", { url: mark.url }).catch(() => {});
+            await invoke("tab_navigate", { url: mark.url });
             await close();
           },
         });
@@ -654,7 +678,12 @@ async function bootAppMenu() {
         label: task.file_name || task.url,
         hint: task.state === "started" ? size : done ? size : t(task.state),
         title: task.path || task.url,
-        onPick: done ? () => invoke("download_open", { id: task.id }).catch(() => {}) : null,
+        onPick: done
+          ? async () => {
+              await invoke("download_open", { id: task.id });
+              await close();
+            }
+          : null,
       });
     }
 
@@ -672,7 +701,7 @@ async function bootAppMenu() {
     const foot = footArea(panel);
 
     const settings = await invoke("settings_get").catch(() => ({}));
-    const hidden = new Set((settings && settings.hidden_extensions) || []);
+    let hidden = new Set((settings && settings.hidden_extensions) || []);
     const items = (await invoke("ext_list").catch(() => [])) || [];
     const loaded = items.filter((ext) => ext.status === "loaded");
 
@@ -697,6 +726,9 @@ async function bootAppMenu() {
             next.add(ext.key || ext.name);
           }
           await invoke("settings_set", { patch: { hidden_extensions: [...next] } });
+          // The redraw reads this set; without storing the saved one here the tick stayed
+          // on the state the column was built with and a second click repeated the first.
+          hidden = next;
           const again = [...appMenu.querySelectorAll(".row")].find(
             (row) => row.dataset.sub !== undefined && row.dataset.sub === openSub?.dataset.for,
           );
@@ -854,18 +886,14 @@ async function bootAppMenu() {
       // does not exist, so it fell through to the settings panel and showed the theme editor
       // instead; one command does the work either way.
       const translated = await invoke("translate_state").catch(() => false);
-      row("\u4e16", translated ? "Show the original" : "Translate this page", "", async () => {
-        await invoke("translate_toggle").catch(() => {});
-        await close();
-      });
+      row("\u4e16", translated ? "Show the original" : "Translate this page", "", act(() => invoke("translate_toggle")));
       // Kept out of the settings page: a site is only ever "this one", and the page in front
       // of the user is what decides which.
       const always = await invoke("translate_site_state").catch(() => false);
-      row("\u25c9", always ? "Stop translating this site" : "Always translate this site", always ? "\u2713" : "", async () => {
-        await invoke("translate_site", { enable: !always }).catch(() => {});
+      row("\u25c9", always ? "Stop translating this site" : "Always translate this site", always ? "\u2713" : "", act(async () => {
+        await invoke("translate_site", { enable: !always });
         await render("root");
-        await close();
-      });
+      }));
       row("\u2717", "Clear browsing data", "Ctrl+Shift+Del", act(() => invoke("app_clear_data")));
       divider();
       row("\u2606", "Bookmark this page", "Ctrl+D", act(async () => {
