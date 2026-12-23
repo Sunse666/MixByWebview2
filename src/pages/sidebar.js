@@ -152,7 +152,12 @@ window.__mixSidebarSide = (value) => {
 
 window.__mixSidebarTabs = (list) => {
   tabSnapshot = list;
-  if (current === "tabs") renderTabs(list);
+  if (current === "tabs") {
+    // A paint for this view may still be waiting on `tab_list`; this newer snapshot wins,
+    // so the older request's answer has to be treated as stale instead of redrawn over it.
+    paintSeq += 1;
+    renderTabs(list);
+  }
 };
 
 function hostOf(url) {
@@ -257,10 +262,24 @@ function knownViews(list) {
 }
 
 /// Saves the arrangement; the settings round trip calls back into this page and re-renders.
+let savedViews = views.slice();
 function persistViews() {
+  const previous = savedViews;
   renderButtons();
   paint();
-  invoke("settings_set", { patch: { sidebar_views: views.slice() } }).catch(() => {});
+  invoke("settings_set", { patch: { sidebar_views: views.slice() } })
+    .catch(() => undefined)
+    .then((stored) => {
+      // withFeedback resolves undefined after its toast when the write failed; put the
+      // last saved order back rather than showing an arrangement that was not stored.
+      if (stored === undefined) {
+        views = previous.slice();
+        renderButtons();
+        paint();
+      } else {
+        savedViews = views.slice();
+      }
+    });
 }
 
 function renderButtons() {
@@ -333,6 +352,7 @@ document.addEventListener(
 
 window.__mixSidebarViews = (list) => {
   views = knownViews(list);
+  savedViews = views.slice();
   renderButtons();
   paint();
 };
@@ -345,6 +365,7 @@ async function boot() {
   setFeedbackText(t("Saved"), t("Could not save:"));
 
   views = knownViews(settings && settings.sidebar_views);
+  savedViews = views.slice();
   renderButtons();
   await listen("bookmarks:changed", () => paint()).catch(() => {});
   await listen("download:changed", () => paint()).catch(() => {});
