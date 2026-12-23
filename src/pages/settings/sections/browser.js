@@ -62,14 +62,22 @@ export function buildBrowser({ settings, invoke }) {
   syncServer();
 
   mode.addEventListener("change", async () => {
+    const previous = settings.proxy_mode || "system";
+    const stored = await invoke("settings_set", { patch: { proxy_mode: mode.value } }).catch(
+      () => undefined,
+    );
+    if (stored === undefined) mode.value = previous;
+    else settings.proxy_mode = mode.value;
     syncServer();
-    await invoke("settings_set", { patch: { proxy_mode: mode.value } }).catch(() => {});
     await paintState();
   });
   server.addEventListener("change", async () => {
-    await invoke("settings_set", { patch: { proxy_server: server.value.trim() } }).catch(
-      () => {},
-    );
+    const previous = settings.proxy_server || "";
+    const stored = await invoke("settings_set", {
+      patch: { proxy_server: server.value.trim() },
+    }).catch(() => undefined);
+    if (stored === undefined) server.value = previous;
+    else settings.proxy_server = server.value.trim();
     await paintState();
   });
 

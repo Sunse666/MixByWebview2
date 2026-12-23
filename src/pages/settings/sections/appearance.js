@@ -29,7 +29,14 @@ export function buildAppearance({ settings, invoke }) {
       if (String(selected) === String(value)) option.selected = true;
       select.append(option);
     }
-    select.addEventListener("change", () => onChange(select.value));
+    select.addEventListener("change", async () => {
+      const ok = await Promise.resolve()
+        .then(() => onChange(select.value))
+        .catch(() => false);
+      // A handler that writes one setting resolves to whether the write went through;
+      // anything else (the rows that manage their own rollback) leaves the select alone.
+      if (ok === false) select.value = String(selected);
+    });
     return select;
   };
 
@@ -240,9 +247,10 @@ export function buildAppearance({ settings, invoke }) {
       ["system", "Follow system"],
     ],
     settings.theme_mode || "dark",
-    (value) => {
-      save({ theme_mode: value });
+    async (value) => {
+      if (!(await save({ theme_mode: value }))) return false;
       location.reload();
+      return true;
     },
   );
 

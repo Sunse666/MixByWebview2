@@ -176,10 +176,21 @@ export function slider(value, min, max, onCommit) {
   const shown = document.createElement("span");
   shown.className = "card-note";
   shown.textContent = String(value);
+  let committed = value;
   input.addEventListener("input", () => {
     shown.textContent = input.value;
   });
-  input.addEventListener("change", () => onCommit(Number(input.value), input));
+  input.addEventListener("change", async () => {
+    const ok = await Promise.resolve()
+      .then(() => onCommit(Number(input.value), input))
+      .catch(() => false);
+    if (ok === false) {
+      input.value = String(committed);
+      shown.textContent = String(committed);
+    } else {
+      committed = Number(input.value);
+    }
+  });
   const holder = document.createElement("div");
   holder.style.display = "flex";
   holder.style.alignItems = "center";
@@ -195,8 +206,13 @@ export function textField(invoke, value, key, options = {}) {
   input.style.width = options.width || "320px";
   if (options.placeholder) input.placeholder = options.placeholder;
   input.value = value || "";
+  let current = String(value || "");
   input.addEventListener("change", async () => {
-    await invoke("settings_set", { patch: { [key]: options.number ? Number(input.value) : input.value } }).catch(() => {});
+    const stored = await invoke("settings_set", {
+      patch: { [key]: options.number ? Number(input.value) : input.value },
+    }).catch(() => undefined);
+    if (stored === undefined) input.value = current;
+    else current = input.value;
   });
   return input;
 }
@@ -212,8 +228,16 @@ export function selectField(invoke, options, value, key, onAfter) {
     if (String(value) === String(optionValue)) option.selected = true;
     select.append(option);
   }
+  let current = String(value);
   select.addEventListener("change", async () => {
-    await invoke("settings_set", { patch: { [key]: select.value } }).catch(() => {});
+    const stored = await invoke("settings_set", { patch: { [key]: select.value } }).catch(
+      () => undefined,
+    );
+    if (stored === undefined) {
+      select.value = current;
+      return;
+    }
+    current = select.value;
     if (onAfter) onAfter(select.value);
   });
   return select;

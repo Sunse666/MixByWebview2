@@ -109,14 +109,24 @@ const LIGHT_THEME = {
 };
 
 let activeTheme = null;
+/// The mode the strip is drawn in: "dark", "light" or "system".
+///
+/// Kept beside the theme because `theme_apply` broadcasts a palette directly to the strip
+/// and a preview must not paint over the light palette while that mode is selected.
+let themeMode = "dark";
 
 function prefersLight() {
   return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
 }
 
+function inLightMode() {
+  return themeMode === "light" || (themeMode === "system" && prefersLight());
+}
+
 function applyThemeMode(mode) {
   const root = document.documentElement;
-  const light = mode === "light" || (mode === "system" && prefersLight());
+  themeMode = mode === "light" || mode === "system" ? mode : "dark";
+  const light = inLightMode();
   if (!light) {
     root.style.colorScheme = "dark";
     if (activeTheme) applyTheme(activeTheme);
@@ -140,6 +150,9 @@ function applyThemeMode(mode) {
 
 function applyTheme(theme) {
   activeTheme = theme;
+  // The light mode is a fixed palette, so a theme saved or previewed while it is on stays
+  // remembered for the next switch back to dark instead of repainting the strip.
+  if (inLightMode()) return;
   const s = root.style;
   s.setProperty("--bg", theme.colors.bg);
   s.setProperty("--panel", theme.colors.chrome);
@@ -1757,6 +1770,7 @@ async function boot() {
     // without a restart.
     setLanguage(settings.language || "en");
     applyStatic();
+    applyThemeMode(settings.theme_mode || "dark");
     // Before the tabs are rebuilt, so the new shape and width are already in place when the
     // first element measures itself.
     applyTabShape();

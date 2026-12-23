@@ -13,7 +13,13 @@ export function buildLanguage({ settings, invoke }) {
     language.append(option);
   }
   language.addEventListener("change", async () => {
-    await invoke("settings_set", { patch: { language: language.value } }).catch(() => {});
+    const stored = await invoke("settings_set", { patch: { language: language.value } }).catch(
+      () => undefined,
+    );
+    if (stored === undefined) {
+      language.value = settings.language || "en";
+      return;
+    }
     setLanguage(language.value);
     location.reload();
   });
