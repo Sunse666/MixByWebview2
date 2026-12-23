@@ -33,6 +33,7 @@ let selected = null;
 let hidePill = null;
 let hoverThumb = null;
 let thumbOpen = false;
+let hoverSeq = 0;
 /// Whether the address bar has the keyboard: the one thing "show the bar in use" tests.
 let urlEditActive = false;
 /// The last bookmark list handed to the renderer, so the bar can be redrawn when its
@@ -248,6 +249,7 @@ window.addEventListener("resize", syncStripScroll);
 
 // Bound once, on the strip: see `watchHoverActivate` for why it is not per tab.
 watchHoverActivate();
+watchHoverPreview();
 
 // The all-tabs button: the same panel Ctrl+Shift+A opens, because a list of tabs is a list
 // of tabs whether it was asked for by a key or by a button.
@@ -392,12 +394,7 @@ let groupMenuUntil = 0;
 function openGroupMenu(group, x, y) {
   groupMenuOpen = true;
   groupMenuUntil = Date.now() + 8000;
-  clearTimeout(hoverThumb);
-  hoverThumb = null;
-  if (thumbOpen) {
-    thumbOpen = false;
-    invoke("overlay_close").catch(() => {});
-  }
+  closeThumb();
   invoke("overlay_open_at", {
     kind: "group_menu&id=" + group.id,
     x: Math.round(x - 12),
@@ -764,6 +761,17 @@ function fillTab(el, tab) {
 /** Milliseconds of stillness before the card appears. */
 const HOVER_DELAY = 650;
 
+/// Closes the hover card and invalidates a `thumb_show` that is still in flight.
+function closeThumb() {
+  hoverSeq += 1;
+  clearTimeout(hoverThumb);
+  hoverThumb = null;
+  if (thumbOpen) {
+    thumbOpen = false;
+    invoke("overlay_close").catch(() => {});
+  }
+}
+
 /**
  * Waits for the pointer to stop before opening the card.
  *
@@ -778,15 +786,43 @@ function armHover(id, el) {
     groupMenuOpen = false;
   }
   clearTimeout(hoverThumb);
+  const seq = ++hoverSeq;
   hoverThumb = setTimeout(async () => {
     hoverThumb = null;
+    if (seq !== hoverSeq || !settings.tab_hover_preview) return;
     const box = el.getBoundingClientRect();
     const shown = await invoke("thumb_show", {
       id,
       x: box.left + box.width / 2,
     }).catch(() => false);
-    if (shown) thumbOpen = true;
+    // The pointer may have left, or the setting been turned off, while `thumb_show` was on
+    // its way to the backend; the card that just opened then has to be taken back down.
+    if (!shown) return;
+    if (seq !== hoverSeq || !settings.tab_hover_preview) {
+      invoke("overlay_close").catch(() => {});
+      return;
+    }
+    thumbOpen = true;
   }, HOVER_DELAY);
+}
+
+/// The hover preview card, handled on the strip so the setting reaches the tabs that
+/// already exist - not only the ones opened after it was turned on.
+///
+/// The wait restarts on every move, so resting on a tab shows the card and crossing the
+/// strip does not. Leaving the tab or the strip closes it at once.
+function watchHoverPreview() {
+  tabStrip.addEventListener("mousemove", (event) => {
+    const el = settings.tab_hover_preview && event.target.closest
+      ? event.target.closest(".tab[data-tab]")
+      : null;
+    if (!el) {
+      closeThumb();
+      return;
+    }
+    armHover(el.dataset.tab, el);
+  });
+  tabStrip.addEventListener("mouseleave", closeThumb);
 }
 
 /** Wires the handlers a tab element keeps for its whole life. */
@@ -796,6 +832,7 @@ function wireTab(el, id) {
   el.addEventListener("mousedown", (event) => {
     if (event.target.closest("button")) return;
     clearTimeout(hoverThumb);
+    hoverSeq += 1;
     invoke("tab_select", { id });
   });
   el.addEventListener("dblclick", (event) => {
@@ -862,26 +899,6 @@ function wireTab(el, id) {
     // stops working. Pressing without moving has to stay an ordinary click.
     pressPointer = { el, pointerId: event.pointerId };
   });
-  if (settings.tab_hover_preview) {
-    el.addEventListener("mouseenter", (enter) => {
-      void enter;
-      armHover(id, el);
-    });
-    el.addEventListener("mousemove", () => armHover(id, el));
-    el.addEventListener("mouseleave", () => {
-      clearTimeout(hoverThumb);
-      hoverThumb = null;
-      if (thumbOpen) {
-        thumbOpen = false;
-        invoke("overlay_close").catch(() => {});
-      }
-    });
-  }
-  // Activating on hover is its own wait, independent of the preview card: a reader who wants
-  // tabs to follow the pointer usually wants no card, and the two delays answer different
-  // questions. Handled on the strip rather than on each element - see `watchHoverActivate` -
-  // because the elements are made once and a setting that turns this on afterwards would
-  // otherwise never reach the tabs that already exist.
 }
 
 /// Activates a tab the pointer has rested on, when the settings ask for it.
@@ -1771,6 +1788,8 @@ async function boot() {
     setLanguage(settings.language || "en");
     applyStatic();
     applyThemeMode(settings.theme_mode || "dark");
+    // Turning the preview off has to take down a card that is already open or waiting.
+    if (!settings.tab_hover_preview) closeThumb();
     // Before the tabs are rebuilt, so the new shape and width are already in place when the
     // first element measures itself.
     applyTabShape();
