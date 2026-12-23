@@ -1,5 +1,5 @@
 import { setLanguage, t } from "../i18n.js";
-import { withFeedback, setFeedbackText } from "./feedback.js";
+import { toast, withFeedback, setFeedbackText } from "./feedback.js";
 
 const invoke = withFeedback(window.__TAURI__.core.invoke);
 
@@ -312,8 +312,12 @@ async function boot() {
 
   more.addEventListener("click", async () => {
     more.disabled = true;
-    const next =
-      (await invoke("history_list", { limit: PAGE, offset: loaded }).catch(() => [])) || [];
+    // A read that failed is not an empty page: treating it as one hid the button for good.
+    const next = await invoke("history_list", { limit: PAGE, offset: loaded }).catch(() => null);
+    if (!next) {
+      more.disabled = false;
+      return;
+    }
     const fresh = next.filter((visit) => !tombstones.has(keyOf(visit)));
     visits = visits.concat(fresh);
     loaded += next.length;
@@ -387,7 +391,17 @@ async function boot() {
   });
 
   clearAll.addEventListener("click", async () => {
-    await invoke("history_clear").catch(() => {});
+    // history_clear is not one of the writes withFeedback reports, so a failed clear has to
+    // be said here; it used to empty the page and leave the file untouched.
+    const cleared = await invoke("history_clear").then(
+      () => true,
+      (reason) => reason,
+    );
+    if (cleared !== true) {
+      const detail = (cleared && (cleared.message || cleared.code)) || cleared;
+      toast(String(detail || t("Could not clear:")), true);
+      return;
+    }
     visits = [];
     selection.clear();
     // Otherwise "Load more" stays up until the next poll compares the old count with the
@@ -404,10 +418,13 @@ async function boot() {
     // goes to the front of the list, so a refresh that only read 500 rows would drop the
     // ones the reader had paged in and put the list back to one screen.
     const want = Math.max(PAGE, loaded);
-    const fresh = ((await invoke("history_list", { limit: want }).catch(() => [])) || []).filter(
-      (visit) => !tombstones.has(keyOf(visit)),
-    );
-    total = (await invoke("history_count").catch(() => fresh.length)) || fresh.length;
+    const listed = await invoke("history_list", { limit: want }).catch(() => null);
+    // A poll that could not read the file leaves the rows on screen alone instead of
+    // emptying the page until the next one.
+    if (!listed) return;
+    const fresh = listed.filter((visit) => !tombstones.has(keyOf(visit)));
+    const count = await invoke("history_count").catch(() => null);
+    total = typeof count === "number" ? count : fresh.length;
     const same =
       fresh.length === visits.length &&
       fresh.every((visit, index) => keyOf(visit) === keyOf(visits[index]));
