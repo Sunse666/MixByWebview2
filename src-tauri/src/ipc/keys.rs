@@ -97,7 +97,7 @@ pub async fn shortcut(
             let _ = tab_reopen(app, window, state, None).await?;
         }
         "new_window" => {
-            window_new(app, state).await?;
+            window_new(webview, app, state).await?;
         }
         "bookmark" => {
             let _ = bookmark_toggle(app.clone(), window.clone(), state).await?;

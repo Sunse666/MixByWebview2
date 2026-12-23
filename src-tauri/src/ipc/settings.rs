@@ -306,7 +306,11 @@ mod settings_patch_tests {
 }
 
 #[tauri::command]
-pub async fn autostart_get(app: AppHandle) -> Result<bool, AppError> {
+pub async fn autostart_get(
+    webview: tauri::Webview,
+    app: AppHandle,
+) -> Result<bool, AppError> {
+    require_trusted(&webview)?;
     use tauri_plugin_autostart::ManagerExt;
     app.autolaunch()
         .is_enabled()
@@ -314,7 +318,12 @@ pub async fn autostart_get(app: AppHandle) -> Result<bool, AppError> {
 }
 
 #[tauri::command]
-pub async fn autostart_set(app: AppHandle, enabled: bool) -> Result<bool, AppError> {
+pub async fn autostart_set(
+    webview: tauri::Webview,
+    app: AppHandle,
+    enabled: bool,
+) -> Result<bool, AppError> {
+    require_trusted(&webview)?;
     use tauri_plugin_autostart::ManagerExt;
     let manager = app.autolaunch();
     let result = if enabled {

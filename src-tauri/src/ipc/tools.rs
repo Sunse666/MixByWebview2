@@ -41,10 +41,12 @@ pub async fn download_clear(
 /// Opens the file a download produced.
 #[tauri::command]
 pub async fn download_open(
+    webview: tauri::Webview,
     _window: tauri::Window,
     state: State<'_, AppState>,
     id: u64,
 ) -> Result<(), AppError> {
+    require_trusted(&webview)?;
     let path = {
         let tasks = state.downloads.read();
         tasks
@@ -74,10 +76,12 @@ pub async fn download_open(
 /// gone too is worth an error.
 #[tauri::command]
 pub async fn download_reveal(
+    webview: tauri::Webview,
     _window: tauri::Window,
     state: State<'_, AppState>,
     id: u64,
 ) -> Result<(), AppError> {
+    require_trusted(&webview)?;
     let path = {
         let tasks = state.downloads.read();
         tasks
@@ -1452,10 +1456,12 @@ pub(crate) async fn save_url(
 /// Wipes cookies, storage and caches for every webview we own.
 #[tauri::command]
 pub async fn app_clear_data(
+    webview: tauri::Webview,
     app: AppHandle,
     window: tauri::Window,
     _state: State<'_, AppState>,
 ) -> Result<(), AppError> {
+    require_trusted(&webview)?;
     // Every window, not just the caller's: the label used to be hardcoded to the primary
     // strip, so a second window kept its signed-in sites while this one reported success.
     let labels = super::all_webviews(&app);

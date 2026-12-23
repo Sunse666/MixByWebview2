@@ -4,10 +4,12 @@ use super::*;
 
 #[tauri::command]
 pub async fn window_control(
+    webview: tauri::Webview,
     _app: AppHandle,
     window: tauri::Window,
     action: String,
 ) -> Result<(), AppError> {
+    require_trusted(&webview)?;
     let win = window_of(&window);
     match action.as_str() {
         "min" => win.minimize()?,
@@ -234,11 +236,13 @@ pub async fn permission_request(
 
 #[tauri::command]
 pub async fn permission_reply(
+    webview: tauri::Webview,
     app: AppHandle,
     window: tauri::Window,
     id: u64,
     allow: bool,
 ) -> Result<(), AppError> {
+    require_trusted(&webview)?;
     if !crate::permissions::answer(&app, id, allow) {
         crate::logging::warn(&format!("permission reply for unknown prompt {id}"));
     }
@@ -335,10 +339,12 @@ pub async fn snap(app: AppHandle, direction: String) -> Result<(), AppError> {
 
 #[tauri::command]
 pub async fn window_fullscreen(
+    webview: tauri::Webview,
     _app: AppHandle,
     window: tauri::Window,
     enabled: Option<bool>,
 ) -> Result<bool, AppError> {
+    require_trusted(&webview)?;
     let win = window_of(&window);
     let next = enabled.unwrap_or(!win.is_fullscreen()?);
     win.set_fullscreen(next)?;
@@ -348,12 +354,14 @@ pub async fn window_fullscreen(
 /// Opens an overlay at a point the caller measured, used by the menu bar.
 #[tauri::command]
 pub async fn overlay_open_at(
+    webview: tauri::Webview,
     app: AppHandle,
     window: tauri::Window,
     kind: String,
     x: f64,
     y: f64,
 ) -> Result<(), AppError> {
+    require_trusted(&webview)?;
     let _ = crate::overlay::open_at(&app, &window, &kind, x, y);
     Ok(())
 }
@@ -477,7 +485,12 @@ fn free_window_label(state: &AppState) -> String {
 /// window is a different thing and starts its own process; the two share `UserData`, so
 /// the difference a user can see is that closing this one leaves the app running.
 #[tauri::command]
-pub async fn window_new(app: AppHandle, state: State<'_, AppState>) -> Result<String, AppError> {
+pub async fn window_new(
+    webview: tauri::Webview,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    require_trusted(&webview)?;
     let label = free_window_label(&state);
     let url = state.settings.read().start_url.clone();
     crate::window::open_window(&app, &label, vec![(url, 0.0, false)], 0, None)?;
@@ -522,6 +535,7 @@ fn spawn_instance(
 /// Moves a tab into a window of its own, dropped where the pointer let go.
 #[tauri::command]
 pub async fn tab_pop_out(
+    webview: tauri::Webview,
     app: AppHandle,
     window: tauri::Window,
     state: State<'_, AppState>,
@@ -529,6 +543,7 @@ pub async fn tab_pop_out(
     x: f64,
     y: f64,
 ) -> Result<(), AppError> {
+    require_trusted(&webview)?;
     let (url, scroll, pinned, only_tab) = {
         let core = state.read_core(window.label());
         match core.tabs.iter().find(|tab| tab.id == id) {
@@ -574,22 +589,26 @@ pub async fn tab_pop_out(
 
 #[tauri::command]
 pub async fn overlay_open(
+    webview: tauri::Webview,
     app: AppHandle,
     window: tauri::Window,
     kind: String,
 ) -> Result<(), AppError> {
+    require_trusted(&webview)?;
     crate::overlay::open(&app, &window, &kind).map_err(|e| AppError::new("overlay", e))
 }
 
 /// Opens the overlay, or closes it when it is already open for this window.
 #[tauri::command]
 pub async fn overlay_toggle(
+    webview: tauri::Webview,
     app: AppHandle,
     window: tauri::Window,
     kind: String,
     x: Option<f64>,
     y: Option<f64>,
 ) -> Result<bool, AppError> {
+    require_trusted(&webview)?;
     // The same panel closes; a different one is shown instead. Closing whatever happened to
     // be open and leaving nothing - which is what this did - made a click on one button while
     // another panel was showing look like it had done nothing at all.
