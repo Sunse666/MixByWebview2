@@ -100,7 +100,15 @@ export function groupSections(nav, main) {
     nav.append(link);
   }
 
-  const wanted = decodeURIComponent((location.hash || "").replace(/^#/, ""));
+  // A hash that is not valid percent-encoding is kept as it is: decoding it threw out of
+  // groupSections, which left the page with every section stacked and no sidebar switch.
+  const raw = (location.hash || "").replace(/^#/, "");
+  let wanted = raw;
+  try {
+    wanted = decodeURIComponent(raw);
+  } catch (error) {
+    wanted = raw;
+  }
   const match = panels.find((panel) => panel.dataset.key === wanted);
   if (panels.length) show(match ? match.dataset.key : panels[0].dataset.key);
 }
