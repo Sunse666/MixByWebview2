@@ -85,7 +85,11 @@ async function boot() {
     if (!rows.length) {
       const empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = t("Nothing recorded yet.");
+      // Nothing kept yet and a search that matched nothing are different answers; the
+      // history wording made an empty bookmark list read like a page of visits.
+      empty.textContent = needle
+        ? t("No matches")
+        : t("No bookmarks yet. Press Ctrl+D on a page you want to keep.");
       list.append(empty);
       return;
     }
@@ -230,14 +234,19 @@ async function boot() {
         if (!from || from === item.url) return;
         const index = items.findIndex((entry) => entry.url === item.url);
         if (index < 0) return;
-        const moved = items.find((entry) => entry.url === from);
+        const fromIndex = items.findIndex((entry) => entry.url === from);
+        const moved = items[fromIndex];
         // Text dragged in from another window is not a bookmark; splicing `undefined` into
         // the list used to make the next paint throw on item.url and blank the page.
         if (!moved) return;
-        const stored = await invoke("bookmark_move", { from, to: index }).catch(() => undefined);
+        // The accent line sits on the top edge of the target row, so the dropped item should
+        // land before it. Taking one off the target when the dragged row was above it is
+        // that shift: sending the raw index put the item after the row it was dropped on.
+        const to = fromIndex < index ? index - 1 : index;
+        const stored = await invoke("bookmark_move", { from, to }).catch(() => undefined);
         if (stored !== true) return;
         items = items.filter((entry) => entry.url !== from);
-        items.splice(index, 0, moved);
+        items.splice(to, 0, moved);
         paint();
       });
       row.addEventListener("click", (event) => {
