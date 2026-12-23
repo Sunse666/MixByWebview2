@@ -123,7 +123,10 @@ async function boot() {
         input.className = "hex";
         input.value = title.textContent;
         input.style.width = "320px";
+        let finished = false;
         const finish = async (save) => {
+          if (finished) return;
+          finished = true;
           if (!save) {
             input.replaceWith(title);
             return;
@@ -131,8 +134,15 @@ async function boot() {
           const next = input.value.trim();
           input.replaceWith(title);
           if (!next || next === title.textContent) return;
-          await invoke("bookmark_update", { url: item.url, title: next }).catch(() => {});
+          const stored = await invoke("bookmark_update", {
+            url: item.url,
+            title: next,
+          }).catch(() => undefined);
+          // A failed write is reported by withFeedback; only show the new name once it is
+          // the one the list actually holds.
+          if (!stored) return;
           title.textContent = next;
+          item.title = next;
         };
         input.addEventListener("keydown", (event) => {
           if (event.key === "Enter") finish(true);
@@ -165,10 +175,14 @@ async function boot() {
       }
       folderSelect.addEventListener("click", (event) => event.stopPropagation());
       folderSelect.addEventListener("change", async () => {
-        await invoke("bookmark_set_folder", {
+        const stored = await invoke("bookmark_set_folder", {
           url: item.url,
           folder: folderSelect.value,
-        }).catch(() => {});
+        }).catch(() => undefined);
+        if (stored === undefined) {
+          folderSelect.value = item.folder || "";
+          return;
+        }
         item.folder = folderSelect.value;
         paint();
       });
@@ -178,7 +192,8 @@ async function boot() {
       remove.textContent = "✕";
       remove.title = t("Remove");
       remove.addEventListener("click", async () => {
-        await invoke("bookmark_remove", { url: item.url }).catch(() => {});
+        const stored = await invoke("bookmark_remove", { url: item.url }).catch(() => undefined);
+        if (stored === undefined) return;
         items = items.filter((entry) => entry.url !== item.url);
         paint();
       });
@@ -218,7 +233,8 @@ async function boot() {
         // Text dragged in from another window is not a bookmark; splicing `undefined` into
         // the list used to make the next paint throw on item.url and blank the page.
         if (!moved) return;
-        await invoke("bookmark_move", { from, to: index }).catch(() => {});
+        const stored = await invoke("bookmark_move", { from, to: index }).catch(() => undefined);
+        if (stored !== true) return;
         items = items.filter((entry) => entry.url !== from);
         items.splice(index, 0, moved);
         paint();
@@ -245,7 +261,11 @@ async function boot() {
     if (!name) return;
     const first = items[0];
     if (first) {
-      await invoke("bookmark_set_folder", { url: first.url, folder: name }).catch(() => {});
+      const stored = await invoke("bookmark_set_folder", {
+        url: first.url,
+        folder: name,
+      }).catch(() => undefined);
+      if (stored === undefined) return;
       first.folder = name;
       newFolder.value = "";
       paint();
