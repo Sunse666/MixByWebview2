@@ -1,5 +1,6 @@
 // Browser settings: proxy and default-browser registration.
 import { t } from "../../../i18n.js";
+import { toast } from "../../feedback.js";
 import { row, toggle, switchEl } from "../ui.js";
 
 export function buildBrowser({ settings, invoke }) {
@@ -92,7 +93,14 @@ export function buildBrowser({ settings, invoke }) {
   restart.className = "button";
   restart.textContent = t("Restart Mix");
   restart.style.marginTop = "8px";
-  restart.addEventListener("click", () => invoke("app_restart").catch(() => {}));
+  restart.addEventListener("click", () => {
+    // app_restart is not one of the writes withFeedback reports, so a refusal has to be
+    // said here; the empty catch left the button looking dead.
+    invoke("app_restart").catch((error) => {
+      const detail = (error && (error.message || error.code)) || String(error);
+      toast(String(detail), true);
+    });
+  });
 
   const actions = document.createElement("div");
   actions.className = "card-actions";

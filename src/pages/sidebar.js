@@ -1,6 +1,6 @@
 // The sidebar: bookmarks, downloads and history in one column.
 import { setLanguage, t } from "../i18n.js";
-import { withFeedback, setFeedbackText } from "./feedback.js";
+import { toast, withFeedback, setFeedbackText } from "./feedback.js";
 
 const { listen } = window.__TAURI__.event;
 
@@ -26,6 +26,17 @@ function realIcon(value) {
   );
 }
 
+/// Runs a click's action and says why when it cannot: opening a download whose file was
+/// moved and a tab that refused to open are both worth a reason rather than nothing.
+function act(run) {
+  Promise.resolve()
+    .then(run)
+    .catch((error) => {
+      const detail = (error && (error.message || error.code)) || String(error);
+      toast(String(detail), true);
+    });
+}
+
 function row(label, host, icon, run) {
   const line = document.createElement("div");
   line.className = "row";
@@ -46,7 +57,7 @@ function row(label, host, icon, run) {
     where.textContent = host;
     line.append(where);
   }
-  line.addEventListener("click", () => run());
+  line.addEventListener("click", () => act(run));
   return line;
 }
 
@@ -82,7 +93,7 @@ async function paint() {
       const host = hostOf(item.url);
       body.append(
         row(item.title || item.url, host, map[host.toLowerCase()], () =>
-          invoke("tab_navigate", { url: item.url }).catch(() => {}),
+          invoke("tab_navigate", { url: item.url }),
         ),
       );
     }
@@ -97,9 +108,7 @@ async function paint() {
       const name = item.file_name || item.url || "";
       const status = item.queued ? "Waiting for a slot" : item.state || "";
       body.append(
-        row(name, t(status) || status, null, () =>
-          invoke("download_open", { id: item.id }).catch(() => {}),
-        ),
+        row(name, t(status) || status, null, () => invoke("download_open", { id: item.id })),
       );
     }
     return;
@@ -120,7 +129,7 @@ async function paint() {
     seen.add(visit.url);
     body.append(
       row(visit.title || visit.url, hostOf(visit.url), visit.icon, () =>
-        invoke("tab_navigate", { url: visit.url }).catch(() => {}),
+        invoke("tab_navigate", { url: visit.url }),
       ),
     );
   }
@@ -132,13 +141,11 @@ function renderTabs(list) {
   if (!items.length) return body.append(empty(t("No tabs")));
   for (const item of items) {
     const label = item.title || t(item.incognito ? "Incognito" : "New tab");
-    const line = row(label, hostOf(item.url), item.icon, () =>
-      invoke("tab_select", { id: item.id }).catch(() => {}),
-    );
+    const line = row(label, hostOf(item.url), item.icon, () => invoke("tab_select", { id: item.id }));
     line.addEventListener("auxclick", (event) => {
       if (event.button !== 1) return;
       event.preventDefault();
-      invoke("tab_close", { id: item.id }).catch(() => {});
+      act(() => invoke("tab_close", { id: item.id }));
     });
     if (list.selected === item.id) line.classList.add("on");
     body.append(line);
