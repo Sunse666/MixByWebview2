@@ -922,7 +922,7 @@ async function bootAppMenu() {
 
     scripts: async () => {
       header("Userscripts");
-      const list = await invoke("script_list");
+      const list = (await invoke("script_list").catch(() => [])) || [];
       if (!list.length) {
         const empty = document.createElement("div");
         empty.className = "menu-note";
@@ -1041,12 +1041,12 @@ async function bootAppMenu() {
 
     language: async () => {
       header("Language");
-      const settings = await invoke("settings_get");
+      const settings = (await invoke("settings_get").catch(() => null)) || {};
       const current = settings.language || "en";
       const choose = (value) => async () => {
         await invoke("settings_set", { patch: { language: value } });
         await applyLanguage();
-        render("language");
+        await render("language");
       };
       row(current === "en" ? "\u25c9" : "\u25cb", "English", "", choose("en"));
       row(current === "zh" ? "\u25c9" : "\u25cb", "Simplified Chinese", "", choose("zh"));
@@ -1054,7 +1054,7 @@ async function bootAppMenu() {
 
     toolbar: async () => {
       header("Toolbar");
-      const settings = await invoke("settings_get");
+      const settings = (await invoke("settings_get").catch(() => null)) || {};
       const enabled = new Set(settings.toolbar || []);
       const names = {
         downloads: "Downloads",
@@ -1071,7 +1071,7 @@ async function bootAppMenu() {
           if (next.has(id)) next.delete(id);
           else next.add(id);
           await invoke("settings_set", { patch: { toolbar: [...next] } });
-          render("toolbar");
+          await render("toolbar");
         });
       }
 
@@ -1100,7 +1100,7 @@ async function bootAppMenu() {
             next.add(ext.key || ext.name);
           }
           await invoke("settings_set", { patch: { hidden_extensions: [...next] } });
-          render("toolbar");
+          await render("toolbar");
         });
       }
     },
@@ -1111,7 +1111,6 @@ async function bootAppMenu() {
         invoke("overlay_open", { kind: "settings&section=appearance" }), { page: true });
       row("\u25b6", "Startup", "", () =>
         invoke("overlay_open", { kind: "settings&section=startup" }), { page: true });
-      act(() => {});
       row("\u1f310", "Language", "", () => render("language"), { page: true });
       row("\u2398", "Theme file", "", () =>
         invoke("overlay_open", { kind: "settings&section=theme" }), { page: true });
@@ -1413,10 +1412,15 @@ async function bootSearch(mode) {
     run: () => invoke("shortcut", { action }).catch(() => {}),
   }));
 
+  let searchSeq = 0;
+
   const search = async (query) => {
+    const seq = ++searchSeq;
     const text = (query || "").trim().toLowerCase();
     if (mode === "tabs") {
       const tabs = (await invoke("tab_search_all").catch(() => [])) || [];
+      // A slower answer to an earlier query must not paint over the current one.
+      if (seq !== searchSeq) return;
       const windows = new Set(tabs.map((tab) => tab.window));
       paint(
         tabs
@@ -1445,6 +1449,7 @@ async function bootSearch(mode) {
 
     if (text.length >= 2) {
       const history = (await invoke("history_list", { limit: 200 }).catch(() => [])) || [];
+      if (seq !== searchSeq) return;
       const seen = new Set();
       for (const visit of history.filter((entry) => !seen.has(entry.url) && seen.add(entry.url))) {
         if (found.length >= 14) break;
@@ -1624,14 +1629,14 @@ async function bootDownloads() {
       row.append(text);
 
       if (task.state === "started" || task.state === "interrupted" || task.state === "paused") {
+        // Both stopped states show Resume; the request has to match the label, or a
+        // paused row sent paused: true again and could never be resumed.
+        const stopped = task.paused || task.state === "interrupted" || task.state === "paused";
         const pause = document.createElement("button");
         pause.className = "download-action";
-        pause.textContent =
-          task.paused || task.state === "interrupted" || task.state === "paused"
-            ? t("Resume")
-            : t("Pause");
+        pause.textContent = stopped ? t("Resume") : t("Pause");
         pause.addEventListener("click", () => {
-          actOn("download_pause", { id: task.id, paused: !task.paused });
+          actOn("download_pause", { id: task.id, paused: !stopped });
         });
         const cancel = document.createElement("button");
         cancel.className = "download-action";
@@ -1640,7 +1645,7 @@ async function bootDownloads() {
           actOn("download_cancel", { id: task.id });
         });
         row.append(pause, cancel);
-      } else {
+      } else if (task.state === "finished") {
         const open = document.createElement("button");
         open.className = "download-action";
         open.textContent = t("Open");
@@ -1657,16 +1662,16 @@ async function bootDownloads() {
           if (opened) invoke("overlay_close").catch(() => {});
         });
         row.append(open);
-        // Interrupted rows already offer Resume above, so the retry row is only for failures.
-        if (task.state === "failed") {
-          const retry = document.createElement("button");
-          retry.className = "download-action";
-          retry.textContent = t("Download again");
-          retry.addEventListener("click", () => {
-            actOn("download_retry", { id: task.id });
-          });
-          row.append(retry);
-        }
+      } else if (task.state === "failed") {
+        // Nothing to open for a failed row; offer the download again instead, as the
+        // downloads page does.
+        const retry = document.createElement("button");
+        retry.className = "download-action";
+        retry.textContent = t("Download again");
+        retry.addEventListener("click", () => {
+          actOn("download_retry", { id: task.id });
+        });
+        row.append(retry);
       }
       list.append(row);
     }
@@ -1951,7 +1956,7 @@ async function bootQr() {
   menu.append(bar);
 
   menu.addEventListener("pointerdown", (event) => {
-    if (event.target === menu) invoke("overlay_close");
+    if (event.target === menu) invoke("overlay_close").catch(() => {});
   });
 }
 
@@ -2008,7 +2013,7 @@ async function bootExtInfo() {
   applyTheme(await invoke("theme_get"));
 
   const wanted = params.get("name") || "";
-  const list = await invoke("ext_list");
+  const list = (await invoke("ext_list").catch(() => [])) || [];
   const ext = list.find((item) => item.name === wanted) || list[0];
   if (!ext) return;
 
@@ -2034,7 +2039,7 @@ async function bootExtInfo() {
     appMenu.append(line);
   };
   note(ext.description || "");
-  note(ext.popup ? `Popup: ${ext.popup}` : "No toolbar popup");
+  note(ext.popup ? `${t("Popup")}: ${ext.popup}` : t("No toolbar popup"));
   if (ext.permissions && ext.permissions.length) {
     note(`${t("Permissions")}: ${ext.permissions.slice(0, 8).join(", ")}`);
   }
@@ -2088,7 +2093,12 @@ async function bootChromeMenu(kind) {
   const item = (label, run) => {
     const button = document.createElement("button");
     button.className = "row plain";
-    button.textContent = t(label);
+    const text = document.createElement("span");
+    text.className = "label";
+    text.textContent = t(label);
+    const side = document.createElement("span");
+    side.className = "hint";
+    button.append(text, side);
     button.addEventListener("click", async () => {
       // A page context menu's entries are the ones a reader reaches for when the page's own
       // controls are gone, so "nothing happened" is especially unhelpful here.
@@ -2097,6 +2107,7 @@ async function bootChromeMenu(kind) {
       } catch (error) {
         const reason = (error && (error.message || error.code)) || String(error);
         report(`context action failed: ${reason}`);
+        side.textContent = t(reason) || reason;
         button.classList.add("failed");
         button.title = reason;
         return;
@@ -2155,15 +2166,24 @@ async function bootChromeMenu(kind) {
       const text = document.createElement("span");
       text.className = "label";
       text.textContent = mark.title || mark.url;
-      row.append(icon, text);
+      const side = document.createElement("span");
+      side.className = "hint";
+      row.append(icon, text, side);
       row.addEventListener("click", async () => {
         const where = params.get("where") || "foreground";
-        if (where === "current") {
-          await invoke("tab_navigate", { url: mark.url }).catch(() => {});
-        } else {
-          await invoke("tab_new", { url: mark.url, background: where === "background" }).catch(
-            () => {},
-          );
+        try {
+          if (where === "current") {
+            await invoke("tab_navigate", { url: mark.url });
+          } else {
+            await invoke("tab_new", { url: mark.url, background: where === "background" });
+          }
+        } catch (error) {
+          const reason = (error && (error.message || error.code)) || String(error);
+          report(`bookmark menu failed: ${reason}`);
+          side.textContent = t(reason) || reason;
+          row.classList.add("failed");
+          row.title = reason;
+          return;
         }
         await invoke("overlay_close").catch(() => {});
       });
@@ -2184,17 +2204,17 @@ async function bootChromeMenu(kind) {
     item("Reload", () => invoke("tab_nav", { action: "reload" }));
     item("Group or ungroup", async () => {
       const group = (list.groups || []).find((entry) => entry.members.includes(id));
-      if (group) await invoke("group_remove", { id }).catch(() => {});
-      else await invoke("group_add", { id, groupId: null }).catch(() => {});
+      if (group) await invoke("group_remove", { id });
+      else await invoke("group_add", { id, groupId: null });
     });
-    item("Copy address", () => invoke("clipboard_write", { text: tab.url }).catch(() => {}));
-    item("Capture full page", () => invoke("tab_screenshot", { full: true }).catch(() => {}));
+    item("Copy address", () => invoke("clipboard_write", { text: tab.url }));
+    item("Capture full page", () => invoke("tab_screenshot", { full: true }));
     const divider = document.createElement("div");
     divider.className = "divider";
     menu.append(divider);
     // `from_menu` is what lets a pinned tab close at all: the command refuses a pinned tab
     // from every other route when the setting asks for that.
-    item("Close tab", () => invoke("tab_close", { id, from_menu: true }).catch(() => {}));
+    item("Close tab", () => invoke("tab_close", { id, from_menu: true }));
     return;
   }
 
@@ -2273,12 +2293,7 @@ async function bootMenu() {
     });
     item("\u2b07", "Save image as...", "", async () => {
       const name = (context.image.split("/").pop() || "image").split("?")[0];
-      try {
-        await invoke("download_url", { url: context.image, fileName: name });
-      } catch (error) {
-        report("save image failed: " + error);
-      }
-      await invoke("overlay_close");
+      await invoke("download_url", { url: context.image, fileName: name });
     });
     divider();
   }
@@ -2303,8 +2318,7 @@ async function bootMenu() {
   divider();
   item("\u2399", "Print", "Ctrl+P", () => invoke("tab_print"));
   item("\u2b07", "Save page as...", "Ctrl+S", async () => {
-    await invoke("save_page").catch((error) => report(String(error)));
-    await invoke("overlay_close");
+    await invoke("save_page");
   });
   if (context.selection) {
     item("\u4e16", "Translate selection", "", () => invoke("translate_selection"));
@@ -2314,11 +2328,10 @@ async function bootMenu() {
   const pageTranslated = await invoke("translate_state").catch(() => false);
   item("\u4e16", pageTranslated ? "Show the original" : "Translate page", "", () => invoke("translate_toggle"));
   item("\u25a6", "QR code for this page", "", async () => {
-    await invoke("overlay_open", { kind: "qr" }).catch((error) => report(String(error)));
+    await invoke("overlay_open", { kind: "qr" });
   });
   item("\u2261", "Open in reading mode", "", async () => {
-    await invoke("reading_mode").catch((error) => report(String(error)));
-    await invoke("overlay_close");
+    await invoke("reading_mode");
   });
   item("\u2318", "View source", "Ctrl+U", async () => {
     await invoke("view_source");
@@ -2327,7 +2340,7 @@ async function bootMenu() {
   item("\u2691", "Inspect", "", () => invoke("shortcut", { action: "devtools" }));
 
   menu.addEventListener("pointerdown", (event) => {
-    if (event.target === menu) invoke("overlay_close");
+    if (event.target === menu) invoke("overlay_close").catch(() => {});
   });
 }
 
@@ -2348,7 +2361,13 @@ async function bootPermission() {
     .replace("{name}", () => t(name));
 
   const answer = async (allow) => {
-    await invoke("permission_reply", { id, allow });
+    // A refused reply has to be said on the prompt itself: an unhandled rejection left the
+    // permission dialog up with both buttons doing nothing.
+    try {
+      await invoke("permission_reply", { id, allow });
+    } catch (error) {
+      text.textContent = String((error && (error.message || error.code)) || error);
+    }
   };
   document.getElementById("permission-allow").addEventListener("click", () => answer(true));
   document.getElementById("permission-block").addEventListener("click", () => answer(false));
