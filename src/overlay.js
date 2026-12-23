@@ -1004,8 +1004,8 @@ async function bootAppMenu() {
       }
 
       divider();
-      row("\u25a4", "Open extension folder", "", () =>
-        invoke("open_dir", { which: "extensions" }), { page: true });
+      row("\u25a4", "Open extension folder", "", act(() =>
+        invoke("open_dir", { which: "extensions" })));
       row("\u2699", "Extensions page", "", act(() =>
         invoke("tab_new", { url: "http://tauri.localhost/pages/extensions.html" })));
     },
@@ -1076,7 +1076,9 @@ async function bootAppMenu() {
       }
 
       divider();
-      const loaded = (await invoke("ext_list")).filter((ext) => ext.status === "loaded");
+      const loaded = ((await invoke("ext_list").catch(() => [])) || []).filter(
+        (ext) => ext.status === "loaded",
+      );
       if (!loaded.length) {
         const note = document.createElement("div");
         note.className = "menu-note";
