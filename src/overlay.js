@@ -48,6 +48,17 @@ const PRESETS = {
 const report = (message) => invoke("ui_log", { message }).catch(() => {});
 report(`overlay boot hash=${location.hash} size=${window.innerWidth}x${window.innerHeight}`);
 
+/// Reads one `&name=value` value, keeping it as it came when it is not valid percent-encoding.
+///
+/// decodeURIComponent throws on a stray `%`, and that threw out of the whole overlay boot.
+const decodeValue = (value) => {
+  try {
+    return decodeURIComponent(value || "");
+  } catch (error) {
+    return value || "";
+  }
+};
+
 const rawHash = location.hash.replace("#", "") || "settings";
 const kind = rawHash.split("&")[0];
 const params = new Map(
@@ -55,7 +66,7 @@ const params = new Map(
     .split("&")
     .slice(1)
     .map((pair) => pair.split("="))
-    .map(([key, value]) => [key, decodeURIComponent(value || "")]),
+    .map(([key, value]) => [key, decodeValue(value)]),
 );
 let current = null;
 
@@ -818,8 +829,11 @@ async function bootAppMenu() {
       const plus = document.createElement("button");
       plus.className = "step";
       plus.textContent = "+";
-      let zoom = await invoke("zoom_get");
+      let zoom = await invoke("zoom_get").catch(() => 1);
       const paint = (value) => {
+        // A step that failed answers nothing or null; keeping the last level beats writing
+        // "0%" and losing the value the next step is computed from.
+        if (typeof value !== "number" || !Number.isFinite(value)) return;
         zoom = value;
         level.textContent = Math.round(value * 100) + "%";
       };
@@ -1835,8 +1849,11 @@ async function bootZoom() {
   plus.className = "find-step";
   plus.textContent = "+";
 
-  let zoom = await invoke("zoom_get");
+  let zoom = await invoke("zoom_get").catch(() => 1);
   const paint = (value) => {
+    // A step that failed answers nothing or null; keeping the last level beats writing
+    // "0%" and losing the value the next step is computed from.
+    if (typeof value !== "number" || !Number.isFinite(value)) return;
     zoom = value;
     level.textContent = Math.round(value * 100) + "%";
   };
