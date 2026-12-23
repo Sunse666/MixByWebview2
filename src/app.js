@@ -1577,6 +1577,16 @@ function setTabs(payload) {
 
 const report = (message) => invoke("ui_log", { message }).catch(() => {});
 
+/// Wraps an async event handler: a rejection inside the handler is reported to the log
+/// instead of becoming an unhandled promise the console alone sees.
+function guarded(handler) {
+  return (...args) => {
+    Promise.resolve()
+      .then(() => handler(...args))
+      .catch((error) => report(`event handler failed: ${error}`));
+  };
+}
+
 let translateError = "";
 
 function showToast(text) {
@@ -1768,11 +1778,11 @@ async function boot() {
       .then((list) => renderToolbar(list))
       .catch(() => {});
   });
-  await listen("bookmarks:changed", async () => {
+  await listen("bookmarks:changed", guarded(async () => {
     renderBookmarks(await invoke("bookmark_list"));
     renderToolbar(await invoke("ext_list"));
-  });
-  await listen("ext:changed", async () => renderToolbar(await invoke("ext_list")));
+  }));
+  await listen("ext:changed", guarded(async () => renderToolbar(await invoke("ext_list"))));
   // Translation can also be started from the app menu, which is a webview of its own: the
   // toolbar has to follow whatever happened over there.
   await listen("translate:done", (event) => {
@@ -1790,7 +1800,7 @@ async function boot() {
     // this fires at most twice per tab per song, not on a timer.
     renderTabs();
   });
-  await listen("settings:changed", async () => {
+  await listen("settings:changed", guarded(async () => {
     settings = await invoke("settings_get");
     // The language is a setting like any other: switching it has to reach the strip
     // without a restart.
@@ -1807,7 +1817,7 @@ async function boot() {
     renderToolbar(await invoke("ext_list"));
     // No fitStrip() here: renderBookmarks above does it, because the bookmarks row is the one
     // part of the strip a setting can add or remove.
-  });
+  }));
   await listen("tab:loading", (event) => {
     const tab = tabs.find((item) => item.id === event.payload.id);
     if (!tab) return;
@@ -1863,7 +1873,7 @@ async function boot() {
 
   await listen("ui:palette", () => openPalette());
   await listen("ui:tab-search", () => openTabSearch());
-  await listen("ui:new-tab", () => invoke("tab_new", {}));
+  await listen("ui:new-tab", guarded(() => invoke("tab_new", {})));
   await listen("page:fullscreen", () => {
     // The strip is gone, so the toast is the only place this can be said.
     showToast(t("Press Esc or F11 to leave fullscreen"));
