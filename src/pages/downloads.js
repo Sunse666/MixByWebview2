@@ -75,7 +75,17 @@ async function boot() {
   clear.className = "button";
   clear.textContent = t("Clear list");
   clear.addEventListener("click", async () => {
-    await invoke("download_clear").catch(() => {});
+    // download_clear is not one of the writes withFeedback reports, so a failed clear has to
+    // be said here instead of looking like a list the backend chose not to empty.
+    const cleared = await invoke("download_clear").then(
+      () => true,
+      (error) => error,
+    );
+    if (cleared !== true) {
+      const detail = (cleared && (cleared.message || cleared.code)) || cleared;
+      toast(String(detail || t("Could not clear:")), true);
+      return;
+    }
     // The backend keeps the rows that are still running; repaint from what it kept rather
     // than the list held here, which still has every finished row the clear just removed.
     tasks = (await invoke("download_list").catch(() => tasks.filter((task) => task.state === "started"))) || [];
@@ -140,7 +150,9 @@ async function boot() {
         cancel.className = "button";
         cancel.textContent = t("Cancel");
         cancel.addEventListener("click", async () => {
-          await invoke("download_cancel", { id: task.id }).catch(() => {});
+          await invoke("download_cancel", { id: task.id }).catch((error) => {
+            toast(String((error && (error.message || error.code)) || error), true);
+          });
         });
         row.append(name, state, pause, cancel);
         list.append(row);
@@ -190,7 +202,10 @@ async function boot() {
   paint(tasks);
 
   setInterval(async () => {
-    const fresh = (await invoke("download_list").catch(() => [])) || [];
+    // A poll that could not read the file leaves the rows on screen alone instead of
+    // flashing "No downloads" until the next one.
+    const fresh = await invoke("download_list").catch(() => null);
+    if (!fresh) return;
     if (JSON.stringify(fresh) !== JSON.stringify(tasks)) {
       tasks = fresh;
       paint(tasks);
