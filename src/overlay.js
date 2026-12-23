@@ -253,7 +253,7 @@ async function bootAppMenu() {
   /// column is drawn into room that was already there, so there is no resize on the way out
   /// and therefore no `narrow` flag. Only the height goes back, because the panel had to be
   /// as tall as the window while a full-height column was standing in it.
-  const closeSub = () => {
+  const closeSub = (replacing) => {
     if (!openSub) return;
     openSub.remove();
     openSub = null;
@@ -262,6 +262,11 @@ async function bootAppMenu() {
     // Only the row whose column this was loses the lit state; a row that opens a different
     // column has already been lit by the call that got here.
     for (const lit of appMenu.querySelectorAll(".row.open")) lit.classList.remove("open");
+    // When another column takes this one's place, nothing about the panel changes: the pin
+    // stays, the height stays, and there is no resize to send. Clearing the pin here let
+    // `.has-sub`'s `height: auto` size the strip to the webview that is still enlarged to
+    // the whole window, and the reset-to-opened-height resize only flickered on the way.
+    if (replacing) return;
     // Back to whatever `.menu` says: the pinned height was for the open column only, and
     // leaving it would freeze the menu at today's size - a later build with one more row
     // would keep the pin and scroll forever.
@@ -299,7 +304,7 @@ async function bootAppMenu() {
       // taller than themselves. The height the panel had is the height it keeps.
       appMenu.style.height = `${openedHeight}px`;
     }
-    closeSub();
+    closeSub(true);
     host.classList.add("open");
     openHost = host;
     const panel = document.createElement("div");
