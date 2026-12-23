@@ -2098,7 +2098,9 @@ async function bootExtInfo() {
     const text = document.createElement("span");
     text.className = "label";
     text.textContent = t(label);
-    button.append(icon, text, document.createElement("span"));
+    const side = document.createElement("span");
+    side.className = "hint";
+    button.append(icon, text, side);
     // Same reason as `act` above: a rejection here left the panel open and said nothing.
     button.addEventListener("click", async () => {
       try {
@@ -2106,22 +2108,23 @@ async function bootExtInfo() {
       } catch (error) {
         const reason = (error && (error.message || error.code)) || String(error);
         report(`action failed: ${reason}`);
+        side.textContent = t(reason) || reason;
         button.classList.add("failed");
         button.title = reason;
         return;
       }
-      await close();
+      // The command may have closed the panel itself; a second close failing is not an
+      // error worth leaving unhandled.
+      await invoke("overlay_close").catch(() => {});
     });
     appMenu.append(button);
   };
 
   action("\u25a4", "Open extension folder", async () => {
     await invoke("open_dir", { which: "extensions" });
-    await close();
   });
   action("\u21ba", "Reload extensions", async () => {
     report("Extensions reload on restart");
-    await close();
   });
 }
 
