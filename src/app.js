@@ -1973,7 +1973,7 @@ async function boot() {
   for (const handle of document.querySelectorAll("[data-resize]")) {
     handle.addEventListener("mousedown", (event) => {
       event.preventDefault();
-      invoke("window_resize", { direction: handle.dataset.resize });
+      act("window_resize", { direction: handle.dataset.resize });
     });
   }
 
@@ -2000,14 +2000,14 @@ async function boot() {
     }
     if (Math.abs(event.screenX - dragFrom.x) + Math.abs(event.screenY - dragFrom.y) < 4) return;
     dragFrom = null;
-    invoke("window_drag");
+    act("window_drag");
   });
   drag.addEventListener("mouseup", () => {
     dragFrom = null;
   });
   drag.addEventListener("dblclick", (event) => {
     if (!onTitlebar(event)) return;
-    invoke("window_control", { action: "max" });
+    act("window_control", { action: "max" });
   });
 
   window.addEventListener("keydown", (event) => {
@@ -2016,7 +2016,7 @@ async function boot() {
     // strip is a page this app serves, so a site cannot reach this handler.
     if (event.altKey && event.shiftKey && event.key.startsWith("Arrow")) {
       event.preventDefault();
-      invoke("snap", { direction: event.key.replace("Arrow", "").toLowerCase() });
+      act("snap", { direction: event.key.replace("Arrow", "").toLowerCase() });
       return;
     }
     let action = null;
@@ -2050,7 +2050,7 @@ async function boot() {
       urlInput.select();
       return;
     }
-    invoke("shortcut", { action });
+    act("shortcut", { action });
   }, true);
 
   var suggestOpen = false;
