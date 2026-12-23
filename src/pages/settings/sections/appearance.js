@@ -9,7 +9,10 @@ import { row, switchEl, themePreview } from "../ui.js";
 import { SIZE_PRESETS, ZOOM_LEVELS, TOOLBAR_CHOICES, DEFAULT_TOOLBAR } from "../tables.js";
 
 export function buildAppearance({ settings, invoke }) {
-  const save = (patch) => invoke("settings_set", { patch }).catch(() => {});
+  const save = async (patch) => {
+    const saved = await invoke("settings_set", { patch }).catch(() => undefined);
+    return saved !== undefined;
+  };
 
   /// A select over [value, label] pairs, handing the value to the caller.
   ///
@@ -35,7 +38,11 @@ export function buildAppearance({ settings, invoke }) {
     row(
       label,
       "",
-      switchEl(Boolean(settings[key]), (on) => save({ [key]: on })),
+      switchEl(Boolean(settings[key]), async (on) => {
+        const ok = await save({ [key]: on });
+        if (ok) settings[key] = on;
+        return ok;
+      }),
     );
 
   /// An icon button, the kind a row uses to open something rather than to set a value.
@@ -55,14 +62,19 @@ export function buildAppearance({ settings, invoke }) {
       ? [...settings.toolbar]
       : [...DEFAULT_TOOLBAR];
   const saveToolbar = async (next) => {
+    const previous = settings.toolbar;
     settings.toolbar = next;
-    await save({ toolbar: next });
+    if (await save({ toolbar: next })) return true;
+    settings.toolbar = previous;
+    return false;
   };
 
   const resetToolbar = document.createElement("button");
   resetToolbar.className = "button";
   resetToolbar.textContent = t("Reset to defaults");
-  resetToolbar.addEventListener("click", () => saveToolbar([...DEFAULT_TOOLBAR]));
+  resetToolbar.addEventListener("click", async () => {
+    if (await saveToolbar([...DEFAULT_TOOLBAR])) syncToolbar();
+  });
 
   // Where the bookmark button sits: the two ends of the strip. It is one entry in the list
   // above, so this only moves it to the front or to the back.
@@ -78,7 +90,9 @@ export function buildAppearance({ settings, invoke }) {
         if (value === "left") list.unshift("bookmark");
         else list.push("bookmark");
       }
-      await saveToolbar(list);
+      if (!(await saveToolbar(list))) {
+        bookmarkPlace.value = toolbarIds()[0] === "bookmark" ? "left" : "right";
+      }
     },
   );
 
@@ -95,7 +109,10 @@ export function buildAppearance({ settings, invoke }) {
       else list.push("bookmark");
     }
     bookmarkPlace.disabled = !bookmarkBox.checked;
-    await saveToolbar(list);
+    if (!(await saveToolbar(list))) {
+      bookmarkBox.checked = !bookmarkBox.checked;
+      bookmarkPlace.disabled = !bookmarkBox.checked;
+    }
   });
   bookmarkPlace.disabled = !bookmarkBox.checked;
   const bookmarkRow = document.createElement("div");
@@ -243,18 +260,31 @@ export function buildAppearance({ settings, invoke }) {
     card.querySelector('[data-toolbar-start="1"]')?.scrollIntoView({ block: "nearest" });
   }), resetToolbar);
 
-  const toolbarRows = TOOLBAR_CHOICES.map(([id, label]) =>
-    row(
-      label,
-      "",
-      switchEl(toolbarIds().includes(id), async (on) => {
-        const list = toolbarIds().filter((item) => item !== id);
-        if (on) list.push(id);
-        await saveToolbar(list);
-      }),
-    ),
-  );
+  // Bookmark has its own row above (tick plus side), so it is left out of the switch list:
+  // two controls for one entry drifted apart the moment either one was clicked.
+  const toolbarSwitches = new Map();
+  const toolbarRows = TOOLBAR_CHOICES.filter(([id]) => id !== "bookmark").map(([id, label]) => {
+    const control = switchEl(toolbarIds().includes(id), async (on) => {
+      const list = toolbarIds().filter((item) => item !== id);
+      if (on) list.push(id);
+      return saveToolbar(list);
+    });
+    toolbarSwitches.set(id, control);
+    return row(label, "", control);
+  });
   if (toolbarRows.length) toolbarRows[0].dataset.toolbarStart = "1";
+
+  // Reset writes the default list, so the switches and the bookmark row are redrawn from
+  // it instead of keeping what they showed before the click.
+  const syncToolbar = () => {
+    const list = toolbarIds();
+    for (const [id, control] of toolbarSwitches) {
+      control.setAttribute("aria-checked", String(list.includes(id)));
+    }
+    bookmarkBox.checked = list.includes("bookmark");
+    bookmarkPlace.value = list[0] === "bookmark" ? "left" : "right";
+    bookmarkPlace.disabled = !bookmarkBox.checked;
+  };
 
   card.append(
     row(t("Theme"), t("Colours, corner radius and the interface font"), themeActions),

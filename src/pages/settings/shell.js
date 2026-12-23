@@ -7,7 +7,6 @@ const { invoke } = window.__TAURI__.core;
 const PREFERRED = [
   "Performance",
   "Appearance",
-  "Toolbar",
   "New tab page",
   "Bookmarks",
   "Browsing",

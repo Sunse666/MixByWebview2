@@ -1,5 +1,6 @@
 // Shared widgets for the settings page.
 import { t } from "../../i18n.js";
+import { toast } from "../feedback.js";
 
 const { invoke } = window.__TAURI__.core;
 
@@ -32,16 +33,7 @@ export function row(title, detail, control) {
 }
 
 export function toggle(on, onChange) {
-  const button = document.createElement("button");
-  button.className = "switch";
-  button.setAttribute("role", "switch");
-  button.setAttribute("aria-checked", String(on));
-  button.addEventListener("click", async () => {
-    const next = button.getAttribute("aria-checked") !== "true";
-    button.setAttribute("aria-checked", String(next));
-    await onChange(next);
-  });
-  return button;
+  return switchEl(on, onChange);
 }
 
 /** Shared pill switch, so no row falls back to a bare checkbox. */
@@ -50,10 +42,16 @@ export function switchEl(checked, onChange) {
   button.className = "switch";
   button.setAttribute("role", "switch");
   button.setAttribute("aria-checked", String(Boolean(checked)));
-  button.addEventListener("click", () => {
-    const next = button.getAttribute("aria-checked") !== "true";
+  button.addEventListener("click", async () => {
+    const was = button.getAttribute("aria-checked") === "true";
+    const next = !was;
     button.setAttribute("aria-checked", String(next));
-    onChange(next);
+    // A handler that reports `false` means the write did not happen, so the knob goes back
+    // instead of claiming a setting that was never stored.
+    const result = await Promise.resolve()
+      .then(() => onChange(next))
+      .catch(() => false);
+    if (result === false) button.setAttribute("aria-checked", String(was));
   });
   return button;
 }
@@ -77,8 +75,6 @@ async function openThemeEditor(holder) {
   const theme = await invoke("theme_get").catch(() => null);
   if (!theme) return;
 
-  holder.replaceChildren();
-
   const draft = {
     colors: { ...theme.colors },
     radius: theme.radius,
@@ -86,6 +82,10 @@ async function openThemeEditor(holder) {
     font_size: theme.font_size,
     font_family: theme.font_family,
   };
+
+  // A fresh container per opening: the input listener lives on it, so reopening the editor
+  // cannot fire the previous draft's preview over the new one.
+  const editor = document.createElement("div");
 
   const fields = [
     ["Background", "bg"],
@@ -106,7 +106,7 @@ async function openThemeEditor(holder) {
     input.addEventListener("input", () => {
       draft.colors[key] = input.value.trim();
     });
-    holder.append(row(label, "", input));
+    editor.append(row(label, "", input));
   }
 
   for (const [label, key, min, max] of [
@@ -123,30 +123,44 @@ async function openThemeEditor(holder) {
     input.addEventListener("input", () => {
       draft[key] = Number(input.value);
     });
-    holder.append(row(label, "", input));
+    editor.append(row(label, "", input));
   }
+
+  const close = () => holder.replaceChildren(editButton(holder));
 
   const save = document.createElement("button");
   save.className = "button";
   save.textContent = t("Save");
   save.addEventListener("click", async () => {
-    await invoke("theme_apply", { theme: draft, persist: true }).catch(() => {});
-    holder.replaceChildren();
-    holder.append(editButton(holder));
+    const saved = await invoke("theme_apply", { theme: draft, persist: true }).catch((error) => {
+      toast(t("Could not save:") + " " + String(error), true);
+      return null;
+    });
+    // Keep the editor and its draft on screen when the write failed.
+    if (!saved) return;
+    close();
   });
 
   const reset = document.createElement("button");
   reset.className = "button";
   reset.textContent = t("Cancel");
-  reset.addEventListener("click", () => holder.replaceChildren(editButton(holder)));
+  reset.addEventListener("click", async () => {
+    // Previews were applied with persist: false, so the theme in memory is the draft;
+    // reverting puts the saved baseline back before the editor goes away.
+    await invoke("theme_revert").catch(() => {});
+    close();
+  });
 
   const actions = document.createElement("div");
   actions.className = "card-actions";
   actions.append(save, reset);
-  holder.append(actions);
+  editor.append(actions);
 
-  const preview = () => invoke("theme_apply", { theme: draft, persist: false }).catch(() => {});
-  holder.addEventListener("input", preview);
+  editor.addEventListener("input", () => {
+    invoke("theme_apply", { theme: draft, persist: false }).catch(() => {});
+  });
+
+  holder.replaceChildren(editor);
 }
 
 /** A range input with its value shown next to it. */
