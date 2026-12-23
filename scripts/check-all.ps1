@@ -72,16 +72,35 @@ if ($fmt) {
 }
 Pop-Location
 
+# A failing node check explains itself in the middle of its output, and the hint list
+# check-i18n.js prints is long enough to push that explanation off the screen. Keep the
+# lines that name the problem and repeat them beside the final verdict.
+$failing = @{}
 Push-Location $repo
-foreach ($script in @("check-pages.js", "check-i18n.js")) {
-  & node "scripts/$script"
-  if ($LASTEXITCODE -ne 0) { $failed += $script }
+$checks = @(
+  @{ name = "check-pages.js"; args = @("scripts/check-pages.js") },
+  @{ name = "check-i18n.js"; args = @("scripts/check-i18n.js") },
+  @{ name = "gen-commands"; args = @("scripts/gen-commands.js", "--check") }
+)
+foreach ($check in $checks) {
+  $raw = & node @($check.args) 2>&1
+  $code = $LASTEXITCODE
+  $lines = @($raw | ForEach-Object { "$_" })
+  $lines | ForEach-Object { Write-Host $_ }
+  if ($code -ne 0) {
+    $failed += $check.name
+    $kept = @($lines | Where-Object { $_ -match '^FAIL|<-|missing \d+:|defined twice|problem\(s\)|page\(s\) failed|argument problem' })
+    if ($kept.Count -eq 0) { $kept = @($lines | Select-Object -Last 5) }
+    $failing[$check.name] = $kept
+  }
 }
-& node "scripts/gen-commands.js" --check
-if ($LASTEXITCODE -ne 0) { $failed += "gen-commands" }
 Pop-Location
 
 if ($failed.Count -gt 0) {
+  foreach ($name in $failing.Keys) {
+    Write-Host ("--- " + $name + " reported ---") -ForegroundColor Red
+    $failing[$name] | ForEach-Object { Write-Host $_ -ForegroundColor Red }
+  }
   Write-Host ("FAILED: " + ($failed -join ", ")) -ForegroundColor Red
   exit 1
 }
