@@ -31,6 +31,7 @@ function navItem(glyph, label, active, page) {
 async function boot() {
   const settings = await invoke("settings_get").catch(() => null);
   setLanguage((settings && settings.language) || "en");
+  setFeedbackText(t("Saved"), t("Could not save:"));
   document.title = t("Extensions");
 
   navItem("⟲", "History", false, PAGES.history);
