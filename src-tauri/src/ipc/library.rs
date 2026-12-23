@@ -20,6 +20,31 @@ fn icon_client() -> Option<&'static reqwest::Client> {
     CLIENT.get()
 }
 
+/// Hosts whose icon is already being fetched.
+///
+/// A page often names two icons for the same host in the same breath (a light and a dark
+/// variant); both calls used to pass the cache check before either wrote its file and both
+/// were downloaded, with the second overwriting the first. The cache is keyed by host, so
+/// one fetch is all that is needed.
+fn icons_in_flight() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static PENDING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    PENDING.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+fn claim_icon(host: &str) -> bool {
+    icons_in_flight()
+        .lock()
+        .map(|mut pending| pending.insert(host.to_string()))
+        .unwrap_or(true)
+}
+
+fn release_icon(host: &str) {
+    if let Ok(mut pending) = icons_in_flight().lock() {
+        pending.remove(host);
+    }
+}
+
 /// The favicon cache, stored as one file per host.
 pub(crate) fn cache_icon(app: &AppHandle, host: &str, url: &str) {
     if host.is_empty() || !url.starts_with("http") {
@@ -32,46 +57,52 @@ pub(crate) fn cache_icon(app: &AppHandle, host: &str, url: &str) {
     if crate::favicons::cache_path(&dir, host).is_some() {
         return;
     }
+    if !claim_icon(host) {
+        return;
+    }
     crate::logging::info(&format!("favicon download: {host} <- {url}"));
-    let handle = app.clone();
     let host = host.to_string();
     let url = url.to_string();
     tauri::async_runtime::spawn(async move {
-        if crate::favicons::cache_path(&dir, &host).is_some() {
-            return;
-        }
-        let Some(client) = icon_client() else {
-            return;
-        };
-        let response = match client.get(&url).send().await {
-            Ok(response) => response,
-            Err(err) => {
-                crate::logging::warn(&format!("favicon fetch failed: {host}: {err}"));
-                return;
-            }
-        };
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_string();
-        let bytes = match response.bytes().await {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                crate::logging::warn(&format!("favicon body failed: {host}: {err}"));
-                return;
-            }
-        };
-        match crate::favicons::store_icon(&dir, &host, &bytes, &content_type) {
-            Some(path) => crate::logging::info(&format!("favicon cached: {}", path.display())),
-            None => crate::logging::warn(&format!(
-                "favicon not stored: {host} ({} bytes, {content_type})",
-                bytes.len()
-            )),
-        }
-        let _ = handle;
+        fetch_icon(&dir, &host, &url).await;
+        release_icon(&host);
     });
+}
+
+async fn fetch_icon(dir: &std::path::Path, host: &str, url: &str) {
+    if crate::favicons::cache_path(dir, host).is_some() {
+        return;
+    }
+    let Some(client) = icon_client() else {
+        return;
+    };
+    let response = match client.get(url).send().await {
+        Ok(response) => response,
+        Err(err) => {
+            crate::logging::warn(&format!("favicon fetch failed: {host}: {err}"));
+            return;
+        }
+    };
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let bytes = match response.bytes().await {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            crate::logging::warn(&format!("favicon body failed: {host}: {err}"));
+            return;
+        }
+    };
+    match crate::favicons::store_icon(dir, host, &bytes, &content_type) {
+        Some(path) => crate::logging::info(&format!("favicon cached: {}", path.display())),
+        None => crate::logging::warn(&format!(
+            "favicon not stored: {host} ({} bytes, {content_type})",
+            bytes.len()
+        )),
+    }
 }
 
 /// Fills in the title that arrives after the visit was recorded.
