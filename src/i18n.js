@@ -622,6 +622,9 @@ const DICT = {
     "geolocation": "位置信息",
     "notifications": "通知",
     "{origin} wants to use {name}.": "{origin} 想要使用 {name}。",
+    "No article could be found on that page.": "这一页没有找到正文。",
+    "Could not read the article:": "无法读取正文：",
+    "Could not read the source:": "无法读取源代码：",
     "Show the original": "显示原文",
   },
 };
