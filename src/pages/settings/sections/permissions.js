@@ -1,5 +1,6 @@
 // Site permissions: the answers this browser remembers, and undoing them.
 import { t } from "../../../i18n.js";
+import { toast } from "../../feedback.js";
 
 /**
  * One remembered decision per row.
@@ -27,12 +28,23 @@ export function buildPermissions({ invoke }) {
   list.style.gap = "6px";
   list.style.marginTop = "10px";
 
+  // permission_forget is not one of the writes withFeedback reports, so a refusal has to be
+  // said here; the empty catch made a forgotten answer that was not removed look removed.
+  const forget = (args) =>
+    invoke("permission_forget", args).then(
+      () => true,
+      (error) => {
+        const detail = (error && (error.message || error.code)) || error;
+        toast(String(detail), true);
+        return false;
+      },
+    );
+
   const forgetAll = document.createElement("button");
   forgetAll.className = "button";
   forgetAll.textContent = t("Forget every site");
   forgetAll.addEventListener("click", async () => {
-    await invoke("permission_forget", {}).catch(() => {});
-    await paint();
+    if (await forget({})) await paint();
   });
 
   const foot = document.createElement("div");
@@ -77,8 +89,7 @@ export function buildPermissions({ invoke }) {
       forget.className = "button";
       forget.textContent = t("Forget");
       forget.addEventListener("click", async () => {
-        await invoke("permission_forget", { key: entry.key }).catch(() => {});
-        await paint();
+        if (await forget({ key: entry.key })) await paint();
       });
 
       row.append(origin, kind, verdict, forget);
