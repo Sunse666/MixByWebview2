@@ -665,7 +665,9 @@ function fillTab(el, tab) {
     close.addEventListener("mousedown", (event) => event.stopPropagation());
     close.addEventListener("click", (event) => {
       event.stopPropagation();
-      invoke("tab_close", { id: tab.id });
+      // A tab the backend refuses to close (pinning, a warning setting) has to say why
+      // instead of leaving a rejected promise in the log.
+      act("tab_close", { id: tab.id });
     });
   }
 
@@ -1662,7 +1664,9 @@ function showContextMenu(x, y, rows) {
       button.disabled = Boolean(row.disabled);
       button.addEventListener("click", () => {
         hideContextMenu();
-        row.run();
+        Promise.resolve()
+          .then(() => row.run())
+          .catch((error) => showToast(String(error)));
       });
       return button;
     }),
@@ -2210,7 +2214,7 @@ async function boot() {
     }).catch(() => {});
   });
 
-  document.getElementById("theme-btn").addEventListener("click", () => invoke("overlay_toggle", { kind: "app_menu" }));
+  document.getElementById("theme-btn").addEventListener("click", () => act("overlay_toggle", { kind: "app_menu" }));
 
   // A press anywhere in the strip dismisses an open overlay. The page half of this lives in
   // the injected script and the sidebar has its own; the overlay is a webview of its own, so
@@ -2237,7 +2241,7 @@ async function boot() {
     .addEventListener("auxclick", (event) => {
       if (event.button !== 1) return;
       const pill = event.target.closest(".tab");
-      if (pill && pill.dataset.tab) invoke("tab_close", { id: pill.dataset.tab });
+      if (pill && pill.dataset.tab) act("tab_close", { id: pill.dataset.tab });
     });
   document.getElementById("tab-new").addEventListener("click", () => {
     report("ui new tab clicked page=" + PAGE + " own=" + (window.__mixWindow || windowTag()));
