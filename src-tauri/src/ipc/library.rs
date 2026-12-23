@@ -318,14 +318,16 @@ pub async fn clear_data(
         .iter()
         .any(|kind| kind == "cookies" || kind == "cache")
     {
+        let wants_cookies = kinds.iter().any(|kind| kind == "cookies");
+        let wants_cache = kinds.iter().any(|kind| kind == "cache");
         let labels = all_webviews(&app);
         for label in &labels {
             if let Some(target) = app.get_webview(label) {
-                let _ = target.clear_all_browsing_data();
+                clear_webview_data(&target, wants_cookies, wants_cache);
             }
         }
         crate::logging::info(&format!(
-            "browsing data cleared across {} webview(s)",
+            "browsing data cleared across {} webview(s): cookies={wants_cookies} cache={wants_cache}",
             labels.len()
         ));
         for kind in ["cookies", "cache"] {
@@ -337,6 +339,97 @@ pub async fn clear_data(
 
     crate::logging::info(&format!("cleared: {}", done.join(", ")));
     Ok(done)
+}
+
+/// The WebView2 data kinds each row of Clear browsing data stands for.
+///
+/// The old call was `clear_all_browsing_data`, which wipes the whole profile: ticking only
+/// Cache signed the reader out of every site, and ticking only Cookies also dropped the
+/// cache. The mask is what makes each row do what its label says.
+#[cfg(windows)]
+fn browsing_data_mask(
+    wants_cookies: bool,
+    wants_cache: bool,
+) -> webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_BROWSING_DATA_KINDS {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    let mut mask = COREWEBVIEW2_BROWSING_DATA_KINDS(0);
+    if wants_cookies {
+        mask |= COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES
+            | COREWEBVIEW2_BROWSING_DATA_KINDS_LOCAL_STORAGE
+            | COREWEBVIEW2_BROWSING_DATA_KINDS_INDEXED_DB
+            | COREWEBVIEW2_BROWSING_DATA_KINDS_WEB_SQL
+            | COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE
+            | COREWEBVIEW2_BROWSING_DATA_KINDS_SERVICE_WORKERS
+            | COREWEBVIEW2_BROWSING_DATA_KINDS_FILE_SYSTEMS;
+    }
+    if wants_cache {
+        mask |= COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE;
+    }
+    mask
+}
+
+#[cfg(windows)]
+fn clear_webview_data(webview: &tauri::Webview, wants_cookies: bool, wants_cache: bool) {
+    use webview2_com::ClearBrowsingDataCompletedHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2Profile2, ICoreWebView2_13};
+    use windows_core::Interface;
+
+    let mask = browsing_data_mask(wants_cookies, wants_cache);
+    let _ = webview.with_webview(move |platform| unsafe {
+        let Ok(core) = platform.controller().CoreWebView2() else {
+            return;
+        };
+        let Ok(profile) = core
+            .cast::<ICoreWebView2_13>()
+            .and_then(|core| core.Profile())
+        else {
+            return;
+        };
+        let Ok(profile) = profile.cast::<ICoreWebView2Profile2>() else {
+            return;
+        };
+        let handler = ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(())));
+        let _ = profile.ClearBrowsingData(mask, &handler);
+    });
+}
+
+#[cfg(not(windows))]
+fn clear_webview_data(webview: &tauri::Webview, wants_cookies: bool, wants_cache: bool) {
+    if wants_cookies || wants_cache {
+        let _ = webview.clear_all_browsing_data();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod browsing_data_tests {
+    use super::browsing_data_mask;
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+
+    #[test]
+    fn each_clear_row_names_only_its_own_data() {
+        let empty = COREWEBVIEW2_BROWSING_DATA_KINDS(0);
+        let cookies = browsing_data_mask(true, false);
+        let cache = browsing_data_mask(false, true);
+        let both = browsing_data_mask(true, true);
+
+        assert_ne!(cookies & COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES, empty);
+        assert_ne!(
+            cookies & COREWEBVIEW2_BROWSING_DATA_KINDS_LOCAL_STORAGE,
+            empty
+        );
+        assert_eq!(
+            cookies & COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE,
+            empty,
+            "clearing site data must leave the cache alone"
+        );
+        assert_ne!(cache & COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE, empty);
+        assert_eq!(
+            cache & COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES,
+            empty,
+            "clearing the cache must not sign the reader out"
+        );
+        assert_eq!(both, cookies | cache);
+    }
 }
 
 /// Every webview this app owns: each window's strip, its sidebar, its tabs and any panel.
