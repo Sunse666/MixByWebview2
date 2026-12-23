@@ -306,10 +306,7 @@ mod settings_patch_tests {
 }
 
 #[tauri::command]
-pub async fn autostart_get(
-    webview: tauri::Webview,
-    app: AppHandle,
-) -> Result<bool, AppError> {
+pub async fn autostart_get(webview: tauri::Webview, app: AppHandle) -> Result<bool, AppError> {
     require_trusted(&webview)?;
     use tauri_plugin_autostart::ManagerExt;
     app.autolaunch()
@@ -341,10 +338,7 @@ pub async fn autostart_set(
 
 /// Writes the current theme next to the settings so it can be shared.
 #[tauri::command]
-pub async fn theme_export(
-    app: AppHandle,
-    webview: tauri::Webview,
-) -> Result<String, AppError> {
+pub async fn theme_export(app: AppHandle, webview: tauri::Webview) -> Result<String, AppError> {
     require_trusted(&webview)?;
     let state = app.state::<AppState>();
     let theme = state.theme.read().clone();
