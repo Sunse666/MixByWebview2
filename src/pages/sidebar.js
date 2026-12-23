@@ -64,11 +64,17 @@ async function paint() {
   body.replaceChildren();
 
   if (current === "bookmarks") {
-    const items = (await invoke("bookmark_list").catch(() => [])) || [];
-    if (!items.length) return body.append(empty(t("No bookmarks yet")));
-    for (const item of items) {
+    const [items, icons] = await Promise.all([
+      invoke("bookmark_list").catch(() => []),
+      invoke("favicon_map").catch(() => ({})),
+    ]);
+    const list = items || [];
+    const map = icons || {};
+    if (!list.length) return body.append(empty(t("No bookmarks yet")));
+    for (const item of list) {
+      const host = hostOf(item.url);
       body.append(
-        row(item.title || item.url, hostOf(item.url), item.icon, () =>
+        row(item.title || item.url, host, map[host.toLowerCase()], () =>
           invoke("tab_navigate", { url: item.url }).catch(() => {}),
         ),
       );
@@ -80,9 +86,10 @@ async function paint() {
     const items = (await invoke("download_list").catch(() => [])) || [];
     if (!items.length) return body.append(empty(t("No downloads")));
     for (const item of items) {
-      const name = item.fileName || item.url || "";
+      const name = item.file_name || item.url || "";
+      const status = item.queued ? "Waiting for a slot" : item.state || "";
       body.append(
-        row(name, item.state || "", null, () =>
+        row(name, t(status) || status, null, () =>
           invoke("download_open", { id: item.id }).catch(() => {}),
         ),
       );
