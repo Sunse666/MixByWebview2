@@ -3,6 +3,19 @@ import { toast, withFeedback, setFeedbackText } from "./feedback.js";
 
 const invoke = withFeedback(window.__TAURI__.core.invoke);
 
+/**
+ * Runs a command that opens something outside the page, and says why when it cannot.
+ *
+ * These used to end in `.catch(() => {})`, so a refused folder or a restart that did not
+ * happen looked like a button that does nothing.
+ */
+function acts(command, args) {
+  invoke(command, args).catch((error) => {
+    const detail = (error && (error.message || error.code)) || String(error);
+    toast(String(detail), true);
+  });
+}
+
 const nav = document.getElementById("nav");
 const main = document.getElementById("main");
 
@@ -51,7 +64,7 @@ async function boot() {
   const folder = document.createElement("button");
   folder.className = "button";
   folder.textContent = t("Open scripts folder");
-  folder.addEventListener("click", () => invoke("open_dir", { which: "scripts" }).catch(() => {}));
+  folder.addEventListener("click", () => acts("open_dir", { which: "scripts" }));
   bar.append(folder);
   main.append(bar);
 
@@ -68,7 +81,7 @@ async function boot() {
   const restart = document.createElement("button");
   restart.className = "button";
   restart.textContent = t("Restart now");
-  restart.addEventListener("click", () => invoke("app_restart").catch(() => {}));
+  restart.addEventListener("click", () => acts("app_restart"));
   restartBar.append(restartHint, restart);
   main.insertBefore(restartBar, grid);
 

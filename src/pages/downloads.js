@@ -70,7 +70,7 @@ async function boot() {
   const folder = document.createElement("button");
   folder.className = "button";
   folder.textContent = t("Open downloads folder");
-  folder.addEventListener("click", () => invoke("open_dir", { which: "downloads" }).catch(() => {}));
+  folder.addEventListener("click", () => acts("open_dir", { which: "downloads" }));
   const clear = document.createElement("button");
   clear.className = "button";
   clear.textContent = t("Clear list");
