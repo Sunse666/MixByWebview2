@@ -43,7 +43,19 @@ export function buildClearData({ settings, invoke }) {
   const run = document.createElement("button");
   run.className = "button";
   run.textContent = t("Clear selected data");
+  const flash = (message) => {
+    run.textContent = message;
+    setTimeout(() => {
+      run.textContent = t("Clear selected data");
+    }, 2500);
+  };
   run.addEventListener("click", async () => {
+    // An empty list would still clear nothing and answer with no kinds, which read as
+    // "Cleared: " under the button.
+    if (!picked.size) {
+      flash(t("Nothing selected"));
+      return;
+    }
     if (!window.confirm(t("Clear the selected data? This cannot be undone."))) return;
     let message;
     try {
@@ -52,10 +64,7 @@ export function buildClearData({ settings, invoke }) {
     } catch (error) {
       message = t("Could not clear:") + " " + String(error);
     }
-    run.textContent = message;
-    setTimeout(() => {
-      run.textContent = t("Clear selected data");
-    }, 2500);
+    flash(message);
   });
   const runRow = document.createElement("div");
   runRow.className = "card-actions";
