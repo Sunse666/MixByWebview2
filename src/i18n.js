@@ -543,6 +543,7 @@ const DICT = {
     "Could not save:": "保存失败：",
     "Could not restore:": "恢复失败：",
     "Could not clear:": "清除失败：",
+    "Could not remove:": "移除失败：",
     "Enabled": "已启用",
     "Disabled": "已禁用",
     "Hidden": "已隐藏",

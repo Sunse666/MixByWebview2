@@ -1,5 +1,5 @@
 import { setLanguage, t } from "../i18n.js";
-import { withFeedback, setFeedbackText } from "./feedback.js";
+import { toast, withFeedback, setFeedbackText } from "./feedback.js";
 
 const invoke = withFeedback(window.__TAURI__.core.invoke);
 
@@ -59,11 +59,31 @@ async function boot() {
   grid.className = "grid";
   main.append(grid);
 
-  const paint = async () => {
-    const list = (await invoke("script_list").catch(() => [])) || [];
+  const restartBar = document.createElement("div");
+  restartBar.className = "toolbar";
+  restartBar.hidden = true;
+  const restartHint = document.createElement("span");
+  restartHint.className = "card-note";
+  restartHint.textContent = t("Restart to apply");
+  const restart = document.createElement("button");
+  restart.className = "button";
+  restart.textContent = t("Restart now");
+  restart.addEventListener("click", () => invoke("app_restart").catch(() => {}));
+  restartBar.append(restartHint, restart);
+  main.insertBefore(restartBar, grid);
+
+  /**
+   * The list read from the backend at startup, then kept in step here.
+   *
+   * script_list answers with that startup snapshot, so reading it again after a rename or a
+   * removal put the switch or the card straight back where it was.
+   */
+  let scripts = (await invoke("script_list").catch(() => [])) || [];
+
+  const paint = () => {
     grid.replaceChildren();
 
-    if (!list.length) {
+    if (!scripts.length) {
       const empty = document.createElement("div");
       empty.className = "empty";
       empty.textContent = t("No userscripts.");
@@ -73,7 +93,7 @@ async function boot() {
       return;
     }
 
-    for (const script of list) {
+    for (const script of scripts) {
       const card = document.createElement("div");
       card.className = "card";
 
@@ -95,17 +115,44 @@ async function boot() {
       toggle.title = script.disabled ? t("Disabled") : t("Enabled");
       toggle.addEventListener("click", async () => {
         const enable = toggle.getAttribute("aria-checked") !== "true";
-        toggle.setAttribute("aria-checked", String(enable));
-        await invoke("script_set_enabled", { path: script.path, enabled: enable }).catch(() => {});
-        await paint();
+        toggle.disabled = true;
+        // withFeedback turns a failed save into a resolved undefined. On success the command
+        // answers the renamed file's path, which the card keeps: the old path no longer
+        // exists on disk, so the next click or a removal would be refused.
+        const next = await invoke("script_set_enabled", {
+          path: script.path,
+          enabled: enable,
+        }).catch(() => undefined);
+        toggle.disabled = false;
+        if (next === undefined) return;
+        script.disabled = !enable;
+        script.path = next || script.path;
+        restartBar.hidden = false;
+        paint();
       });
 
       const remove = document.createElement("button");
       remove.className = "button";
       remove.textContent = t("Remove");
       remove.addEventListener("click", async () => {
-        await invoke("script_remove", { path: script.path }).catch(() => {});
-        await paint();
+        remove.disabled = true;
+        // script_remove is not one of the writes withFeedback reports, so its failure has to
+        // be said here; an empty catch used to leave the card on screen as if nothing happened.
+        const removed = await invoke("script_remove", { path: script.path }).then(
+          () => true,
+          (error) => error,
+        );
+        remove.disabled = false;
+        if (removed !== true) {
+          const detail = (removed && (removed.message || removed.code)) || removed;
+          toast(String(detail || t("Could not remove:")), true);
+          return;
+        }
+        scripts = scripts.filter((item) => item !== script);
+        // The loader is compiled at startup, so the script still runs in new tabs until the
+        // browser is restarted.
+        restartBar.hidden = false;
+        paint();
       });
 
       const spacer = document.createElement("div");
