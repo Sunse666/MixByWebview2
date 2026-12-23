@@ -18,6 +18,31 @@ struct Token {
 static TOKEN: Mutex<Option<Token>> = Mutex::new(None);
 static CLIENT: Mutex<Option<reqwest::Client>> = Mutex::new(None);
 
+/// Once the translate endpoint refuses a request with 401/403, the token in hand is not the
+/// problem: the endpoint has decided to reject this caller, and every following batch would
+/// be refused too. Sitting out for a while lets the backup engine answer at once instead of
+/// paying for a doomed round trip per batch of every page.
+const REFUSAL_COOLDOWN: Duration = Duration::from_secs(600);
+static REFUSED_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Statuses that reject the caller as a whole, not just this one request.
+fn refused(status: u16) -> bool {
+    matches!(status, 401 | 403)
+}
+
+fn cooling_down() -> bool {
+    match *REFUSED_UNTIL.lock() {
+        Some(at) => at.elapsed() < REFUSAL_COOLDOWN,
+        None => false,
+    }
+}
+
+fn mark_refused() {
+    // A fresh token is what the next attempt after the cooldown should present.
+    *TOKEN.lock() = None;
+    *REFUSED_UNTIL.lock() = Some(Instant::now());
+}
+
 fn client() -> Result<reqwest::Client, String> {
     let mut guard = CLIENT.lock();
     if let Some(held) = guard.as_ref() {
@@ -139,7 +164,11 @@ async fn translate_chunk(
     // A refused request comes back with an empty body, and parsing that only says the JSON
     // was empty; keeping the status makes the log say what actually happened.
     if !response.status().is_success() {
-        return Err(format!("http {}", response.status()));
+        let status = response.status();
+        if refused(status.as_u16()) {
+            mark_refused();
+        }
+        return Err(format!("http {status}"));
     }
     let body: serde_json::Value = response.json().await.map_err(|err| err.to_string())?;
     body.get(0)
@@ -212,6 +241,9 @@ async fn translate_one(
 
 /// Warms the token and the cookie jar so the first click is not slow.
 pub async fn warm() {
+    if cooling_down() {
+        return;
+    }
     if let Ok(client) = client() {
         let _ = token(&client).await;
     }
@@ -429,6 +461,12 @@ async fn translate_microsoft(texts: Vec<String>, to: &str) -> Vec<String> {
     let Ok(client) = client() else {
         return out;
     };
+    if cooling_down() {
+        crate::logging::info(
+            "translator: primary engine refused earlier; leaving this page to the backup",
+        );
+        return out;
+    }
     let Some(first) = token(&client).await else {
         crate::logging::warn("translator: no token");
         return out;
@@ -439,6 +477,11 @@ async fn translate_microsoft(texts: Vec<String>, to: &str) -> Vec<String> {
     }
 
     for group in batches(&texts) {
+        // The first refusal marks the engine as refused; the remaining batches would be
+        // rejected the same way, so stop here and let the backup engine take them.
+        if cooling_down() {
+            break;
+        }
         if group.len() == 1 {
             let only = &texts[group[0]];
             if let Some(text) = translate_one(&client, &first, only, to).await {
@@ -716,8 +759,19 @@ async fn translate_fallback(texts: Vec<String>, to: &str) -> Vec<String> {
 mod tests {
     use super::{
         fallback_answer, fallback_pieces, fallback_target, google_target, guess_source,
-        merge_missing, split_long, CHUNK, FALLBACK_QUERY_BYTES,
+        merge_missing, refused, split_long, CHUNK, FALLBACK_QUERY_BYTES,
     };
+
+    #[test]
+    fn a_refusal_puts_the_primary_engine_to_sleep() {
+        // Only a rejection of the caller as a whole is worth sitting out; a 400 or 429 can
+        // be about this one request.
+        assert!(refused(401));
+        assert!(refused(403));
+        assert!(!refused(400));
+        assert!(!refused(429));
+        assert!(!refused(500));
+    }
 
     #[test]
     fn the_secondary_engine_only_fills_the_slots_the_primary_left_empty() {
