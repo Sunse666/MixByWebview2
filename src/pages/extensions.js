@@ -2,6 +2,7 @@ import { setLanguage, t } from "../i18n.js";
 import { toast, withFeedback, setFeedbackText } from "./feedback.js";
 
 const invoke = withFeedback(window.__TAURI__.core.invoke);
+const { listen } = window.__TAURI__.event;
 
 /**
  * Runs a command that opens something outside the page, and says why when it cannot.
@@ -42,7 +43,7 @@ function navItem(glyph, label, active, page) {
 }
 
 async function boot() {
-  const settings = await invoke("settings_get").catch(() => null);
+  let settings = await invoke("settings_get").catch(() => null);
   setLanguage((settings && settings.language) || "en");
   setFeedbackText(t("Saved"), t("Could not save:"));
   document.title = t("Extensions");
@@ -69,17 +70,23 @@ async function boot() {
   restartBar.append(restartHint, restart);
   main.append(restartBar);
 
-  const live = (await invoke("extension_live_list").catch(() => [])) || [];
-  if (live.length) {
-    const head = document.createElement("h2");
-    head.textContent = t("Loaded by the browser");
-    head.style.margin = "0 0 10px";
-    main.append(head);
+  const liveHost = document.createElement("div");
+  const grid = document.createElement("div");
+  grid.className = "grid";
+  main.append(liveHost, grid);
+
+  const paintLive = (live) => {
+    liveHost.replaceChildren();
+    if (!live.length) return;
+    const liveHead = document.createElement("h2");
+    liveHead.textContent = t("Loaded by the browser");
+    liveHead.style.margin = "0 0 10px";
     const liveNote = document.createElement("div");
     liveNote.className = "card-note";
     liveNote.style.margin = "0 0 8px";
-    liveNote.textContent = t("What the browser actually loaded, built into it included; the switches are on the cards below");
-    main.append(liveNote);
+    liveNote.textContent = t(
+      "What the browser actually loaded, built into it included; the switches are on the cards below",
+    );
 
     const liveCard = document.createElement("div");
     liveCard.className = "card";
@@ -103,139 +110,158 @@ async function boot() {
       line.append(name, id, state);
       liveCard.append(line);
     }
-    main.append(liveCard);
-  }
+    liveHost.append(liveHead, liveNote, liveCard);
+  };
 
-  const grid = document.createElement("div");
-  grid.className = "grid";
-  main.append(grid);
+  /// Set before the first await so an older paint that resolves after a newer one is dropped
+  /// instead of putting a stale list back on screen.
+  let paintSeq = 0;
 
-  const list = (await invoke("ext_list").catch(() => [])) || [];
-  const loaded = list.filter((ext) => ext.status === "loaded" || ext.status === "off");
+  const paint = async () => {
+    const seq = ++paintSeq;
+    const [latest, live, list] = await Promise.all([
+      invoke("settings_get").catch(() => null),
+      invoke("extension_live_list").catch(() => []),
+      invoke("ext_list").catch(() => []),
+    ]);
+    if (seq !== paintSeq) return;
+    if (latest) settings = latest;
+    paintLive(live || []);
+    grid.replaceChildren();
 
-  if (!loaded.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty";
-    empty.textContent = t("No extensions loaded.");
-    main.append(empty);
-    return;
-  }
+    const loaded = (list || []).filter((ext) => ext.status === "loaded" || ext.status === "off");
 
-  let hidden = new Set(settings.hidden_extensions || []);
-  const disabledList = settings.disabled_extensions || [];
-
-  for (const ext of loaded) {
-    const card = document.createElement("div");
-    card.className = "card";
-    const note2 = document.createElement("div");
-    note2.className = "card-note";
-    note2.textContent = "";
-
-    const top = document.createElement("div");
-    top.className = "card-head";
-    if (ext.icon) {
-      const img = document.createElement("img");
-      img.src = ext.icon;
-      img.alt = "";
-      top.append(img);
-    }
-    const title = document.createElement("div");
-    title.className = "card-title";
-    title.textContent = ext.version ? ext.name + " " + ext.version : ext.name;
-    top.append(title);
-    card.append(top);
-
-    const note = document.createElement("div");
-    note.className = "card-note";
-    note.textContent = ext.description || t("No description");
-    card.append(note);
-
-    const meta = document.createElement("div");
-    meta.className = "card-note";
-    meta.textContent = "MV" + ext.manifest_version + " · " + ext.dir;
-    card.append(meta);
-
-    if (ext.permissions && ext.permissions.length) {
-      const perms = document.createElement("div");
-      perms.className = "card-note";
-      perms.textContent = t("Permissions") + ": " + ext.permissions.slice(0, 6).join(", ");
-      card.append(perms);
+    if (!loaded.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = t("No extensions loaded.");
+      grid.append(empty);
+      return;
     }
 
-    const actions = document.createElement("div");
-    actions.className = "card-actions";
+    const hidden = new Set((settings && settings.hidden_extensions) || []);
+    const disabledList = (settings && settings.disabled_extensions) || [];
 
-    const folder = document.createElement("button");
-    folder.className = "button";
-    folder.textContent = t("Open folder");
-    folder.addEventListener("click", () => acts("open_dir", { which: "extensions" }));
-    actions.append(folder);
+    for (const ext of loaded) {
+      const card = document.createElement("div");
+      card.className = "card";
+      const note2 = document.createElement("div");
+      note2.className = "card-note";
+      note2.textContent = "";
 
-    const spacer = document.createElement("div");
-    spacer.className = "spacer";
-    actions.append(spacer);
-
-    const bar = document.createElement("button");
-    bar.className = "button";
-    // Keyed on the copy name, with the display name still accepted for a list an older build
-    // wrote: two extensions may share a display name, and storing that made hiding one hide
-    // both - the same fault the disabled list had.
-    const myKeys = [ext.key, ext.name].filter(Boolean);
-    const isHidden = () => myKeys.some((one) => hidden.has(one));
-    const syncBar = () => {
-      bar.textContent = isHidden() ? t("Show in the toolbar") : t("Hide from the toolbar");
-    };
-    syncBar();
-    bar.addEventListener("click", async () => {
-      const next = new Set(hidden);
-      if (isHidden()) for (const one of myKeys) next.delete(one);
-      else next.add(ext.key || ext.name);
-      const saved = await invoke("settings_set", { patch: { hidden_extensions: [...next] } });
-      if (!saved) return;
-      // `hidden` is what isHidden() reads; without storing the new set here the label
-      // never flipped and a second click repeated the first one.
-      hidden = next;
-      syncBar();
-    });
-    actions.append(bar);
-
-    const norm = (value) => String(value || "").toLowerCase().replace(/\s+/g, "");
-    const liveEntry = live.find((item) => norm(item.name) === norm(ext.name))
-      || live.find((item) => norm(item.name).includes(norm(ext.name)))
-      || live.find((item) => norm(ext.name).includes(norm(item.name)) && norm(item.name).length > 3);
-    // The list stores the copy key for entries this build wrote and the display name for
-    // older ones; matching only the name showed a switched-off extension as enabled.
-    const enabledNow = !(disabledList || []).some((entry) => myKeys.includes(entry));
-    const toggle = document.createElement("button");
-    toggle.className = "switch";
-    toggle.setAttribute("role", "switch");
-    toggle.setAttribute("aria-checked", String(enabledNow));
-    toggle.title = t("Enabled");
-    toggle.addEventListener("click", async () => {
-      const on = toggle.getAttribute("aria-checked") === "true";
-      toggle.disabled = true;
-      // withFeedback turns a failed write into a resolved undefined, so a .catch here
-      // never ran: the switch flipped and claimed success while the toast said it failed.
-      // A successful extension_set answers null, which is not undefined.
-      const result = await invoke("extension_set", {
-        name: ext.name,
-        enabled: !on,
-        dir: ext.dir,
-      });
-      const done = result !== undefined;
-      toggle.disabled = false;
-      if (!done) {
-        note2.textContent = t("Could not save:");
-        return;
+      const top = document.createElement("div");
+      top.className = "card-head";
+      if (ext.icon) {
+        const img = document.createElement("img");
+        img.src = ext.icon;
+        img.alt = "";
+        top.append(img);
       }
-      toggle.setAttribute("aria-checked", String(!on));
-      note2.textContent = on ? t("Off after a restart") : t("On after a restart");
-    });
-    actions.append(toggle);
+      const title = document.createElement("div");
+      title.className = "card-title";
+      title.textContent = ext.version ? ext.name + " " + ext.version : ext.name;
+      top.append(title);
+      card.append(top);
 
-    card.append(note2, actions);
-    grid.append(card);
-  }
+      const note = document.createElement("div");
+      note.className = "card-note";
+      note.textContent = ext.description || t("No description");
+      card.append(note);
+
+      const meta = document.createElement("div");
+      meta.className = "card-note";
+      meta.textContent = "MV" + ext.manifest_version + " · " + ext.dir;
+      card.append(meta);
+
+      if (ext.permissions && ext.permissions.length) {
+        const perms = document.createElement("div");
+        perms.className = "card-note";
+        perms.textContent = t("Permissions") + ": " + ext.permissions.slice(0, 6).join(", ");
+        card.append(perms);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "card-actions";
+
+      const folder = document.createElement("button");
+      folder.className = "button";
+      folder.textContent = t("Open folder");
+      folder.addEventListener("click", () => acts("open_dir", { which: "extensions" }));
+      actions.append(folder);
+
+      const spacer = document.createElement("div");
+      spacer.className = "spacer";
+      actions.append(spacer);
+
+      const bar = document.createElement("button");
+      bar.className = "button";
+      // Keyed on the copy name, with the display name still accepted for a list an older build
+      // wrote: two extensions may share a display name, and storing that made hiding one hide
+      // both - the same fault the disabled list had.
+      const myKeys = [ext.key, ext.name].filter(Boolean);
+      const isHidden = () => myKeys.some((one) => hidden.has(one));
+      const syncBar = () => {
+        bar.textContent = isHidden() ? t("Show in the toolbar") : t("Hide from the toolbar");
+      };
+      syncBar();
+      bar.addEventListener("click", async () => {
+        const next = new Set(hidden);
+        if (isHidden()) for (const one of myKeys) next.delete(one);
+        else next.add(ext.key || ext.name);
+        const saved = await invoke("settings_set", { patch: { hidden_extensions: [...next] } });
+        if (!saved) return;
+        // `hidden` is what isHidden() reads; without storing the new set here the label
+        // never flipped and a second click repeated the first one.
+        hidden.clear();
+        for (const one of next) hidden.add(one);
+        syncBar();
+      });
+      actions.append(bar);
+
+      // The list stores the copy key for entries this build wrote and the display name for
+      // older ones; matching only the name showed a switched-off extension as enabled.
+      const enabledNow = !(disabledList || []).some((entry) => myKeys.includes(entry));
+      const toggle = document.createElement("button");
+      toggle.className = "switch";
+      toggle.setAttribute("role", "switch");
+      toggle.setAttribute("aria-checked", String(enabledNow));
+      toggle.title = t("Enabled");
+      toggle.addEventListener("click", async () => {
+        const on = toggle.getAttribute("aria-checked") === "true";
+        toggle.disabled = true;
+        // withFeedback turns a failed write into a resolved undefined, so a .catch here
+        // never ran: the switch flipped and claimed success while the toast said it failed.
+        // A successful extension_set answers null, which is not undefined.
+        const result = await invoke("extension_set", {
+          name: ext.name,
+          enabled: !on,
+          dir: ext.dir,
+        });
+        const done = result !== undefined;
+        toggle.disabled = false;
+        if (!done) {
+          note2.textContent = t("Could not save:");
+          return;
+        }
+        toggle.setAttribute("aria-checked", String(!on));
+        note2.textContent = on ? t("Off after a restart") : t("On after a restart");
+        // The bar starts hidden and nothing else turned it on, so the button that restarts
+        // the browser to apply the switch was never reachable from this page.
+        restartBar.hidden = false;
+      });
+      actions.append(toggle);
+
+      card.append(note2, actions);
+      grid.append(card);
+    }
+  };
+
+  await paint();
+  // The page is a tab of its own: a switch flipped in the overlay panel or on the settings
+  // page left it showing the state it was opened with.
+  const refresh = () => paint().catch(() => {});
+  await listen("settings:changed", refresh).catch(() => {});
+  await listen("ext:changed", refresh).catch(() => {});
 }
 
 boot();
