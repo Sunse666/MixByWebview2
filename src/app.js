@@ -1490,8 +1490,14 @@ function renderBookmarks(list) {
         const source = draggingBookmark;
         if (!source || source === bookmark.url) return;
         // The index is the page's position in the bookmark list, not in the bar: a folder
-        // stands for several entries, so the two do not line up any more.
-        act("bookmark_move", { from: source, to: items.indexOf(bookmark) });
+        // stands for several entries, so the two do not line up any more. The backend
+        // removes the dragged row before inserting, so a target below it sits one place
+        // earlier by then; taking that off lands the page where it was dropped instead of
+        // after the target.
+        const from = items.findIndex((item) => item.url === source);
+        const to = items.indexOf(bookmark);
+        if (from < 0 || to < 0) return;
+        act("bookmark_move", { from: source, to: from < to ? to - 1 : to });
       });
       return chip;
     }),
