@@ -241,7 +241,12 @@ function endDrag(event) {
     invoke("ui_log", { message: "sidebar resize: the grip let go before the settings arrived" }).catch(() => {});
     return;
   }
-  invoke("sidebar_resize", { width: widthAt(state, event), persist: true }).catch(() => {});
+  // The live resize frames stay silent, but the width that is written down is worth an
+  // error: a refused save used to leave the sidebar at a size it would not keep.
+  invoke("sidebar_resize", { width: widthAt(state, event), persist: true }).catch((error) => {
+    const detail = (error && (error.message || error.code)) || String(error);
+    toast(String(detail), true);
+  });
 }
 
 grip.addEventListener("pointerup", endDrag);

@@ -1,8 +1,14 @@
 import { setLanguage, t } from "../i18n.js";
-import { withFeedback, setFeedbackText } from "./feedback.js";
+import { toast, withFeedback, setFeedbackText } from "./feedback.js";
 import { addressFor } from "../address.js";
 
 const invoke = withFeedback(window.__TAURI__.core.invoke);
+
+/// Says why a navigation from the new tab page did not start instead of failing silently.
+const fails = (error) => {
+  const detail = (error && (error.message || error.code)) || String(error);
+  toast(String(detail), true);
+};
 
 const greeting = document.getElementById("greeting");
 const input = document.getElementById("q");
@@ -27,7 +33,7 @@ function hostOf(url) {
 function open(target, settings) {
   const value = target.trim();
   if (!value) return;
-  invoke("tab_navigate", { url: addressFor(value, settings) }).catch(() => {});
+  invoke("tab_navigate", { url: addressFor(value, settings) }).catch(fails);
 }
 
 async function boot() {
@@ -106,7 +112,9 @@ async function boot() {
       name.textContent = entry.host;
       tile.append(dot, name);
       tile.title = entry.host;
-      tile.addEventListener("click", () => invoke("tab_navigate", { url: entry.url }).catch(() => {}));
+      tile.addEventListener("click", () =>
+        invoke("tab_navigate", { url: entry.url }).catch(fails),
+      );
       return tile;
     }),
   );
