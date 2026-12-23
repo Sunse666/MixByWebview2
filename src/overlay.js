@@ -931,8 +931,16 @@ async function bootAppMenu() {
         item.append(icon, label, hint);
         item.addEventListener("click", async () => {
           const next = new Set(hidden);
-          if (next.has(ext.name)) next.delete(ext.name);
-          else next.add(ext.name);
+          // The same identity rule as the rest of the panel: a list this build wrote holds
+          // the copy key, an older one the display name. Removing only by name left an
+          // entry stored under ext.key in place, so clicking a hidden extension here could
+          // never bring it back.
+          if (next.has(ext.key) || next.has(ext.name)) {
+            next.delete(ext.key);
+            next.delete(ext.name);
+          } else {
+            next.add(ext.key || ext.name);
+          }
           // Re-read rather than guess: the set is only published once the write landed, so a
           // refused write leaves the checkbox where it was instead of showing a change that
           // will be gone on the next open.
