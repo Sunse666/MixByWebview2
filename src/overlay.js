@@ -1511,6 +1511,24 @@ async function bootDownloads() {
   list.className = "download-list";
   card.append(list);
 
+  // A refused action used to end in an empty catch, which on a bubble this small is
+  // indistinguishable from a dead button; the reason goes under the list where the panel
+  // already reports its own text, and stays up across the progress repaints.
+  const fail = document.createElement("div");
+  fail.className = "download-meta";
+  fail.style.padding = "0 6px";
+  fail.hidden = true;
+  card.append(fail);
+  const note = (error) => {
+    const detail = (error && (error.message || error.code)) || error;
+    fail.textContent = String(detail || "");
+    fail.hidden = false;
+  };
+  const clearNote = () => {
+    fail.hidden = true;
+  };
+  const actOn = (command, args) => invoke(command, args).then(clearNote, note);
+
   const foot = document.createElement("button");
   foot.className = "download-all";
   foot.textContent = t("Show all downloads");
@@ -1583,30 +1601,39 @@ async function bootDownloads() {
             ? t("Resume")
             : t("Pause");
         pause.addEventListener("click", () => {
-          invoke("download_pause", { id: task.id, paused: !task.paused }).catch(() => {});
+          actOn("download_pause", { id: task.id, paused: !task.paused });
         });
         const cancel = document.createElement("button");
         cancel.className = "download-action";
         cancel.textContent = t("Cancel");
         cancel.addEventListener("click", () => {
-          invoke("download_cancel", { id: task.id }).catch(() => {});
+          actOn("download_cancel", { id: task.id });
         });
         row.append(pause, cancel);
       } else {
         const open = document.createElement("button");
         open.className = "download-action";
         open.textContent = t("Open");
-        open.addEventListener("click", () => {
-          invoke("download_open", { id: task.id }).catch(() => {});
-          invoke("overlay_close").catch(() => {});
+        open.addEventListener("click", async () => {
+          // Only a file that really opened closes the bubble; a failure keeps it up and
+          // writes the reason under the list.
+          const opened = await invoke("download_open", { id: task.id }).then(
+            () => true,
+            (error) => {
+              note(error);
+              return false;
+            },
+          );
+          if (opened) invoke("overlay_close").catch(() => {});
         });
         row.append(open);
-        if (task.state === "failed" || task.state === "interrupted") {
+        // Interrupted rows already offer Resume above, so the retry row is only for failures.
+        if (task.state === "failed") {
           const retry = document.createElement("button");
           retry.className = "download-action";
           retry.textContent = t("Download again");
           retry.addEventListener("click", () => {
-            invoke("download_retry", { id: task.id }).catch(() => {});
+            actOn("download_retry", { id: task.id });
           });
           row.append(retry);
         }
