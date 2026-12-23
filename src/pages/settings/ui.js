@@ -46,12 +46,14 @@ export function switchEl(checked, onChange) {
     const was = button.getAttribute("aria-checked") === "true";
     const next = !was;
     button.setAttribute("aria-checked", String(next));
-    // A handler that reports `false` means the write did not happen, so the knob goes back
-    // instead of claiming a setting that was never stored.
+    // A handler reports `false` when the write did not happen, and one that returns the
+    // wrapped invoke's value gets `undefined` on failure (withFeedback swallows the error
+    // after its toast). Either way the knob goes back instead of claiming a setting that
+    // was never stored; every handler here resolves to a truthy value on success.
     const result = await Promise.resolve()
       .then(() => onChange(next))
       .catch(() => false);
-    if (result === false) button.setAttribute("aria-checked", String(was));
+    if (result === false || result === undefined) button.setAttribute("aria-checked", String(was));
   });
   return button;
 }

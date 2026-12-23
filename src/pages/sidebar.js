@@ -57,7 +57,13 @@ function empty(message) {
   return note;
 }
 
+/// Set before the first await so an older paint that resolves after a newer one is dropped
+/// instead of appending its rows to the panel the newer one drew.
+let paintSeq = 0;
+
 async function paint() {
+  const seq = ++paintSeq;
+  const stale = () => seq !== paintSeq;
   for (const button of tabs.children) {
     button.classList.toggle("on", button.dataset.view === current);
   }
@@ -68,6 +74,7 @@ async function paint() {
       invoke("bookmark_list").catch(() => []),
       invoke("favicon_map").catch(() => ({})),
     ]);
+    if (stale()) return;
     const list = items || [];
     const map = icons || {};
     if (!list.length) return body.append(empty(t("No bookmarks yet")));
@@ -84,6 +91,7 @@ async function paint() {
 
   if (current === "downloads") {
     const items = (await invoke("download_list").catch(() => [])) || [];
+    if (stale()) return;
     if (!items.length) return body.append(empty(t("No downloads")));
     for (const item of items) {
       const name = item.file_name || item.url || "";
@@ -99,10 +107,12 @@ async function paint() {
 
   if (current === "tabs") {
     const list = tabSnapshot || (await invoke("tab_list").catch(() => null));
+    if (stale()) return;
     return renderTabs(list);
   }
 
   const visits = (await invoke("history_list", { limit: 50 }).catch(() => [])) || [];
+  if (stale()) return;
   if (!visits.length) return body.append(empty(t("No history yet")));
   const seen = new Set();
   for (const visit of visits) {
@@ -210,6 +220,9 @@ function endDrag(event) {
   if (!drag) return;
   const state = drag;
   drag = null;
+  // A frame queued by the last move would otherwise run after the save and put the
+  // slightly earlier width back on screen, unsaved.
+  if (frame) cancelAnimationFrame(frame);
   frame = 0;
   document.body.classList.remove("resizing");
   if (!state.ready) {
@@ -225,6 +238,7 @@ grip.addEventListener("lostpointercapture", () => {
   if (!drag) return;
   invoke("ui_log", { message: "sidebar resize: the pointer was taken away (" + side + ")" }).catch(() => {});
   drag = null;
+  if (frame) cancelAnimationFrame(frame);
   frame = 0;
   document.body.classList.remove("resizing");
 });
