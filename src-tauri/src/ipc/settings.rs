@@ -4,9 +4,10 @@ use super::*;
 
 #[tauri::command]
 pub async fn theme_get(
-    _window: tauri::Window,
+    webview: tauri::Webview,
     state: State<'_, AppState>,
 ) -> Result<Theme, AppError> {
+    require_trusted(&webview)?;
     Ok(state.theme.read().clone())
 }
 
@@ -40,9 +41,10 @@ pub async fn theme_apply(
 #[tauri::command]
 pub async fn theme_revert(
     app: AppHandle,
-    _window: tauri::Window,
+    webview: tauri::Webview,
     state: State<'_, AppState>,
 ) -> Result<Theme, AppError> {
+    require_trusted(&webview)?;
     let baseline = {
         let value = state.baseline.read().clone();
         *state.theme.write() = value.clone();
@@ -56,18 +58,17 @@ fn broadcast_theme(app: &AppHandle, theme: &Theme) {
     let json = serde_json::to_string(theme).unwrap_or_else(|_| "{}".into());
     let script = format!("window.__mixApplyTheme && window.__mixApplyTheme({json})");
 
-    let mut labels = vec!["w1-chrome".to_string()];
-    for label in app
-        .state::<AppState>()
-        .windows
-        .overlay
+    // Every window has its own chrome strip. Only naming the primary window's strip meant
+    // a preview or a revert never reached the others; and the preview does not emit
+    // `theme:changed` (only a saved theme does), so those windows stayed on the old colours.
+    let state = app.state::<AppState>();
+    let mut labels: Vec<String> = state
+        .cores
         .read()
-        .values()
-        .cloned()
-        .collect::<Vec<_>>()
-    {
-        labels.push(label);
-    }
+        .keys()
+        .map(|window| format!("{window}-chrome"))
+        .collect();
+    labels.extend(state.windows.overlay.read().values().cloned());
 
     for label in labels {
         if let Some(webview) = app.get_webview(&label) {
@@ -331,7 +332,11 @@ pub async fn autostart_set(app: AppHandle, enabled: bool) -> Result<bool, AppErr
 
 /// Writes the current theme next to the settings so it can be shared.
 #[tauri::command]
-pub async fn theme_export(app: AppHandle, _window: tauri::Window) -> Result<String, AppError> {
+pub async fn theme_export(
+    app: AppHandle,
+    webview: tauri::Webview,
+) -> Result<String, AppError> {
+    require_trusted(&webview)?;
     let state = app.state::<AppState>();
     let theme = state.theme.read().clone();
     let path = state.dirs.user_data.join("theme-export.json");
