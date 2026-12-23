@@ -18,12 +18,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Actions are on v6 because v4 targets Node 20: the runners now force it onto Node 24
+  # and mark every run with a deprecation warning.
   # Seconds: the three lists no compiler can check for us.
   static:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: Command lists match main.rs
@@ -39,8 +41,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       # The version the checks were run with on the machine. clippy gains lints with every
