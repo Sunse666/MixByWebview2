@@ -26,7 +26,7 @@ export function row(title, detail, control) {
   const text = document.createElement("span");
   text.className = "title";
   text.textContent = t(title);
-  if (detail) text.title = detail;
+  if (detail) text.title = t(detail);
   line.append(text);
   if (control) line.append(control);
   return line;
