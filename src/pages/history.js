@@ -335,15 +335,17 @@ async function boot() {
     if (!row) return;
     const key = (row.dataset.url || "") + "|" + (row.dataset.at || "0");
 
-    selection.add(key);
     tombstones.add(key);
 
-    const entries = [...selection].map((item) => {
-      const [url, at] = item.split("|");
-      return [url, Number(at)];
-    });
-    const removed = await invoke("history_remove", { entries }).catch((error) => "error: " + String(error));
-
+    // Only the row whose cross was clicked: building this from `selection` deleted every
+    // other selected visit too while the list only removed the one row.
+    const entries = [[row.dataset.url || "", Number(row.dataset.at || "0")]];
+    const removed = await invoke("history_remove", { entries });
+    if (removed === undefined) {
+      // The failure is already on screen; leave the row where it is so it matches the file.
+      tombstones.delete(key);
+      return;
+    }
     selection.delete(key);
     visits = visits.filter((item) => keyOf(item) !== key);
     paintSites();
@@ -365,12 +367,16 @@ async function boot() {
   });
 
   removeSelected.addEventListener("click", async () => {
-    const entries = [...selection].map((item) => {
-      const [url, at] = item.split("|");
-      return [url, Number(at)];
-    });
+    const entries = visits
+      .filter((visit) => selection.has(keyOf(visit)))
+      .map((visit) => [visit.url, visit.at]);
+    if (!entries.length) return;
     for (const item of selection) tombstones.add(item);
-    await invoke("history_remove", { entries }).catch(() => {});
+    const removed = await invoke("history_remove", { entries });
+    if (removed === undefined) {
+      for (const item of selection) tombstones.delete(item);
+      return;
+    }
     visits = visits.filter((visit) => !selection.has(keyOf(visit)));
     selection.clear();
     paint();
