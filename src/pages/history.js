@@ -141,7 +141,10 @@ function rowFor(visit, repaint) {
   row.append(box, iconFor(visit), time, title, host, remove);
   row.addEventListener("click", (event) => {
     if (event.target === box || event.target === remove) return;
-    invoke("tab_navigate", { url: visit.url }).catch(() => {});
+    invoke("tab_navigate", { url: visit.url }).catch((error) => {
+      const detail = (error && (error.message || error.code)) || String(error);
+      toast(String(detail), true);
+    });
   });
   return row;
 }
@@ -303,7 +306,9 @@ async function boot() {
     if (!rows.length) {
       const empty = document.createElement("div");
       empty.className = "empty";
-      empty.textContent = t("Nothing recorded yet.");
+      // A search or a site chip that hides every recorded visit is not an empty history.
+      const filtered = Boolean(search.value.trim()) || Boolean(siteFilter);
+      empty.textContent = filtered ? t("No matches") : t("Nothing recorded yet.");
       list.append(empty);
       return;
     }
@@ -404,6 +409,9 @@ async function boot() {
     }
     visits = [];
     selection.clear();
+    // A chip left active after the clear would keep filtering the next visits with no chip
+    // on screen to turn it off.
+    siteFilter = "";
     // Otherwise "Load more" stays up until the next poll compares the old count with the
     // empty list.
     loaded = 0;
