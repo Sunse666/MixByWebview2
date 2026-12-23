@@ -1267,7 +1267,10 @@ async function renderToolbar(extensions) {
     } else {
       button.textContent = spec.glyph;
     }
-    button.addEventListener("click", () => spec.run(button).catch(() => {}));
+    // The button starts a deliberate action, so a refusal is shown rather than swallowed:
+    // a bookmark that cannot be saved and a zoom panel that cannot open both looked like a
+    // dead button before.
+    button.addEventListener("click", () => spec.run(button).catch((error) => showToast(String(error))));
     (spec.where === "inside" ? inner : outer).push(button);
   }
 
