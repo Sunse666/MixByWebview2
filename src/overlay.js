@@ -150,7 +150,7 @@ async function bootAppMenu() {
   menu.hidden = true;
   applyTheme(await invoke("theme_get").catch(() => null));
 
-  const close = () => invoke("overlay_close");
+  const close = () => invoke("overlay_close").catch(() => {});
   const info = (await invoke("app_info").catch(() => null)) || {};
 
   const clear = () => {
@@ -345,11 +345,16 @@ async function bootAppMenu() {
     placeSub();
     // A list is read from the history, which is a command: the panel is on screen with a
     // placeholder first and filled when the answer arrives, so hovering feels immediate.
-    if (build) Promise.resolve(build(panel)).then(() => {
-      if (openSub !== panel) return;
-      // Sized again now that the rows exist: the panel follows the taller of the two.
-      placeSub();
-    });
+    if (build) {
+      Promise.resolve()
+        .then(() => build(panel))
+        .then(() => {
+          if (openSub !== panel) return;
+          // Sized again now that the rows exist: the panel follows the taller of the two.
+          placeSub();
+        })
+        .catch((error) => report(`submenu build failed: ${error}`));
+    }
   };
 
   /// How tall the menu column needs to be, in its own right.
@@ -1597,8 +1602,12 @@ async function bootDownloads() {
   foot.className = "download-all";
   foot.textContent = t("Show all downloads");
   foot.addEventListener("click", () => {
-    invoke("tab_new", { url: "http://tauri.localhost/pages/downloads.html" }).catch(() => {});
-    invoke("overlay_close").catch(() => {});
+    // Only close when the tab really opened; a refused one keeps the bubble up with the
+    // reason under the list, like the other actions here.
+    invoke("tab_new", { url: "http://tauri.localhost/pages/downloads.html" }).then(
+      () => invoke("overlay_close").catch(() => {}),
+      (error) => note(error),
+    );
   });
   card.append(foot);
   menu.append(card);
