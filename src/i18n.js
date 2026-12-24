@@ -208,6 +208,9 @@ const DICT = {
     "Dev tools": "开发者工具",
     "These combos are used twice": "这些组合键被重复使用",
     "New tab page": "新标签页",
+    "New tabs open the built-in page": "新标签页显示内置页面",
+    "Turn off to open the start page; a custom address still wins":
+      "关闭后新标签打开启动页；自定义地址仍优先",
     "Show search box": "显示搜索框",
     "Show frequent sites": "显示常去网站",
     "Custom address": "自定义网址",

@@ -11,15 +11,21 @@ export function buildNewtab({ settings, invoke }) {
   newtabCard.className = "card";
   newtabCard.style.maxWidth = "720px";
 
-  const toggleRow = (label, value, key) => {
+  const toggleRow = (label, value, key, detail = "") => {
     const control = switchEl(value !== false, async (next) => {
       const saved = await invoke("settings_set", { patch: { [key]: next } }).catch(() => undefined);
       return saved !== undefined;
     });
-    return row(t(label), "", control);
+    return row(t(label), detail, control);
   };
 
   newtabCard.append(
+    toggleRow(
+      "New tabs open the built-in page",
+      settings.new_tab_page,
+      "new_tab_page",
+      "Turn off to open the start page; a custom address still wins",
+    ),
     toggleRow("Show search box", settings.newtab_show_search, "newtab_show_search"),
     toggleRow("Show frequent sites", settings.newtab_show_sites, "newtab_show_sites"),
   );
