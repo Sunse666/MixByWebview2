@@ -59,6 +59,16 @@ const walk = (dir) => {
   }
 };
 walk(src);
+// The injected script is JavaScript too, and some of its status text is translated by the
+// page through a variable ("no translatable text" and the like), so it is scanned for
+// literals alongside the pages.
+(function walkInjected(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkInjected(full);
+    else if (entry.name.endsWith(".js")) files.push(full);
+  }
+})(path.join(root, "src-tauri", "src", "injected"));
 // The Rust side holds strings the pages translate through a variable: translation status,
 // script injection timing, download state. Without them the report calls live entries dead.
 const rustFiles = [];
@@ -72,11 +82,219 @@ const rustFiles = [];
 
 const calls = new Map();
 const literals = new Set();
-const unescape = (value) => value.replace(/\\(.)/g, "$1");
+
+// Escapes are decoded so a key written with \u sequences still matches the dictionary.
+const escapeMap = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", "0": "\0" };
+const unescape = (value) =>
+  value.replace(/\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[\s\S])/g, (whole, body) => {
+    if (body.length === 5 && body[0] === "u") {
+      return String.fromCharCode(parseInt(body.slice(1), 16));
+    }
+    if (body.length === 3 && body[0] === "x") {
+      return String.fromCharCode(parseInt(body.slice(1), 16));
+    }
+    return Object.prototype.hasOwnProperty.call(escapeMap, body) ? escapeMap[body] : body;
+  });
+
+// Strings are collected with a small scanner rather than a quote regex: an apostrophe in a
+// comment used to open a single-quoted span that hid real strings for the rest of the file,
+// and a string inside a `${...}` template expression stayed part of the template text and
+// was never seen as a literal. The same pass blanks comments out of the code so a
+// `t("...")` inside one is not counted, and skips regex literals so a quote in `/"/` cannot
+// open a string.
+function scanJavaScript(text) {
+  const found = new Set();
+  const code = [];
+  const n = text.length;
+  let i = 0;
+
+  const skipLineComment = () => {
+    while (i < n && text[i] !== "\n") i += 1;
+  };
+  const skipBlockComment = () => {
+    i += 2;
+    while (i < n && !(text[i] === "*" && text[i + 1] === "/")) i += 1;
+    i = Math.min(n, i + 2);
+  };
+  const skipRegex = () => {
+    i += 1;
+    let inClass = false;
+    while (i < n) {
+      const c = text[i];
+      if (c === "\\") {
+        i += 2;
+        continue;
+      }
+      if (c === "[") inClass = true;
+      else if (c === "]") inClass = false;
+      else if (c === "/" && !inClass) {
+        i += 1;
+        break;
+      } else if (c === "\n") break;
+      i += 1;
+    }
+  };
+
+  // Reads a string literal whose opening quote is at i, adds its value and moves past it.
+  const readString = () => {
+    const quote = text[i];
+    i += 1;
+    let raw = "";
+    while (i < n && text[i] !== quote) {
+      if (text[i] === "\\" && i + 1 < n) {
+        raw += text[i] + text[i + 1];
+        i += 2;
+        continue;
+      }
+      if (text[i] === "\n") break;
+      raw += text[i];
+      i += 1;
+    }
+    if (i < n && text[i] === quote) i += 1;
+    found.add(unescape(raw));
+  };
+
+  // A template literal: each static chunk is a value of its own, and every `${...}`
+  // expression is scanned as code so a `t("label")` written inside one still counts.
+  const readTemplate = () => {
+    i += 1;
+    let chunk = "";
+    while (i < n) {
+      const c = text[i];
+      if (c === "\\" && i + 1 < n) {
+        chunk += c + text[i + 1];
+        i += 2;
+        continue;
+      }
+      if (c === "`") {
+        i += 1;
+        found.add(unescape(chunk));
+        return;
+      }
+      if (c === "$" && text[i + 1] === "{") {
+        found.add(unescape(chunk));
+        chunk = "";
+        i += 2;
+        scanExpression();
+        continue;
+      }
+      chunk += c;
+      i += 1;
+    }
+    found.add(unescape(chunk));
+  };
+
+  // Scans the inside of a `${...}` up to and including its closing brace.
+  const scanExpression = () => {
+    let depth = 1;
+    let prev = "";
+    while (i < n && depth > 0) {
+      const c = text[i];
+      if (c === "/" && text[i + 1] === "/") {
+        skipLineComment();
+        continue;
+      }
+      if (c === "/" && text[i + 1] === "*") {
+        skipBlockComment();
+        continue;
+      }
+      if (c === '"' || c === "'") {
+        readString();
+        prev = c;
+        continue;
+      }
+      if (c === "`") {
+        readTemplate();
+        prev = "`";
+        continue;
+      }
+      if (c === "/" && prev && "(=,:[!&|?{};+-*%<>~^".includes(prev)) {
+        skipRegex();
+        prev = "/";
+        continue;
+      }
+      if (c === "{") depth += 1;
+      else if (c === "}") {
+        depth -= 1;
+        i += 1;
+        continue;
+      }
+      if (!/\s/.test(c)) prev = c;
+      i += 1;
+    }
+  };
+
+  let prev = "";
+  while (i < n) {
+    const c = text[i];
+    if (c === "/" && text[i + 1] === "/") {
+      skipLineComment();
+      code.push(" ");
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "*") {
+      skipBlockComment();
+      code.push(" ");
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      const start = i;
+      readString();
+      code.push(text.slice(start, i));
+      prev = c;
+      continue;
+    }
+    if (c === "`") {
+      const start = i;
+      readTemplate();
+      code.push(text.slice(start, i));
+      prev = "`";
+      continue;
+    }
+    if (c === "/" && prev && "(=,:[!&|?{};+-*%<>~^".includes(prev)) {
+      const start = i;
+      skipRegex();
+      code.push(text.slice(start, i));
+      prev = "/";
+      continue;
+    }
+    code.push(c);
+    if (!/\s/.test(c)) prev = c;
+    i += 1;
+  }
+  return { code: code.join(""), literals: found };
+}
+
+// In HTML every quoted attribute value is a literal, and so is the text between tags: a
+// script reading `textContent` and handing it to t() names a key that appears in no quoted
+// string on the page.
+function scanHtml(text) {
+  const found = new Set();
+  for (const raw of text.match(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g) || []) {
+    found.add(unescape(raw.slice(1, -1)));
+  }
+  const withoutBlocks = text.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ");
+  for (const chunk of withoutBlocks.split(/<[^>]*>/)) {
+    for (const line of chunk.split(/\r?\n/)) {
+      const value = line.replace(/&[a-zA-Z#0-9]+;/g, " ").trim();
+      if (value) found.add(value);
+    }
+  }
+  return found;
+}
 
 for (const file of files) {
   if (file.endsWith(path.sep + "i18n.js")) continue;
-  const text = fs.readFileSync(file, "utf8");
+  const raw = fs.readFileSync(file, "utf8");
+  let text = raw;
+
+  if (file.endsWith(".html")) {
+    for (const value of scanHtml(raw)) literals.add(value);
+  } else {
+    const scanned = scanJavaScript(raw);
+    text = scanned.code;
+    for (const value of scanned.literals) literals.add(value);
+  }
 
   const re = /\bt\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')\s*\)/g;
   let match;
@@ -85,13 +303,6 @@ for (const file of files) {
     if (!key) continue;
     if (!calls.has(key)) calls.set(key, new Set());
     calls.get(key).add(path.relative(root, file));
-  }
-
-  // Every literal in the file, so a key passed around as data still counts. Escapes are
-  // decoded too: page titles and labels are often written with \u sequences.
-  const strings = text.match(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g) || [];
-  for (const raw of strings) {
-    literals.add(unescape(raw.slice(1, -1)));
   }
 
   // `switchRow("A label", "setting")` hands its label to `t()` as a variable, inside a helper
@@ -117,11 +328,91 @@ for (const file of files) {
   }
 }
 
+// Rust strings reach the pages through a variable as well. A quote regex cannot read a Rust
+// file: a char literal such as `Some('"')` puts a bare double quote between the real string
+// literals and every pairing after it shifts, which reported live error strings as unused.
+// This scanner understands comments, normal and raw strings, byte strings and char
+// literals versus lifetimes.
+function scanRust(text) {
+  const found = new Set();
+  const n = text.length;
+  let i = 0;
+
+  while (i < n) {
+    const c = text[i];
+    if (c === "/" && text[i + 1] === "/") {
+      while (i < n && text[i] !== "\n") i += 1;
+      continue;
+    }
+    if (c === "/" && text[i + 1] === "*") {
+      let depth = 1;
+      i += 2;
+      while (i < n && depth > 0) {
+        if (text[i] === "/" && text[i + 1] === "*") {
+          depth += 1;
+          i += 2;
+        } else if (text[i] === "*" && text[i + 1] === "/") {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      continue;
+    }
+    const rawOpen = /^(?:b?r)(#*)"/.exec(text.slice(i, i + 32));
+    if (rawOpen) {
+      const close = '"' + rawOpen[1];
+      const start = i + rawOpen[0].length;
+      const end = text.indexOf(close, start);
+      if (end < 0) break;
+      found.add(unescape(text.slice(start, end)));
+      i = end + close.length;
+      continue;
+    }
+    if ((c === "b" || c === "c") && text[i + 1] === '"') {
+      i += 1;
+      continue;
+    }
+    if (c === '"') {
+      let j = i + 1;
+      let value = "";
+      while (j < n && text[j] !== '"') {
+        if (text[j] === "\\" && j + 1 < n) {
+          value += text[j] + text[j + 1];
+          j += 2;
+          continue;
+        }
+        value += text[j];
+        j += 1;
+      }
+      found.add(unescape(value));
+      i = j + 1;
+      continue;
+    }
+    if (c === "'" || ((c === "b" || c === "c") && text[i + 1] === "'")) {
+      // A char literal closes one or two characters ahead; anything else after a tick is a
+      // lifetime, which carries no value.
+      if (c !== "'") i += 1;
+      if (text[i + 1] === "\\") {
+        let j = i + 2;
+        while (j < n && text[j] !== "'") j += 1;
+        i = j + 1;
+      } else if (i + 2 < n && text[i + 2] === "'") {
+        i += 3;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    i += 1;
+  }
+  return found;
+}
+
 for (const file of rustFiles) {
   const text = fs.readFileSync(file, "utf8");
-  for (const raw of text.match(/"((?:[^"\\]|\\.)*)"/g) || []) {
-    literals.add(unescape(raw.slice(1, -1)));
-  }
+  for (const value of scanRust(text)) literals.add(value);
 }
 
 const used = new Set([...calls.keys()].filter((key) => dict.has(key)));
@@ -143,12 +434,10 @@ if (missing.length) {
   console.log("no missing keys");
 }
 if (unused.length) {
-  // A hint, not a to-do list, and two attempts at pruning on it failed for different
-  // reasons: text can be translated through a variable whose value comes from Rust or from
-  // a data file (translation status, a userscript's @run-at, download state), and it can be
-  // a text node in html ("Allow" lives in overlay.html, not in a quoted string). A static
-  // scan cannot tell those from dead entries, and the dictionary is small enough that the
-  // wrong deletions cost more than the dead weight.
+  // A hint, not a to-do list. The scan sees string literals in the pages, the injected
+  // script, HTML text nodes and Rust sources, so a key left here is not written anywhere;
+  // it can still be reached if the value is assembled at runtime or comes from user data
+  // (a userscript's `@run-at`), which the scan cannot know about. Check before removing.
   console.log("dictionary entries no page mentions: " + unused.length + " (check before removing)");
   for (const key of unused) console.log('  "' + key + '"');
 }
