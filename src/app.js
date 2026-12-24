@@ -1138,14 +1138,19 @@ function renderTabs() {
 let translateOn = false;
 
 async function runTranslate() {
-  await invoke("translate_page_inplace").catch(() => {});
-  for (let attempt = 0; attempt < 40; attempt++) {
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    const [count, error] = await invoke("translate_status").catch(() => [0, null]);
-    if (error) return false;
-    if (count > 0) return true;
+  try {
+    await invoke("translate_page_inplace");
+    for (let attempt = 0; attempt < 40; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const [count, error] = await invoke("translate_status");
+      if (error) return false;
+      if (count > 0) return true;
+    }
+    return false;
+  } catch (failure) {
+    fail(failure);
+    return null;
   }
-  return false;
 }
 
 async function toggleTranslate() {
@@ -1153,17 +1158,25 @@ async function toggleTranslate() {
 
   const already = await invoke("translate_state").catch(() => false);
   if (already) {
-    await invoke("translate_restore").catch(() => {});
+    try {
+      await invoke("translate_restore");
+    } catch (failure) {
+      fail(failure);
+      return;
+    }
     translateOn = false;
     renderToolbar(currentExtensions);
     return;
   }
 
-  translateOn = await runTranslate();
-  if (!translateOn) {
+  let started = await runTranslate();
+  if (started === null) return;
+  if (!started) {
     await new Promise((resolve) => setTimeout(resolve, 700));
-    translateOn = await runTranslate();
+    started = await runTranslate();
+    if (started === null) return;
   }
+  translateOn = started;
   translateOn = await invoke("translate_state").catch(() => translateOn);
   renderToolbar(currentExtensions);
 }
