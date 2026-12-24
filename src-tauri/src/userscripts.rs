@@ -326,6 +326,14 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
       );
     }} catch (error) {{
       console.warn("[mix] userscript failed:", script.name, error);
+      // A page has no console the reader can open, so the reason goes to mix.log as well.
+      try {{
+        if (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) {{
+          window.__TAURI_INTERNALS__.invoke("ui_log", {{
+            message: "userscript failed: " + script.name + ": " + String((error && error.message) || error)
+          }}).catch(function () {{}});
+        }}
+      }} catch (ignored) {{}}
     }}
   }};
 
@@ -431,6 +439,13 @@ mod tests {
             !loader.contains("Switched Off"),
             "the disabled one must not be: {loader}"
         );
+    }
+
+    #[test]
+    fn a_script_failure_is_reported_to_the_log() {
+        let loader = loader_js(&[parse(SCRIPT).expect("parse")]);
+        assert!(loader.contains("userscript failed: "), "{loader}");
+        assert!(loader.contains("ui_log"), "{loader}");
     }
 
     #[test]
