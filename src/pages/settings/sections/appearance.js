@@ -7,7 +7,7 @@
 import { t } from "../../../i18n.js";
 import { toast } from "../../feedback.js";
 import { row, switchEl, themePreview } from "../ui.js";
-import { SIZE_PRESETS, ZOOM_LEVELS, TOOLBAR_CHOICES, DEFAULT_TOOLBAR } from "../tables.js";
+import { SIZE_PRESETS, MIN_SIZES, ZOOM_LEVELS, TOOLBAR_CHOICES, DEFAULT_TOOLBAR } from "../tables.js";
 
 export function buildAppearance({ settings, invoke }) {
   const save = async (patch) => {
@@ -163,6 +163,12 @@ export function buildAppearance({ settings, invoke }) {
     ]),
     String(settings.font_size ?? 0),
     (value) => save({ font_size: Number(value) }),
+  );
+
+  const minSizeSelect = choice(
+    MIN_SIZES.map((size) => [String(size), size === 0 ? "Off" : `${size} px`]),
+    String(settings.font_min_size ?? 0),
+    (value) => save({ font_min_size: Number(value) }),
   );
 
   // The fonts live behind one row: a name typed into a field is a decision made once and
@@ -326,6 +332,7 @@ export function buildAppearance({ settings, invoke }) {
     row(t("Show the tab preview image"), "", switchEl(Boolean(settings.live_thumbs), (on) => save({ live_thumbs: on }))),
     row(t("Show the tab's memory use"), "", switchEl(settings.thumb_show_memory !== false, (on) => save({ thumb_show_memory: on }))),
     row(t("Font size"), "", sizeSelect),
+    row(t("Minimum font size"), t("Stops pages from rendering text smaller than this"), minSizeSelect),
     row(t("Custom fonts"), "", fontToggle),
     fontPanel,
     row(t("Page zoom"), "", zoomSelect),
