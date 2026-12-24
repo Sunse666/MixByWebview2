@@ -352,6 +352,18 @@ main h2 {
   color: #ffb4ab;
 }
 
+/* A row worded as one sentence with a number box in it, like the bookmark hide
+   delay. It had no rule of its own, so it fell back to bare inline text whose
+   checkbox sat flush against the card edge, unlike the .entry rows above it. */
+.sentence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+}
+
 .row-inline {
   display: flex;
   align-items: center;
