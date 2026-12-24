@@ -1758,11 +1758,11 @@ function chromeMenu() {
 document.addEventListener("contextmenu", (event) => {
   event.preventDefault();
   const inField = event.target === urlInput || Boolean(event.target.closest("#url-wrap"));
-  invoke("chrome_menu", {
+  act("chrome_menu", {
     kind: inField ? "url" : "chrome",
     x: event.clientX,
     y: event.clientY,
-  }).catch(() => {});
+  });
 });
 
 document.addEventListener("mousedown", (event) => {
