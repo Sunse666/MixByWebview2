@@ -1,8 +1,28 @@
-// Startup: session restore and the start page.
+// Startup: autostart, session restore and the start page.
 import { t } from "../../../i18n.js";
+import { toast } from "../../feedback.js";
 import { row, toggle, switchEl } from "../ui.js";
 
 export function buildStartup({ settings, invoke }) {
+  // Autostart is not a setting of ours: it is the login registration the system keeps, so
+  // the switch is filled from the plugin instead of from `settings`. It stays disabled
+  // until that read answers; a failed read leaves it disabled rather than showing "off"
+  // and inviting a click that would just rewrite the registration.
+  const autostart = toggle(false, async (value) => {
+    const now = await invoke("autostart_set", { enabled: value });
+    return now !== undefined;
+  });
+  autostart.disabled = true;
+  invoke("autostart_get").then(
+    (enabled) => {
+      autostart.setAttribute("aria-checked", String(Boolean(enabled)));
+      autostart.disabled = false;
+    },
+    (error) => {
+      toast(t("Could not read:") + " " + String(error), true);
+    },
+  );
+
   const restoreRow = row(
     "Restore session",
     "Restore the last session on start",
@@ -47,6 +67,7 @@ export function buildStartup({ settings, invoke }) {
     else currentHome = homeUrl.value;
   });
   startCard.append(
+    row("Start Mix when the system starts", "", autostart),
     restoreRow,
     row("Start page", "Opened at launch", startUrl),
     row(t("Home address"), t("Opened by the home button; empty uses the start page"), homeUrl),

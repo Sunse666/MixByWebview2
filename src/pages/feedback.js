@@ -25,6 +25,7 @@ const WRITES = new Set([
   "extension_live_set",
   "extension_add",
   "extension_set",
+  "autostart_set",
   "bookmark_toggle",
   "script_set_enabled",
   "history_remove",
