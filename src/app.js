@@ -238,7 +238,7 @@ tabStrip.addEventListener(
       const index = tabs.findIndex((tab) => tab.id === selected);
       if (index >= 0 && tabs.length) {
         const next = (index + step + tabs.length * 8) % tabs.length;
-        invoke("tab_select", { id: tabs[next].id }).catch(() => {});
+        act("tab_select", { id: tabs[next].id });
       }
       return;
     }
@@ -565,15 +565,13 @@ function onDragEnd(event) {
       // The last tab of a window stays where it is: dragging it out would leave an
       // empty window behind, so the gesture is refused before it reaches the backend.
       if (tabs.length < 2) return;
-      invoke("tab_pop_out", { id: held.id, x: event.screenX, y: event.screenY }).catch((error) =>
-        invoke("ui_log", { message: "tab pop out failed: " + error }).catch(() => {}),
-      );
+      act("tab_pop_out", { id: held.id, x: event.screenX, y: event.screenY });
       return;
     }
     const slot = slotUnder(event.clientX);
     const current = tabs.findIndex((tab) => tab.id === held.id);
     const to = slotAfterRemoving(slot, current);
-    if (to !== current) invoke("tab_move", { id: held.id, to }).catch(() => {});
+    if (to !== current) act("tab_move", { id: held.id, to });
     return;
   }
   if (under.dataset.group) {
@@ -595,11 +593,7 @@ function onDragEnd(event) {
   invoke("ui_log", {
     message: `tab drag: ${held.id} -> ${target} at ${to}`,
   }).catch(() => {});
-  if (to !== current) {
-    invoke("tab_move", { id: held.id, to }).catch((error) =>
-      invoke("ui_log", { message: "tab drag failed: " + error }).catch(() => {}),
-    );
-  }
+  if (to !== current) act("tab_move", { id: held.id, to });
 }
 
 document.addEventListener("mousemove", onDragMove);
@@ -613,7 +607,7 @@ document.addEventListener("mouseup", onDragEnd);
 /// in a tab they are not looking at; the first is what the icon looks like it does.
 function audioClick(id) {
   if ((settings.tab_audio_click || "mute") === "activate") {
-    if (id !== selected) invoke("tab_select", { id }).catch(() => {});
+    if (id !== selected) act("tab_select", { id });
     return;
   }
   act("tab_mute", { id, muted: !Boolean(tabById(id).muted) });
@@ -932,7 +926,7 @@ function watchHoverActivate() {
       hoverActivateId = null;
       // Confirmed once more at the moment it fires: the pointer may have left, or the tab may
       // have gone, during the wait.
-      if (target && target !== selected) invoke("tab_select", { id: target }).catch(() => {});
+      if (target && target !== selected) act("tab_select", { id: target });
     }, delay);
   };
 
@@ -1371,7 +1365,7 @@ function renderBookmarks(list) {
         chip.title = (group.members || []).join("\n");
         chip.addEventListener("click", () => {
           const first = (group.members || [])[0];
-          if (first) invoke("tab_select", { id: first }).catch(() => {});
+          if (first) act("tab_select", { id: first });
         });
         return chip;
       })
@@ -1618,12 +1612,15 @@ function showToast(text) {
  *
  * Silent callers keep using `.catch(() => {})`; this is for the deliberate actions.
  */
+function fail(error) {
+  const reason = (error && (error.message || error.code)) || String(error);
+  report(`action failed: ${reason}`);
+  showToast(`${t("That did not work")}: ${t(reason) || reason}`);
+  return undefined;
+}
+
 function act(command, args) {
-  return invoke(command, args).catch((error) => {
-    const reason = (error && (error.message || error.code)) || String(error);
-    showToast(`${t("That did not work")}: ${t(reason) || reason}`);
-    return undefined;
-  });
+  return invoke(command, args).catch(fail);
 }
 
 window.__mixTranslateFailed = (message) => {
