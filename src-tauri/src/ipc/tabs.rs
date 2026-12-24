@@ -349,13 +349,12 @@ pub async fn tab_close(
     }
 
     // Where the selection lands, and what an empty strip means. `tab_close_to` is the
-    // setting the row offers; `tab_close_goes_left` is the older boolean and is still what a
-    // file written before it carries, so "auto" falls back to it.
-    let (close_to, go_left, next_url, last_close) = {
+    // setting the row offers; older files asked for a side with a boolean instead, which
+    // `Settings::sanitize` folds into it on the way in.
+    let (close_to, next_url, last_close) = {
         let settings = state.settings.read();
         (
             settings.tab_close_to.clone(),
-            settings.tab_close_goes_left,
             settings.start_url.clone(),
             settings.tab_last_close.clone(),
         )
@@ -392,16 +391,14 @@ pub async fn tab_close(
             let pick = |index: usize| core.tabs.get(index).map(|tab| tab.id.clone());
             core.selected = match closed_at {
                 Some(index) => match close_to.as_str() {
-                    "left" => index.checked_sub(1).and_then(pick).or_else(|| pick(0)),
+                    // "auto" keeps the left-first choice older builds used by default.
+                    "left" | "auto" => index.checked_sub(1).and_then(pick).or_else(|| pick(0)),
                     "right" => pick(index).or_else(|| index.checked_sub(1).and_then(pick)),
                     "last_used" => previous
                         .clone()
                         .filter(|entry| core.tabs.iter().any(|tab| &tab.id == entry))
                         .or_else(|| pick(index))
                         .or_else(|| index.checked_sub(1).and_then(pick)),
-                    // "auto" is the browser's own rule, and the older boolean picks a side
-                    // for the case where it matters.
-                    _ if go_left => index.checked_sub(1).and_then(pick).or_else(|| pick(0)),
                     _ => pick(index).or_else(|| index.checked_sub(1).and_then(pick)),
                 },
                 None => None,

@@ -85,13 +85,13 @@ class El {
 
 const SETTINGS = {
   language: "en", start_url: "https://example.com", home_url: "", restore_session: true,
-  show_bookmarks: false, toolbar: ["translate", "zoom", "bookmark", "extensions", "downloads"],
+  bookmark_bar_mode: "never", toolbar: ["translate", "zoom", "bookmark", "extensions", "downloads"],
   font_family: "", font_mono: "", font_size: 0, font_min_size: 0, default_zoom: 1,
   search_engine: "baidu", custom_search: "", theme_mode: "dark", memory_saver: true,
   max_live_tabs: 12, keep_alive_hosts: "", mark_suspended: true, gestures: true,
   gesture_trail: true, gesture_color: "#4c8dff", gesture_width: 3, gesture_threshold: 34,
   gesture_map: {}, gesture_blocked: "", super_drag: true, drag_hint: true, drag_threshold: 28,
-  drag_map: {}, tab_double_click_close: true, tab_show_close: true, tab_close_goes_left: true,
+  drag_map: {}, tab_double_click_close: true, tab_show_close: true,
   newtab_show_search: true, newtab_show_sites: true, newtab_url: "", newtab_tiles: 12,
   newtab_columns: 6, newtab_radius: 50, shortcuts: {}, hidden_extensions: [], disabled_extensions: [],
 };

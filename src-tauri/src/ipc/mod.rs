@@ -500,7 +500,12 @@ pub fn chrome_height(app: &AppHandle) -> f64 {
             if (MIN_CHROME_H..=MAX_CHROME_H).contains(&settings.chrome_height) {
                 return settings.chrome_height;
             }
-            crate::window::CHROME_H + if settings.show_bookmarks { 30.0 } else { 0.0 }
+            crate::window::CHROME_H
+                + if settings.bookmark_bar_mode != "never" {
+                    30.0
+                } else {
+                    0.0
+                }
         }
         None => crate::window::CHROME_H,
     }

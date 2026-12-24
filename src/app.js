@@ -27,7 +27,7 @@ window.addEventListener("unhandledrejection", (event) =>
 let tabs = [];
 let groups = [];
 let dragging = null;
-let settings = { show_bookmarks: false };
+let settings = { bookmark_bar_mode: "never" };
 let draggingBookmark = null;
 let selected = null;
 let hidePill = null;
@@ -1353,7 +1353,7 @@ function renderBookmarks(list) {
   // shows it while the address bar has the keyboard, which is when a reader is reaching for
   // something to open; the strip is told to refit either way because the row is part of the
   // chrome height.
-  const mode = settings.bookmark_bar_mode || (settings.show_bookmarks ? "always" : "never");
+  const mode = settings.bookmark_bar_mode || "never";
   const reveals = mode === "address" && urlEditActive;
   // Three ways for the row to be out: the setting keeps it there, the address bar has the
   // keyboard and the setting says so, or the pointer reached the left edge and it slid out.

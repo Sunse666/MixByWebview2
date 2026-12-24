@@ -33,9 +33,9 @@ if (!/function fitStrip\(\)/.test(source)) {
 //
 // Matched as "an assignment to bar.hidden followed at some point by a fitStrip() call in
 // the same function", rather than as the exact line the first version of this check saw:
-// the condition grew a second setting (`bookmark_bar_mode` can hide the row while
-// `show_bookmarks` is true) and a check that fails when the expression changes is testing
-// the spelling, not the order it was written to protect.
+// the condition grew from one boolean to `bookmark_bar_mode` with three answers, and a
+// check that fails when the expression changes is testing the spelling, not the order it
+// was written to protect.
 const hides = source.indexOf("bar.hidden =");
 const fits = source.indexOf("fitStrip();", hides);
 if (hides < 0 || fits < 0) {

@@ -118,11 +118,13 @@ pub struct Settings {
     pub restore_session: bool,
     /// Height the chrome page last reported.
     pub chrome_height: f64,
-    /// Adds a bookmarks row under the address bar, which also grows the chrome.
+    /// The older spelling of "always" for the bookmarks bar. Only read from files written
+    /// before `bookmark_bar_mode`; [`sanitize`](Self::sanitize) folds it and never writes it
+    /// back.
+    #[serde(skip_serializing)]
     pub show_bookmarks: bool,
     /// How the bar appears: "always", "never" or "address" (while the address bar has the
-    /// keyboard). `show_bookmarks` is kept as the "always" answer for files written before
-    /// this existed; `sanitize` folds the two together.
+    /// keyboard).
     #[serde(default = "default_bar_mode")]
     pub bookmark_bar_mode: String,
     /// Width of one column of the bookmarks menu, and the most a bar button may grow to.
@@ -231,7 +233,10 @@ pub struct Settings {
     pub tab_double_click_close: bool,
     /// Show the close button on each tab.
     pub tab_show_close: bool,
-    /// After closing, activate the tab to the left instead of the right.
+    /// The older boolean for which neighbor to activate after closing. Only read from files
+    /// written before `tab_close_to`; `sanitize` folds it into that setting and never writes
+    /// it back.
+    #[serde(skip_serializing)]
     pub tab_close_goes_left: bool,
     /// A right click on a tab closes it; holding Shift still opens the tab menu.
     #[serde(default)]
@@ -584,10 +589,9 @@ impl Settings {
         self.sidebar_width =
             finite(self.sidebar_width, default_sidebar_width()).clamp(180.0, 640.0);
 
-        // The two spellings of "is the bar shown": `show_bookmarks` predates `bookmark_bar_mode`
-        // and is still what the older files carry, so a file with only the old field is read
-        // as "always" and a file with only the new one sets the old one for the callers that
-        // still ask it. After this the two never disagree.
+        // `show_bookmarks` predates `bookmark_bar_mode` and is only read from old files: a
+        // file whose old switch was on and that carries no mode meant "always". Folding it
+        // here and never writing it back leaves one stored spelling of the setting.
         self.bookmark_bar_mode = match self.bookmark_bar_mode.as_str() {
             "always" | "never" | "address" => self.bookmark_bar_mode.clone(),
             _ => default_bar_mode(),
@@ -595,7 +599,6 @@ impl Settings {
         if self.show_bookmarks && self.bookmark_bar_mode == "never" {
             self.bookmark_bar_mode = "always".to_string();
         }
-        self.show_bookmarks = self.bookmark_bar_mode != "never";
         self.bookmark_column_width =
             finite(self.bookmark_column_width, default_bookmark_column()).clamp(120.0, 400.0);
         self.bookmark_button_width =
@@ -734,6 +737,12 @@ impl Settings {
             &["auto", "left", "right", "last_used"],
             default_close_to,
         );
+        // `tab_close_goes_left` predates `tab_close_to`; with "auto" it chose a side outright,
+        // so a legacy file saying "right" becomes that setting once and the field is never
+        // written again. "auto" on its own keeps the left-first rule.
+        if self.tab_close_to == "auto" && !self.tab_close_goes_left {
+            self.tab_close_to = "right".to_string();
+        }
         self.tab_last_close = one_of(
             &self.tab_last_close,
             &["new_tab", "close_window", "nothing"],
@@ -996,6 +1005,47 @@ mod tests {
         );
         let settings = Settings::load(&file);
         assert_eq!(settings.disabled_extensions, vec!["Some Name".to_string()]);
+    }
+
+    #[test]
+    fn a_legacy_bookmark_switch_is_folded_into_the_mode() {
+        let file = write(
+            "mix-settings-old-bar",
+            r#"{"schema_version":1,"show_bookmarks":true}"#,
+        );
+        let settings = Settings::load(&file);
+        assert_eq!(settings.bookmark_bar_mode, "always");
+        let stored = serde_json::to_string(&settings).unwrap();
+        assert!(!stored.contains("show_bookmarks"));
+        assert!(stored.contains("\"bookmark_bar_mode\":\"always\""));
+        let off = write(
+            "mix-settings-old-bar-off",
+            r#"{"schema_version":1,"show_bookmarks":false}"#,
+        );
+        assert_eq!(Settings::load(&off).bookmark_bar_mode, "never");
+    }
+
+    #[test]
+    fn a_legacy_close_side_boolean_is_folded_into_tab_close_to() {
+        let file = write(
+            "mix-settings-old-close",
+            r#"{"schema_version":1,"tab_close_goes_left":false}"#,
+        );
+        let settings = Settings::load(&file);
+        assert_eq!(settings.tab_close_to, "right");
+        let stored = serde_json::to_string(&settings).unwrap();
+        assert!(!stored.contains("tab_close_goes_left"));
+        let left = write(
+            "mix-settings-old-close-left",
+            r#"{"schema_version":1,"tab_close_goes_left":true}"#,
+        );
+        assert_eq!(Settings::load(&left).tab_close_to, "auto");
+        // A file that already names the new setting keeps it.
+        let explicit = write(
+            "mix-settings-new-close",
+            r#"{"schema_version":1,"tab_close_goes_left":false,"tab_close_to":"left"}"#,
+        );
+        assert_eq!(Settings::load(&explicit).tab_close_to, "left");
     }
 
     #[test]
