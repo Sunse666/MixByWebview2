@@ -4,6 +4,19 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{webview::DownloadEvent, Emitter, Manager, Webview};
 
+/// Where downloads are saved: the folder chosen in settings, or the default under UserData.
+pub fn dir(state: &AppState) -> PathBuf {
+    state
+        .settings
+        .read()
+        .download_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state.dirs.downloads.clone())
+}
+
 /// What a download is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -182,11 +195,14 @@ pub mod ops {
 
     /// Attaches the handler that keeps a handle on every download this page starts.
     pub fn watch(webview: &tauri::Webview) {
-        let Some(state) = webview.app_handle().try_state::<crate::ipc::AppState>() else {
+        if webview
+            .app_handle()
+            .try_state::<crate::ipc::AppState>()
+            .is_none()
+        {
             return;
-        };
+        }
         let app = webview.app_handle().clone();
-        let downloads = state.dirs.downloads.clone();
         let label = webview.label().to_string();
         let _ = webview.with_webview(move |platform| unsafe {
             let controller = platform.controller();
@@ -194,7 +210,6 @@ pub mod ops {
                 return;
             };
             let app = app.clone();
-            let downloads = downloads.clone();
             let label = label.clone();
             let handler = DownloadStartingEventHandler::create(Box::new(move |_sender, args| {
                 let Some(args) = args else {
@@ -211,7 +226,11 @@ pub mod ops {
                     return Ok(());
                 };
                 let suggested = suggested_name(&args);
-                let target = crate::downloads::target_for(&downloads, &url, &suggested);
+                let base = app
+                    .try_state::<crate::ipc::AppState>()
+                    .map(|state| crate::downloads::dir(&state))
+                    .unwrap_or_default();
+                let target = crate::downloads::target_for(&base, &url, &suggested);
                 // The work starts on a thread of its own rather than here: this handler
                 // runs on the WebView2 thread, and collecting the cookies asks that same
                 // thread a question - which it could not answer while it was in here.
@@ -354,7 +373,7 @@ pub fn handle(webview: Webview, event: DownloadEvent<'_>) -> bool {
                 .and_then(|name| name.to_str())
                 .unwrap_or_default()
                 .to_string();
-            let target = target_for(&state.dirs.downloads, url.as_str(), &suggested);
+            let target = target_for(&dir(&state), url.as_str(), &suggested);
             *destination = target.clone();
             if owns_the_row {
                 record(&app, Some(url.as_str()), Some(&target), "started");

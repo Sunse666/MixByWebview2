@@ -138,7 +138,7 @@ pub async fn shortcut(
             }
         }
         "downloads" => {
-            if let Err(err) = reveal(&app.state::<AppState>().dirs.downloads) {
+            if let Err(err) = reveal(&crate::downloads::dir(&app.state::<AppState>())) {
                 crate::logging::warn(&format!("cannot open downloads: {err}"));
             }
         }

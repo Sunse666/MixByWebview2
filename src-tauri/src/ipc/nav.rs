@@ -611,7 +611,7 @@ pub async fn page_ready(
         title
     };
     let target = crate::downloads::target_for(
-        &state.dirs.downloads,
+        &crate::downloads::dir(&state),
         &page_url,
         &format!("{suggested}.html"),
     );

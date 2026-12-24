@@ -463,7 +463,8 @@ pub async fn tab_screenshot(
         ));
     };
     let name = format!("Mix-shot-{}.png", crate::library::now());
-    let target = crate::downloads::target_for(&state.dirs.downloads, "mix://screenshot", &name);
+    let target =
+        crate::downloads::target_for(&crate::downloads::dir(&state), "mix://screenshot", &name);
     crate::paths::write_atomic(&target, &bytes)?;
     crate::downloads::record_done(&app, "mix://screenshot", &target);
     crate::logging::info(&format!("screenshot {}", target.display()));

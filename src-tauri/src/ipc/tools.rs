@@ -1014,17 +1014,17 @@ pub async fn open_dir(
 ) -> Result<(), AppError> {
     require_trusted(&webview)?;
     let dirs = &state.dirs;
-    let path = match which.as_str() {
-        "userdata" => &dirs.user_data,
-        "crx" => &dirs.crx,
-        "scripts" => &dirs.scripts,
-        "logs" => &dirs.logs,
-        "downloads" => &dirs.downloads,
-        "diag" => &dirs.diag,
-        "root" => &dirs.root,
+    let path: std::path::PathBuf = match which.as_str() {
+        "userdata" => dirs.user_data.clone(),
+        "crx" => dirs.crx.clone(),
+        "scripts" => dirs.scripts.clone(),
+        "logs" => dirs.logs.clone(),
+        "downloads" => crate::downloads::dir(&state),
+        "diag" => dirs.diag.clone(),
+        "root" => dirs.root.clone(),
         other => return Err(AppError::new("bad_dir", other)),
     };
-    reveal(path)?;
+    reveal(&path)?;
     Ok(())
 }
 
@@ -1278,7 +1278,7 @@ pub async fn bili_download(
         title: part.clone(),
     });
     let name = crate::bili::file_name(&title, part.as_ref(), index);
-    let target = crate::bili::destination(&state.dirs.downloads, &name);
+    let target = crate::bili::destination(&crate::downloads::dir(&state), &name);
     let id = crate::downloads::start_with_engine_from(
         &app,
         &picked.url,
@@ -1393,7 +1393,7 @@ pub(crate) async fn save_url(
     }
 
     let suggested = file_name.unwrap_or_default();
-    let target = crate::downloads::target_for(&state.dirs.downloads, &url, &suggested);
+    let target = crate::downloads::target_for(&crate::downloads::dir(state), &url, &suggested);
 
     // Streamed to the temporary file `write_atomic` would have used, for the same reason it
     // uses one: a transfer that fails or runs past the limit must not leave a truncated file

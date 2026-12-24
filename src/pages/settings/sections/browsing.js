@@ -4,6 +4,7 @@
 // window says when it takes the whole screen, how much the system is allowed to decide, and
 // finally which programs a page may hand a link to.
 import { t } from "../../../i18n.js";
+import { toast } from "../../feedback.js";
 import { row, switchEl, selectField } from "../ui.js";
 
 // The codes both engines accept, with "zh" kept as the stored default: it is what settings
@@ -219,6 +220,63 @@ export function buildBrowsing({ settings, invoke }) {
   sitesBlock.append(siteList, addRow);
   paintSites();
 
+  // --- downloads folder ----------------------------------------------------
+  // Not written through settings_set: a path comes from the folder dialog, so the command
+  // that opens it is also the one that stores it. The note shows the folder in use, chosen
+  // or the default under UserData.
+  const downloadsNote = document.createElement("span");
+  downloadsNote.className = "card-note";
+  downloadsNote.style.overflowWrap = "anywhere";
+  downloadsNote.style.maxWidth = "320px";
+
+  let customFolder = Boolean(settings.download_dir);
+
+  const chooseFolder = document.createElement("button");
+  chooseFolder.className = "button";
+  chooseFolder.textContent = t("Choose folder");
+  chooseFolder.addEventListener("click", async () => {
+    const chosen = await invoke("download_dir_choose").catch((error) => {
+      toast(t("Could not save:") + " " + String(error), true);
+      return undefined;
+    });
+    // `undefined` is a failed call and `null` a cancelled dialog: only a path changes the row.
+    if (!chosen) return;
+    customFolder = true;
+    settings.download_dir = chosen;
+    downloadsNote.textContent = String(chosen);
+    resetFolder.disabled = false;
+  });
+
+  const resetFolder = document.createElement("button");
+  resetFolder.className = "button";
+  resetFolder.textContent = t("Use default");
+  resetFolder.disabled = !customFolder;
+  resetFolder.addEventListener("click", async () => {
+    const folder = await invoke("download_dir_reset").catch((error) => {
+      toast(t("Could not save:") + " " + String(error), true);
+      return null;
+    });
+    if (folder === null) return;
+    customFolder = false;
+    settings.download_dir = null;
+    downloadsNote.textContent = String(folder);
+    resetFolder.disabled = true;
+  });
+
+  const downloadsActions = document.createElement("div");
+  downloadsActions.className = "row-inline";
+  downloadsActions.style.flexWrap = "wrap";
+  downloadsActions.append(downloadsNote, chooseFolder, resetFolder);
+
+  invoke("download_dir_get").then(
+    (folder) => {
+      downloadsNote.textContent = String(folder);
+    },
+    (error) => {
+      toast(t("Could not read:") + " " + String(error), true);
+    },
+  );
+
   card.append(
     switchRow("Autoscroll with the middle button", "autoscroll"),
     // Not offered as a switch. Pasting on a middle click needs the clipboard read from inside
@@ -286,6 +344,7 @@ export function buildBrowsing({ settings, invoke }) {
       t("Separated by a comma, a semicolon or a space"),
     ),
     schemesBlock,
+    row(t("Downloads folder"), t("Where downloaded files are saved"), downloadsActions),
   );
 
   return [head, card];

@@ -161,7 +161,8 @@ pub async fn sidebar_resize(
 /// Fields the ui may not write: they belong to the app, not to a setting.
 ///
 /// The chrome strip measures its own height, and a reset request is a one-shot instruction the
-/// app clears itself. `download_dir` is a path and comes from a file dialog. The field that
+/// app clears itself. `download_dir` is a path chosen through the folder dialog and written by
+/// `download_dir_choose`, never pasted in as a plain setting. The field that
 /// used to be here for extension state is gone: it was written on every switch and never read,
 /// so nothing depended on it.
 const PROTECTED: [&str; 4] = [
@@ -334,6 +335,58 @@ pub async fn autostart_set(
         .map_err(|err| AppError::new("autostart", err.to_string()))?;
     crate::logging::info(&format!("autostart -> {now}"));
     Ok(now)
+}
+
+/// The folder downloads are saved to right now, chosen or default.
+#[tauri::command]
+pub async fn download_dir_get(
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    require_trusted(&webview)?;
+    Ok(crate::downloads::dir(&state).display().to_string())
+}
+
+/// Asks for a folder and stores it as the download location. Cancelling leaves it unchanged.
+#[tauri::command]
+pub async fn download_dir_choose(
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, AppError> {
+    require_trusted(&webview)?;
+    let Some(folder) = rfd::FileDialog::new()
+        .set_directory(crate::downloads::dir(&state))
+        .pick_folder()
+    else {
+        return Ok(None);
+    };
+    let chosen = folder.display().to_string();
+    let snapshot = {
+        let mut settings = state.settings.write();
+        settings.download_dir = Some(chosen.clone());
+        settings.clone()
+    };
+    snapshot.save(&state.dirs.settings_file)?;
+    crate::logging::info(&format!("downloads folder -> {chosen}"));
+    Ok(Some(chosen))
+}
+
+/// Goes back to the default folder under UserData and reports where that is.
+#[tauri::command]
+pub async fn download_dir_reset(
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    require_trusted(&webview)?;
+    let snapshot = {
+        let mut settings = state.settings.write();
+        settings.download_dir = None;
+        settings.clone()
+    };
+    snapshot.save(&state.dirs.settings_file)?;
+    let dir = crate::downloads::dir(&state).display().to_string();
+    crate::logging::info(&format!("downloads folder reset -> {dir}"));
+    Ok(dir)
 }
 
 /// Writes the current theme next to the settings so it can be shared.

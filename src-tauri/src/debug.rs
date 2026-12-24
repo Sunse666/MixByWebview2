@@ -344,7 +344,10 @@ fn queue_test(app: &tauri::AppHandle) {
         if handle.try_state::<AppState>().is_none() {
             return;
         }
-        let dir = crate::paths::AppDirs::resolve().downloads;
+        let dir = handle
+            .try_state::<AppState>()
+            .map(|state| crate::downloads::dir(&state))
+            .unwrap_or_else(|| crate::paths::AppDirs::resolve().downloads);
         let mut ids = Vec::new();
         for index in 0..count {
             let path = dir.join(format!("mix-queue-{index}.bin"));
@@ -695,7 +698,7 @@ fn retry_credentials_test(app: &tauri::AppHandle) {
             crate::logging::warn("retry test: no tab was opened");
             return;
         }
-        let dir = crate::paths::AppDirs::resolve().downloads;
+        let dir = crate::downloads::dir(&state);
         let path = dir.join("mix-retry-test.bin");
         let _ = std::fs::remove_file(&path);
 

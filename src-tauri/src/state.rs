@@ -351,6 +351,8 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub thumb_show_memory: bool,
     pub max_live_tabs: usize,
+    /// A folder the reader chose for downloads; None uses the one under UserData.
+    #[serde(default)]
     pub download_dir: Option<String>,
     /// Draw the tab groups in the bookmarks bar as well as in the strip.
     #[serde(default)]
@@ -748,6 +750,12 @@ impl Settings {
             default_middle_strip,
         );
 
+        self.download_dir = self
+            .download_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty())
+            .map(str::to_string);
         self.custom_search = self.custom_search.trim().to_string();
         self.newtab_url = self.newtab_url.trim().to_string();
         self.newtab_tiles = self.newtab_tiles.clamp(1, 40);
@@ -906,6 +914,22 @@ mod tests {
         assert_eq!(settings.tab_scroll_speed, 12);
         // Zero is the off position and is not a duration; anything else is a wait.
         assert_eq!(settings.tab_hover_activate, 100);
+    }
+
+    #[test]
+    fn a_blank_download_folder_falls_back_to_the_default() {
+        let mut settings = Settings {
+            download_dir: Some("  C:////Picked  ".into()),
+            ..Settings::default()
+        };
+        settings.sanitize();
+        assert_eq!(settings.download_dir.as_deref(), Some("C:////Picked"));
+        let mut blank = Settings {
+            download_dir: Some("   ".into()),
+            ..Settings::default()
+        };
+        blank.sanitize();
+        assert_eq!(blank.download_dir, None);
     }
 
     #[test]
