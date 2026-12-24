@@ -209,17 +209,16 @@ grip.addEventListener("pointerdown", (event) => {
   document.body.classList.add("resizing");
   drag = { x: event.screenX, width: 0, dir: 1, from: 0, moves: 0, ready: false };
   const current = drag;
-  invoke("settings_get")
-    .then((settings) => {
-      if (!settings || drag !== current) return;
-      side = settings.sidebar === "right" ? "right" : "left";
-      placeGrip();
-      current.width = settings.sidebar_width || 260;
-      current.from = current.width;
-      current.dir = side === "right" ? -1 : 1;
-      current.ready = true;
-    })
-    .catch(() => {});
+  act(async () => {
+    const settings = await invoke("settings_get");
+    if (!settings || drag !== current) return;
+    side = settings.sidebar === "right" ? "right" : "left";
+    placeGrip();
+    current.width = settings.sidebar_width || 260;
+    current.from = current.width;
+    current.dir = side === "right" ? -1 : 1;
+    current.ready = true;
+  });
 });
 
 grip.addEventListener("pointermove", (event) => {
