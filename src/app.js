@@ -1660,14 +1660,15 @@ window.__mixUrlAction = (action) => {
     urlInput.dispatchEvent(new Event("input"));
   };
   if (action === "cut") {
-    invoke("clipboard_write", { text: selection }).catch(() => {});
-    place("");
+    invoke("clipboard_write", { text: selection })
+      .then(() => place(""))
+      .catch(fail);
   } else if (action === "copy") {
-    invoke("clipboard_write", { text: selection }).catch(() => {});
+    invoke("clipboard_write", { text: selection }).catch(fail);
   } else if (action === "paste") {
     invoke("clipboard_read")
       .then((text) => place(text || ""))
-      .catch(() => {});
+      .catch(fail);
   } else if (action === "select-all") {
     urlInput.select();
   }
@@ -1722,17 +1723,18 @@ function urlEditMenu() {
     {
       label: "Cut",
       disabled: !selection,
-      run: () => {
-        navigator.clipboard.writeText(selection).catch(() => {});
-        place("");
-      },
+      run: () =>
+        navigator.clipboard
+          .writeText(selection)
+          .then(() => place(""))
+          .catch(fail),
     },
     {
       label: "Copy",
       disabled: !selection,
-      run: () => navigator.clipboard.writeText(selection).catch(() => {}),
+      run: () => navigator.clipboard.writeText(selection).catch(fail),
     },
-    { label: "Paste", run: () => read().then(place).catch(() => {}) },
+    { label: "Paste", run: () => read().then(place).catch(fail) },
     "-",
     {
       label: "Select all",
@@ -2189,10 +2191,17 @@ async function boot() {
     } else if (key === "copy" || key === "cut") {
       const selected = urlInput.value.slice(start, end);
       if (selected) {
-        invoke("clipboard_write", { text: selected }).catch(() => {});
         if (key === "cut") {
-          urlInput.setRangeText("", start, end, "end");
-          urlInput.dispatchEvent(new Event("input"));
+          // Only drop the selected text once the copy went through; a refused write
+          // used to clear the field and leave nothing on the clipboard.
+          invoke("clipboard_write", { text: selected })
+            .then(() => {
+              urlInput.setRangeText("", start, end, "end");
+              urlInput.dispatchEvent(new Event("input"));
+            })
+            .catch(fail);
+        } else {
+          invoke("clipboard_write", { text: selected }).catch(fail);
         }
       }
     } else if (key === "paste") {
@@ -2200,7 +2209,7 @@ async function boot() {
         .then((text) => {
           if (text) urlInsert(String(text).replace(/[\r\n]+/g, " "));
         })
-        .catch(() => {});
+        .catch(fail);
     }
   };
 
