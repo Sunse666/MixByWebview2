@@ -1825,8 +1825,20 @@ async function bootThumb() {
   const card = document.createElement("div");
   card.className = "thumb-card" + (data.image ? " with-image" : "");
   card.addEventListener("click", () => {
-    invoke("tab_select", { id }).catch(() => {});
-    invoke("overlay_close").catch(() => {});
+    // Close only after the switch went through: a refused switch used to take the card
+    // away with nothing changed in front of the reader.
+    invoke("tab_select", { id }).then(
+      () => invoke("overlay_close").catch(() => {}),
+      (error) => {
+        const reason = (error && (error.message || error.code)) || String(error);
+        report(`thumb select failed: ${reason}`);
+        card.querySelector(".thumb-failed")?.remove();
+        const note = document.createElement("div");
+        note.className = "thumb-note thumb-failed";
+        note.textContent = `${t("That did not work")}: ${t(reason) || reason}`;
+        card.append(note);
+      },
+    );
   });
 
   const frame = document.createElement("div");
