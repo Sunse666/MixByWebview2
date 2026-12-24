@@ -264,7 +264,7 @@ fn add_tree(
 pub async fn backup_import(
     webview: tauri::Webview,
     state: State<'_, AppState>,
-) -> Result<String, AppError> {
+) -> Result<usize, AppError> {
     require_trusted(&webview)?;
     let Some(source) = rfd::FileDialog::new()
         .add_filter("zip", &["zip"])
@@ -317,7 +317,7 @@ pub async fn backup_import(
         "backup restored: {} ({restored} files)",
         source.display()
     ));
-    Ok(format!("{restored} files"))
+    Ok(restored)
 }
 
 /// Makes Mix a candidate default browser, then opens the Windows picker.

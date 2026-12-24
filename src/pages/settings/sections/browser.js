@@ -3,6 +3,21 @@ import { t } from "../../../i18n.js";
 import { toast } from "../../feedback.js";
 import { row, toggle, switchEl } from "../ui.js";
 
+/**
+ * The backend names proxy modes with short tokens ("system", "off", "manual …"); the
+ * dictionary spells them out so the settings page never shows a raw token.
+ */
+function proxyWords(label) {
+  const text = String(label || "");
+  if (text === "system") return t("Follow the system proxy");
+  if (text === "off") return t("Connect directly");
+  if (text === "manual" || text.startsWith("manual ")) {
+    const server = text.slice("manual".length).trim();
+    return server ? t("Manual") + " " + server : t("Manual");
+  }
+  return text;
+}
+
 export function buildBrowser({ settings, invoke }) {
   const browserHead = document.createElement("h2");
   browserHead.textContent = t("Default browser");
@@ -111,9 +126,11 @@ export function buildBrowser({ settings, invoke }) {
     const info = (await invoke("proxy_state").catch(() => null)) || null;
     if (!info) return;
     actions.hidden = !info.pending;
+    const applied = proxyWords(info.applied);
+    const configured = proxyWords(info.configured);
     stateRow.textContent = info.pending
-      ? t("In use") + ": " + info.applied + " \u2192 " + t("restart to apply") + " " + info.configured
-      : t("In use") + ": " + info.applied;
+      ? t("In use") + ": " + applied + " \u2192 " + t("restart to apply") + " " + configured
+      : t("In use") + ": " + applied;
   }
 
   proxyCard.append(

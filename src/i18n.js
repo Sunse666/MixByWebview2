@@ -162,6 +162,7 @@ const DICT = {
     "Export profile": "导出配置",
     "Import profile": "导入配置",
     "Restored": "已恢复",
+    "{n} files": "{n} 个文件",
     "View source": "查看网页源代码",
     "Save page as...": "另存为…",
     "QR code for this page": "为此页面创建二维码",

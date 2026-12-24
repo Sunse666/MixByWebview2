@@ -31,8 +31,9 @@ export function buildBackup({ settings, invoke }) {
   importButton.textContent = t("Import profile");
   importButton.addEventListener("click", async () => {
     try {
-      const result = await invoke("backup_import");
-      backupNote.textContent = t("Restored") + ": " + String(result) + " — " + t("restart to apply");
+      const count = await invoke("backup_import");
+      backupNote.textContent =
+        t("Restored") + ": " + t("{n} files").replace("{n}", String(count)) + " — " + t("restart to apply");
     } catch (error) {
       // A failed import used to print "Restored: error: ..." under the buttons, which reads
       // like the profile was replaced.
