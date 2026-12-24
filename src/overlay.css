@@ -92,6 +92,17 @@ label {
   gap: 8px;
 }
 
+/* The startup checkboxes in the theme panel are words beside a box, not the
+   three-column label a swatch or slider sits in. This rule was dropped when the
+   file was reorganised, which left them laid out on the label grid. */
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.toggle input { accent-color: var(--accent); }
+
 input[type="color"] {
   width: 100%;
   height: 26px;
