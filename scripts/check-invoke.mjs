@@ -34,7 +34,9 @@ const mentioned = new Set();
 const scripts = [...walk(join(root, "src")), ...walk(join(root, "src-tauri/src/injected"))];
 for (const file of scripts) {
   const source = readFileSync(file, "utf8");
-  for (const match of source.matchAll(/invoke\(\s*"([a-z0-9_]+)"/g)) {
+  // `act` and `acts` are the frontend's error-reporting wrappers around invoke(); a command
+  // reached through them is still a call that has to exist and match its parameters.
+  for (const match of source.matchAll(/\b(?:invoke|acts?)\(\s*"([a-z0-9_]+)"/g)) {
     const name = match[1];
     if (!called.has(name)) called.set(name, new Set());
     called.get(name).add(file.replace(/\\/g, "/").slice(root.length + 1));

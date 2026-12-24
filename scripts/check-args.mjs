@@ -58,7 +58,9 @@ function callSites() {
   for (const file of files) {
     const source = readFileSync(file, "utf8");
     const label = file.replace(/\\/g, "/").slice(root.length + 1);
-    for (const match of source.matchAll(/invoke\(\s*"([a-z0-9_]+)"\s*(,\s*\{)?/g)) {
+    // `act` / `acts` are wrappers around invoke() that report failures; their literal
+    // command and argument object are checked the same way as a direct invoke().
+    for (const match of source.matchAll(/\b(?:invoke|acts?)\(\s*"([a-z0-9_]+)"\s*(,\s*\{)?/g)) {
       const [, name, opens] = match;
       if (!opens) continue;
       // Walk the object literal to its closing brace, so nested objects stay together.
