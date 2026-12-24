@@ -314,7 +314,7 @@ for (const id of ["titlebar", "addressbar", "bookmarks"]) {
 function closeOtherTabs() {
   const others = tabs.filter((tab) => tab.id !== selected).length;
   if (others < 2) {
-    invoke("shortcut", { action: "close_other_tabs" }).catch(() => {});
+    act("shortcut", { action: "close_other_tabs" });
     return;
   }
   if (settings.tab_close_warn) {
@@ -323,7 +323,7 @@ function closeOtherTabs() {
     );
     if (!asked) return;
   }
-  invoke("shortcut", { action: "close_other_tabs" }).catch(() => {});
+  act("shortcut", { action: "close_other_tabs" });
 }
 
 
@@ -340,7 +340,7 @@ tabStrip.addEventListener("auxclick", (event) => {
     case "nothing":
       break;
     default:
-      invoke("tab_new", { url: null }).catch(() => {});
+      act("tab_new", { url: null });
   }
 });
 
@@ -372,10 +372,10 @@ function openBy(kind, url, fallback = "foreground") {
   const where = settings[kind] || fallback;
   if (!url) return;
   if (where === "current") {
-    invoke("tab_navigate", { url }).catch(() => {});
+    act("tab_navigate", { url });
     return;
   }
-  invoke("tab_new", { url, background: where === "background" }).catch(() => {});
+  act("tab_new", { url, background: where === "background" });
 }
 
 /// The tab as it is now: handlers outlive several updates.
@@ -395,13 +395,12 @@ function openGroupMenu(group, x, y) {
   groupMenuOpen = true;
   groupMenuUntil = Date.now() + 8000;
   closeThumb();
-  invoke("overlay_open_at", {
+  act("overlay_open_at", {
     kind: "group_menu&id=" + group.id,
     x: Math.round(x - 12),
     y: Math.round(y),
-  }).catch(() => {});
+  });
 }
-
 /** A closed group takes one slot in the strip, the way Edge shows them. */
 function groupChip(group) {
   const el = document.createElement("div");
@@ -835,12 +834,12 @@ function wireTab(el, id) {
     if (event.target.closest("button")) return;
     clearTimeout(hoverThumb);
     hoverSeq += 1;
-    invoke("tab_select", { id });
+    act("tab_select", { id });
   });
   el.addEventListener("dblclick", (event) => {
     if (settings.tab_double_click_close === false) return;
     event.preventDefault();
-    invoke("tab_close", { id }).catch(() => {});
+    act("tab_close", { id });
   });
   el.addEventListener("auxclick", (event) => {
     if (event.button !== 1) return;
@@ -855,16 +854,16 @@ function wireTab(el, id) {
         // request to look at it, which is what selecting it does.
         const tab = tabById(id);
         if (tab.id === selected) {
-          invoke("tab_nav", { action: "reload" }).catch(() => {});
+          act("tab_nav", { action: "reload" });
         } else if (tab.id) {
-          invoke("tab_select", { id }).then(() => invoke("tab_nav", { action: "reload" })).catch(() => {});
+          act("tab_select", { id }).then(() => act("tab_nav", { action: "reload" }));
         }
         break;
       }
       case "nothing":
         break;
       default:
-        invoke("tab_close", { id }).catch(() => {});
+        act("tab_close", { id });
     }
   });
   el.addEventListener("contextmenu", (event) => {
@@ -876,13 +875,13 @@ function wireTab(el, id) {
     const pinned = tabById(id).pinned;
     if (settings.tab_right_click_close && !event.shiftKey) {
       if (pinned && settings.tab_pinned_menu_only) {
-        invoke("tab_menu", { id, x: event.clientX, y: event.clientY }).catch(() => {});
+        act("tab_menu", { id, x: event.clientX, y: event.clientY });
         return;
       }
-      invoke("tab_close", { id }).catch(() => {});
+      act("tab_close", { id });
       return;
     }
-    invoke("tab_menu", { id, x: event.clientX, y: event.clientY }).catch(() => {});
+    act("tab_menu", { id, x: event.clientX, y: event.clientY });
   });
   el.addEventListener("mousedown", (event) => {
     if (event.button !== 0 || event.target.closest("button")) return;
@@ -1175,7 +1174,7 @@ async function toggleTranslate() {
 function openSearchPanel(kind) {
   const width = 560;
   const x = Math.max(8, Math.round((window.innerWidth - width) / 2));
-  invoke("overlay_open_at", { kind, x, y: 64 }).catch(() => {});
+  act("overlay_open_at", { kind, x, y: 64 });
 }
 
 function openPalette() {
@@ -1413,7 +1412,7 @@ function renderBookmarks(list) {
         button.addEventListener("click", (event) => {
           const box = button.getBoundingClientRect();
           const where = settings.open_bookmark || "foreground";
-          invoke("overlay_open_at", {
+          act("overlay_open_at", {
             kind:
               "bookmark_menu&folder=" +
               encodeURIComponent(entry.folder) +
@@ -1421,7 +1420,7 @@ function renderBookmarks(list) {
               encodeURIComponent(where),
             x: Math.round(box.left),
             y: Math.round(box.bottom + 2),
-          }).catch(() => {});
+          });
           event.stopPropagation();
         });
         // A folder has no address of its own, so the middle click opens every page in it -
@@ -1431,7 +1430,7 @@ function renderBookmarks(list) {
           event.preventDefault();
           if (settings.bookmark_folder_middle_click === false) return;
           for (const mark of entry.members) {
-            invoke("tab_new", { url: mark.url, background: true }).catch(() => {});
+            act("tab_new", { url: mark.url, background: true });
           }
         });
         return button;
@@ -1903,10 +1902,10 @@ async function boot() {
       settings.tab_reuse_blank !== false &&
       (!here.id || /\/pages\/newtab\.html(?:[?#]|$)/.test(here.url || ""));
     if (blank && here.id) {
-      invoke("tab_navigate", { url }).catch(() => {});
+      act("tab_navigate", { url });
       return;
     }
-    invoke("tab_new", { url }).catch(() => {});
+    act("tab_new", { url });
   });
   await listen("url:commit", () => {
     const text = urlInput.value;
@@ -2223,11 +2222,11 @@ async function boot() {
 
   downloadPill.addEventListener("click", () => {
     const box = downloadPill.getBoundingClientRect();
-    invoke("overlay_open_at", {
+    act("overlay_open_at", {
       kind: "downloads",
       x: Math.round(Math.min(box.left, window.innerWidth - 370)),
       y: Math.round(box.bottom + 4),
-    }).catch(() => {});
+    });
   });
 
   document.getElementById("theme-btn").addEventListener("click", () => act("overlay_toggle", { kind: "app_menu" }));
@@ -2261,7 +2260,7 @@ async function boot() {
     });
   document.getElementById("tab-new").addEventListener("click", () => {
     report("ui new tab clicked page=" + PAGE + " own=" + (window.__mixWindow || windowTag()));
-    invoke("tab_new", {}).catch(() => {});
+    act("tab_new", {});
   });
 
   document.addEventListener(
@@ -2271,7 +2270,7 @@ async function boot() {
       if (!button || !event.ctrlKey) return;
       event.preventDefault();
       event.stopPropagation();
-      invoke("tab_screenshot", { full: true }).catch(() => {});
+      act("tab_screenshot", { full: true });
     },
     true,
   );
