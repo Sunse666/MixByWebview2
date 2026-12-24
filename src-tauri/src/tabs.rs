@@ -87,6 +87,50 @@ fn shortcut_prefix() -> String {
 }
 /// Reports what a press lands on, for the diagnose command.
 pub const DRAG_PROBE: &str = include_str!("injected/drag_probe.js");
+/// Words the injected scripts draw in the page, in the interface language.
+///
+/// The player bar and the super-drag notices live in the page, which cannot reach
+/// `i18n.js`; a button labelled in English on a Chinese interface is the kind of detail
+/// that reads as unfinished. The words travel with the config script, so switching the
+/// language applies to pages loaded afterwards. `{name}`-style slots are filled in the page.
+fn page_words(language: &str) -> serde_json::Value {
+    if language == "zh" {
+        serde_json::json!({
+            "pip": "画中画",
+            "speed": "速度",
+            "mute": "静音",
+            "save": "保存视频文件",
+            "noAddress": "这个视频没有可保存的地址。",
+            "streamed": "这个视频分段播放，没有单个文件可保存。",
+            "saving": "正在保存 {name}…",
+            "saved": "已保存到下载目录。",
+            "couldNotSave": "保存失败：{detail}",
+            "working": "正在解析地址…",
+            "downloading": "正在下载到 {target}…",
+            "downloadsFolder": "下载目录",
+            "dragNoBridge": "超级拖拽无法连接到浏览器",
+            "dragFailed": "超级拖拽失败：{command}",
+        })
+    } else {
+        serde_json::json!({
+            "pip": "Picture-in-picture",
+            "speed": "Speed",
+            "mute": "Mute",
+            "save": "Save the video file",
+            "noAddress": "This video has no address to save.",
+            "streamed": "This video is streamed in pieces, so there is no single file to save.",
+            "saving": "Saving {name}…",
+            "saved": "Saved to the downloads folder.",
+            "couldNotSave": "Could not save: {detail}",
+            "working": "Working out the address…",
+            "downloading": "Downloading to {target}…",
+            "downloadsFolder": "the downloads folder",
+            "dragNoBridge": "super drag: no bridge",
+            "dragFailed": "super drag failed: {command}",
+        })
+    }
+}
+
 /// Pushes everything the page init scripts copy at creation time.
 pub fn apply_settings(dirs: &AppDirs, settings: &crate::state::Settings) {
     let config = serde_json::json!({
@@ -127,14 +171,7 @@ pub fn apply_settings(dirs: &AppDirs, settings: &crate::state::Settings) {
         "revealDelay": settings.bookmark_reveal_delay,
         "pipButton": settings.video_pip_button,
         "videoKeys": settings.video_keys,
-        // The page draws the button, so the words in its tooltip come from here: the injected
-        // script cannot reach `i18n.js`, and a button labelled in English on a Chinese
-        // interface is the kind of detail that reads as unfinished.
-        "pipLabel": if settings.language == "zh" {
-            "画中画"
-        } else {
-            "Picture-in-picture"
-        },
+        "words": page_words(&settings.language),
     });
     *BROWSING.write() = Some(serde_json::to_string(&browsing).unwrap_or_else(|_| "{}".to_string()));
 }
@@ -747,7 +784,7 @@ pub(crate) fn insertion_point(
 
 #[cfg(test)]
 mod tests {
-    use super::{foreign_scheme, insertion_point, proxy_label, scheme_allowed, Tab};
+    use super::{foreign_scheme, insertion_point, page_words, proxy_label, scheme_allowed, Tab};
     use crate::ipc::TabGroup;
 
     /// A tab with nothing but an id: the only field the placement question looks at.
@@ -907,6 +944,45 @@ mod tests {
         assert_eq!(proxy_label("manual", ""), "system");
         assert_eq!(proxy_label("manual", "   "), "system");
         assert_eq!(proxy_label("system", "127.0.0.1:1"), "system");
+    }
+
+    #[test]
+    fn the_page_words_exist_in_both_languages_and_keep_their_slots() {
+        let slots = [
+            ("saving", "{name}"),
+            ("couldNotSave", "{detail}"),
+            ("downloading", "{target}"),
+            ("dragFailed", "{command}"),
+        ];
+        for language in ["en", "zh"] {
+            let words = page_words(language);
+            for key in [
+                "pip",
+                "speed",
+                "mute",
+                "save",
+                "noAddress",
+                "streamed",
+                "saving",
+                "saved",
+                "couldNotSave",
+                "working",
+                "downloading",
+                "downloadsFolder",
+                "dragNoBridge",
+                "dragFailed",
+            ] {
+                let word = words.get(key).and_then(|value| value.as_str());
+                assert!(
+                    word.is_some_and(|text| !text.is_empty()),
+                    "{language} is missing {key}"
+                );
+            }
+            for (key, slot) in slots {
+                let word = words[key].as_str().unwrap_or_default();
+                assert!(word.contains(slot), "{language} loses {slot} in {key}");
+            }
+        }
     }
 
     #[test]

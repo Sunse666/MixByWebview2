@@ -450,7 +450,12 @@
   var tauri = window.__TAURI_INTERNALS__;
   if (!tauri || !tauri.invoke) return;
 
-  var LABEL = cfg.pipLabel || "Picture-in-picture";
+  // The page cannot reach `i18n.js`; the words come with `__mixBrowsing`.
+  var WORDS = cfg.words || {};
+  var word = function (key, fallback) {
+    return WORDS[key] || fallback;
+  };
+  var LABEL = word("pip", "Picture-in-picture");
   var BAR_ID = "__mix-player";
   var RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
@@ -549,7 +554,7 @@
     );
     if (!canPip) pip.style.display = "none";
 
-    rateButton = label("1x", "Speed");
+    rateButton = label("1x", word("speed", "Speed"));
     rateButton.style.minWidth = "34px";
     rateButton.addEventListener(
       "click",
@@ -561,7 +566,7 @@
       true,
     );
 
-    var quiet = label("\u266a", "Mute");
+    var quiet = label("\u266a", word("mute", "Mute"));
     quiet.addEventListener(
       "click",
       function (event) {
@@ -576,7 +581,7 @@
 
     // Only offered for a plain file. A segmented stream answers one segment, which is not the
     // video, and a row that produced a file that will not play would be worse than no row.
-    var save = label("\u2b07", "Save the video file");
+    var save = label("\u2b07", word("save", "Save the video file"));
     save.addEventListener(
       "click",
       function (event) {
@@ -669,7 +674,7 @@
     if (!video) return;
     var src = video.currentSrc || video.src || "";
     if (!src) {
-      notify("This video has no address to save.");
+      notify(word("noAddress", "This video has no address to save."));
       return;
     }
     // A page that assembles its own stream gives it a `blob:` address, and that address
@@ -685,19 +690,19 @@
         saveBili();
         return;
       }
-      notify("This video is streamed in pieces, so there is no single file to save.");
+      notify(word("streamed", "This video is streamed in pieces, so there is no single file to save."));
       say("save refused: blob or inline source");
       return;
     }
     var name = (src.split("/").pop() || "video").split("?")[0];
-    notify("Saving " + name + "\u2026");
+    notify(word("saving", "Saving {name}\u2026").replace("{name}", name));
     tauri.invoke("video_download", { url: src, fileName: name }).then(
       function () {
-        notify("Saved to the downloads folder.");
+        notify(word("saved", "Saved to the downloads folder."));
       },
       function (error) {
         var detail = (error && (error.message || error.code)) || String(error);
-        notify("Could not save: " + detail);
+        notify(word("couldNotSave", "Could not save: {detail}").replace("{detail}", detail));
         say("save video failed: " + detail);
       },
     );
@@ -716,14 +721,14 @@
   /// those. Nothing is passed but "the tab I am", so a page cannot ask for a video it is not
   /// showing.
   var saveBili = function () {
-    notify("Working out the address\u2026");
+    notify(word("working", "Working out the address\u2026"));
     tauri.invoke("bili_download", {}).then(
       function (target) {
-        notify("Downloading to " + (target || "the downloads folder") + "\u2026");
+        notify(word("downloading", "Downloading to {target}\u2026").replace("{target}", target || word("downloadsFolder", "the downloads folder")));
       },
       function (error) {
         var detail = (error && (error.message || error.code)) || String(error);
-        notify("Could not save: " + detail);
+        notify(word("couldNotSave", "Could not save: {detail}").replace("{detail}", detail));
         say("bili save failed: " + detail);
       },
     );
@@ -1477,6 +1482,10 @@
   if (window.__mixSuperDrag === false) return;
 
   var cfg = window.__mixDragConfig || {};
+  var WORDS = (window.__mixBrowsing || {}).words || {};
+  var word = function (key, fallback) {
+    return WORDS[key] || fallback;
+  };
   var STEP = cfg.threshold || 28;
   var HINT = cfg.hint !== false;
   var MAP = cfg.map || { L: 'open', R: 'search', U: 'copy', D: 'save' };
@@ -1499,13 +1508,13 @@
 
   function invoke(command, args) {
     if (!window.__TAURI_INTERNALS__ || !window.__TAURI_INTERNALS__.invoke) {
-      toast('super drag: no bridge');
+      toast(word('dragNoBridge', 'super drag: no bridge'));
       return;
     }
     var pending = window.__TAURI_INTERNALS__.invoke(command, args);
     if (pending && pending.catch) {
       pending.catch(function (error) {
-        toast('super drag failed: ' + command);
+        toast(word('dragFailed', 'super drag failed: {command}').replace('{command}', command));
         if (window.__TAURI_INTERNALS__.invoke) {
           window.__TAURI_INTERNALS__.invoke('ui_log', {
             message: 'super drag failed: ' + command + ' -> ' + String(error),
