@@ -443,6 +443,12 @@ async function boot() {
     }
     visits = fresh;
     loaded = fresh.length;
+    // A visit removed elsewhere must not stay selected here: the button would count a row
+    // that is no longer on screen and send a removal for it again.
+    const present = new Set(fresh.map(keyOf));
+    for (const key of [...selection]) {
+      if (!present.has(key)) selection.delete(key);
+    }
     paintSuggestions();
     paintSites();
     paint();

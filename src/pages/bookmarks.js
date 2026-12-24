@@ -184,7 +184,14 @@ async function boot() {
         const stored = await invoke("bookmark_set_folder", {
           url: item.url,
           folder: folderSelect.value,
-        }).catch(() => undefined);
+        }).then(
+          (value) => value,
+          (error) => {
+            const detail = (error && (error.message || error.code)) || String(error);
+            toast(String(detail), true);
+            return undefined;
+          },
+        );
         if (stored === undefined) {
           folderSelect.value = item.folder || "";
           return;
@@ -244,7 +251,14 @@ async function boot() {
         // land before it. Taking one off the target when the dragged row was above it is
         // that shift: sending the raw index put the item after the row it was dropped on.
         const to = fromIndex < index ? index - 1 : index;
-        const stored = await invoke("bookmark_move", { from, to }).catch(() => undefined);
+        const stored = await invoke("bookmark_move", { from, to }).then(
+          (value) => value,
+          (error) => {
+            const detail = (error && (error.message || error.code)) || String(error);
+            toast(String(detail), true);
+            return undefined;
+          },
+        );
         if (stored !== true) return;
         items = items.filter((entry) => entry.url !== from);
         items.splice(to, 0, moved);
@@ -278,7 +292,14 @@ async function boot() {
       const stored = await invoke("bookmark_set_folder", {
         url: first.url,
         folder: name,
-      }).catch(() => undefined);
+      }).then(
+        (value) => value,
+        (error) => {
+          const detail = (error && (error.message || error.code)) || String(error);
+          toast(String(detail), true);
+          return undefined;
+        },
+      );
       if (stored === undefined) return;
       first.folder = name;
       newFolder.value = "";
