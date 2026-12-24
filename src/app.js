@@ -1325,7 +1325,9 @@ function fitStrip() {
   // the strip's height by up to half a pixel in whichever direction the fraction happened
   // to fall - so two machines with the same stylesheet could report different integers.
   const height = Math.round(document.body.getBoundingClientRect().height * 10) / 10;
-  if (height > 0) invoke("chrome_fit", { height }).catch(() => {});
+  if (height > 0) {
+    invoke("chrome_fit", { height }).catch((error) => report("chrome fit failed: " + error));
+  }
 }
 
 function renderBookmarks(list) {
