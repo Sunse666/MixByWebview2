@@ -1296,7 +1296,7 @@ async function renderToolbar(extensions) {
     img.alt = "";
     button.append(img);
     button.addEventListener("click", () =>
-      invoke("overlay_open", { kind: `ext_info&name=${encodeURIComponent(ext.name)}` }),
+      act("overlay_open", { kind: `ext_info&name=${encodeURIComponent(ext.name)}` }),
     );
     outer.unshift(button);
   }
