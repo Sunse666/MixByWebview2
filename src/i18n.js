@@ -547,6 +547,7 @@ const DICT = {
     "Could not open:": "打开失败：",
     "Could not read:": "读取失败：",
     "Could not apply:": "应用失败：",
+    "Exported to": "已导出到",
     "Enabled": "已启用",
     "Disabled": "已禁用",
     "Hidden": "已隐藏",

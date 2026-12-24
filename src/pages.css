@@ -287,6 +287,19 @@ main h2 {
 
 .num { width: 80px; }
 
+.json-box {
+  width: 100%;
+  min-height: 120px;
+  padding: 8px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  resize: vertical;
+}
+
 .entry .fav {
   display: grid;
   flex: 0 0 18px;

@@ -66,8 +66,13 @@ export function switchEl(checked, onChange) {
 export function themePreview() {
   const holder = document.createElement("div");
   holder.className = "card-actions";
-  holder.append(editButton(holder));
+  showThemeActions(holder);
   return holder;
+}
+
+/// The theme row's resting state: edit the colours, share the file, or paste one in.
+function showThemeActions(holder) {
+  holder.replaceChildren(editButton(holder), exportButton(), importButton(holder));
 }
 
 export function editButton(holder) {
@@ -77,6 +82,79 @@ export function editButton(holder) {
   edit.addEventListener("click", () => openThemeEditor(holder));
   return edit;
 }
+
+function exportButton() {
+  const button = document.createElement("button");
+  button.className = "button";
+  button.textContent = t("Export theme");
+  button.addEventListener("click", async () => {
+    const path = await invoke("theme_export").catch((error) => {
+      toast(t("Could not save:") + " " + String(error), true);
+      return null;
+    });
+    if (path) toast(t("Exported to") + " " + String(path));
+  });
+  return button;
+}
+
+function importButton(holder) {
+  const button = document.createElement("button");
+  button.className = "button";
+  button.textContent = t("Import theme");
+  button.addEventListener("click", () => openImport(holder));
+  return button;
+}
+
+/// A paste box for a theme.json. Nothing is applied until the button is pressed, and a
+/// rejected file leaves the box and its text on screen so it can be corrected.
+function openImport(holder) {
+  const panel = document.createElement("div");
+  panel.className = "card-actions";
+  panel.style.flexDirection = "column";
+  panel.style.alignItems = "stretch";
+  panel.style.maxWidth = "420px";
+
+  const box = document.createElement("textarea");
+  box.className = "json-box";
+  box.rows = 6;
+  box.spellcheck = false;
+  box.placeholder = t("Paste a theme.json below, or export the current one.");
+
+  const apply = document.createElement("button");
+  apply.className = "button";
+  apply.textContent = t("Apply JSON");
+  apply.addEventListener("click", async () => {
+    const imported = await invoke("theme_import", { json: box.value }).catch((error) => {
+      toast(t("Could not apply:") + " " + String(error), true);
+      return null;
+    });
+    if (!imported) return;
+    toast(t("Imported"));
+    showThemeActions(holder);
+  });
+
+  const cancel = document.createElement("button");
+  cancel.className = "button";
+  cancel.textContent = t("Cancel");
+  cancel.addEventListener("click", () => showThemeActions(holder));
+
+  const actions = document.createElement("div");
+  actions.className = "card-actions";
+  actions.append(apply, cancel);
+
+  panel.append(box, actions);
+  holder.replaceChildren(panel);
+}
+
+// The three schemes the theme editor starts from. Only the base five are named; the four
+// derived colours are left to the backend so a preset never inherits the previous theme's.
+const PRESETS = {
+  Green: { bg: "#1F2020", chrome: "#1F2020", accent: "#00FF00", text: "#E8E8E8", border: "#2E3131", radius: 15 },
+  Dark: { bg: "#111315", chrome: "#181B1E", accent: "#8AB4F8", text: "#DADCE0", border: "#2A2F34", radius: 8 },
+  Light: { bg: "#F5F6F7", chrome: "#FFFFFF", accent: "#1A73E8", text: "#202124", border: "#D6D9DC", radius: 10 },
+};
+
+const DERIVED_COLORS = ["tab", "tab_text", "url_bg", "hover"];
 
 async function openThemeEditor(holder) {
   // A click that silently does nothing reads as a broken button; say the theme could not be read.
@@ -100,6 +178,8 @@ async function openThemeEditor(holder) {
   // A fresh container per opening: the input listener lives on it, so reopening the editor
   // cannot fire the previous draft's preview over the new one.
   const editor = document.createElement("div");
+  const colorInputs = {};
+  const numberInputs = {};
 
   const fields = [
     ["Background", "bg"],
@@ -108,7 +188,9 @@ async function openThemeEditor(holder) {
     ["Text", "text"],
     ["Border", "border"],
     ["Tab", "tab"],
+    ["Tab text", "tab_text"],
     ["URL field", "url_bg"],
+    ["Hover", "hover"],
   ];
 
   for (const [label, key] of fields) {
@@ -117,6 +199,7 @@ async function openThemeEditor(holder) {
     input.className = "hex";
     input.value = draft.colors[key] || "";
     input.placeholder = "#RRGGBB";
+    colorInputs[key] = input;
     input.addEventListener("input", () => {
       draft.colors[key] = input.value.trim();
     });
@@ -134,13 +217,40 @@ async function openThemeEditor(holder) {
     input.min = String(min);
     input.max = String(max);
     input.value = String(draft[key]);
+    numberInputs[key] = input;
     input.addEventListener("input", () => {
       draft[key] = Number(input.value);
     });
     editor.append(row(label, "", input));
   }
 
-  const close = () => holder.replaceChildren(editButton(holder));
+  const presets = document.createElement("div");
+  presets.className = "card-actions";
+  for (const [name, preset] of Object.entries(PRESETS)) {
+    const button = document.createElement("button");
+    button.className = "button";
+    button.textContent = t(name);
+    button.addEventListener("click", async () => {
+      const { radius: presetRadius, ...colors } = preset;
+      // Derived colours are cleared so the backend mixes them from the new base rather
+      // than keeping the old scheme's tab and hover shades.
+      draft.colors = { ...draft.colors, ...colors };
+      for (const key of DERIVED_COLORS) draft.colors[key] = "";
+      draft.radius = presetRadius;
+      const applied = await preview();
+      if (applied && applied.colors) draft.colors = { ...applied.colors };
+      paint();
+    });
+    presets.append(button);
+  }
+  editor.prepend(presets);
+
+  const paint = () => {
+    for (const [key, input] of Object.entries(colorInputs)) input.value = draft.colors[key] || "";
+    for (const [key, input] of Object.entries(numberInputs)) input.value = String(draft[key]);
+  };
+
+  const close = () => showThemeActions(holder);
 
   const save = document.createElement("button");
   save.className = "button";
@@ -181,17 +291,23 @@ async function openThemeEditor(holder) {
   // Dragging a colour fires input many times a second; the first refusal is worth saying,
   // the next fifty are not, so one toast stands until a preview goes through again.
   let previewFailed = false;
-  editor.addEventListener("input", () => {
-    invoke("theme_apply", { theme: draft, persist: false }).then(
-      () => {
+  const preview = async () => {
+    const next = await invoke("theme_apply", { theme: draft, persist: false }).then(
+      (value) => {
         previewFailed = false;
+        return value;
       },
       (error) => {
-        if (previewFailed) return;
+        if (previewFailed) return null;
         previewFailed = true;
         toast(t("Could not apply:") + " " + String(error), true);
+        return null;
       },
     );
+    return next || null;
+  };
+  editor.addEventListener("input", () => {
+    preview();
   });
 
   holder.replaceChildren(editor);
