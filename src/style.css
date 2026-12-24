@@ -587,14 +587,19 @@ button {
 /* Incognito must be obvious, not a class nobody can see. */
 body.incognito #addressbar { background: #2a2233; }
 body.incognito #url-wrap { border-color: #6b4b8a; }
-body.incognito #tab-strip::after {
+/* Was hung off #tab-strip::after, an id the page never had, so it never showed.
+   As an ordered flex item in the title bar it sits between the tabs and the
+   window buttons and keeps its own space instead of covering the all-tabs button. */
+#titlebar > .win-buttons { order: 2; }
+body.incognito #titlebar::after {
   content: "\25CF  \4E16";
-  position: absolute;
-  right: 120px;
-  top: 4px;
+  order: 1;
+  flex: 0 0 auto;
+  margin: 0 4px 0 8px;
   color: #b48ee0;
   font-size: 11px;
   letter-spacing: 1px;
+  white-space: nowrap;
 }
 
 .tab.pinned {
