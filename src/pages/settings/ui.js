@@ -14,7 +14,12 @@ export function navItem(nav, glyph, label, active, page) {
   item.append(icon, text);
   if (page) {
     item.addEventListener("click", () => {
-      invoke("tab_navigate", { url: page }).catch(() => invoke("tab_new", { url: page }).catch(() => {}));
+      invoke("tab_navigate", { url: page }).catch(() =>
+        invoke("tab_new", { url: page }).catch((error) => {
+          const detail = (error && (error.message || error.code)) || String(error);
+          toast(String(detail), true);
+        }),
+      );
     });
   }
   nav.append(item);
