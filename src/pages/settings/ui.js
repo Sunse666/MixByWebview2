@@ -74,7 +74,14 @@ export function editButton(holder) {
 }
 
 async function openThemeEditor(holder) {
-  const theme = await invoke("theme_get").catch(() => null);
+  // A click that silently does nothing reads as a broken button; say the theme could not be read.
+  const theme = await invoke("theme_get").then(
+    (value) => value,
+    (error) => {
+      toast(t("Could not open:") + " " + String(error), true);
+      return null;
+    },
+  );
   if (!theme) return;
 
   const draft = {
