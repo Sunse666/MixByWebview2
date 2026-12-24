@@ -312,8 +312,33 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
       }},
       set: function (key, value) {{
         try {{ localStorage.setItem(prefix + key, JSON.stringify(value)); }} catch (error) {{}}
+      }},
+      del: function (key) {{
+        try {{ localStorage.removeItem(prefix + key); }} catch (error) {{}}
+      }},
+      keys: function () {{
+        var names = [];
+        try {{
+          for (var i = 0; i < localStorage.length; i += 1) {{
+            var found = localStorage.key(i);
+            if (found && found.indexOf(prefix) === 0) names.push(found.slice(prefix.length));
+          }}
+        }} catch (error) {{}}
+        return names;
       }}
     }};
+  }};
+
+  var addStyle = function (css) {{
+    var style = document.createElement("style");
+    style.textContent = String(css || "");
+    var put = function () {{
+      var parent = document.head || document.documentElement;
+      if (parent) parent.appendChild(style);
+    }};
+    if (document.head || document.documentElement) put();
+    else document.addEventListener("DOMContentLoaded", put);
+    return style;
   }};
 
   var runOne = function (script) {{
@@ -321,12 +346,30 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
     var sandbox = {{
       GM_getValue: store.get,
       GM_setValue: store.set,
+      GM_deleteValue: store.del,
+      GM_listValues: store.keys,
+      GM_addStyle: addStyle,
       GM_info: {{ script: {{ name: script.name }} }},
       unsafeWindow: window
     }};
     try {{
-      new Function("GM_getValue", "GM_setValue", "GM_info", "unsafeWindow", script.code)(
-        sandbox.GM_getValue, sandbox.GM_setValue, sandbox.GM_info, sandbox.unsafeWindow
+      new Function(
+        "GM_getValue",
+        "GM_setValue",
+        "GM_deleteValue",
+        "GM_listValues",
+        "GM_addStyle",
+        "GM_info",
+        "unsafeWindow",
+        script.code
+      )(
+        sandbox.GM_getValue,
+        sandbox.GM_setValue,
+        sandbox.GM_deleteValue,
+        sandbox.GM_listValues,
+        sandbox.GM_addStyle,
+        sandbox.GM_info,
+        sandbox.unsafeWindow
       );
     }} catch (error) {{
       console.warn("[mix] userscript failed:", script.name, error);
@@ -460,6 +503,23 @@ mod tests {
             !loader.contains("Switched Off"),
             "the disabled one must not be: {loader}"
         );
+    }
+
+    #[test]
+    fn gm_helpers_are_passed_to_scripts() {
+        let loader = loader_js(&[parse(SCRIPT).expect("parse")]);
+        for name in [
+            "GM_getValue",
+            "GM_setValue",
+            "GM_deleteValue",
+            "GM_listValues",
+            "GM_addStyle",
+            "style.textContent",
+            "removeItem",
+            "localStorage.key",
+        ] {
+            assert!(loader.contains(name), "loader is missing {name}");
+        }
     }
 
     #[test]
