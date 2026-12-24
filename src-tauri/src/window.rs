@@ -808,7 +808,6 @@ pub fn relayout(app: &AppHandle, label: &str) -> Result<(), tauri::Error> {
 
     crate::sidebar::apply(app, label, &plan, width, chrome_h, tab_height)?;
 
-    let _ = app.emit_to(label, "layout:changed", (width, height));
     Ok(())
 }
 

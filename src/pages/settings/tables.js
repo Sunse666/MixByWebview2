@@ -10,25 +10,6 @@ export const SIZE_PRESETS = [
 
 export const MIN_SIZES = [0, 10, 11, 12, 13, 14, 16, 18];
 export const ZOOM_LEVELS = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5];
-export const LANGS = [
-  ["en", "English"],
-  ["zh", "Simplified Chinese"],
-];
-export const ENGINES = [
-  ["baidu", "Baidu"],
-  ["bing", "Bing"],
-  ["google", "Google"],
-  ["ddg", "DuckDuckGo"],
-];
-
-export const CLEAR_KINDS = {
-  history: "History",
-  bookmarks: "Bookmarks",
-  favicons: "Site icons",
-  zoom: "Zoom levels",
-  session: "Session",
-};
-
 export const GESTURE_ACTIONS = {
   back: "Back",
   forward: "Forward",

@@ -81,7 +81,6 @@ pub async fn chrome_menu(
         "tab" => "tab_menu",
         _ => "chrome_menu",
     };
-    let _ = app.emit_to(window.label(), "chrome-menu", ());
     let _ = crate::overlay::open_at(&app, &window, label, x, y);
     Ok(())
 }
@@ -145,7 +144,6 @@ pub async fn tab_menu(
 ) -> Result<(), AppError> {
     require_trusted(&webview)?;
     state.ui.write().menu_context.tab = Some(id);
-    let _ = app.emit_to(window.label(), "chrome-menu", ());
     let _ = crate::overlay::open_at(&app, &window, "tab_menu", x, y);
     Ok(())
 }

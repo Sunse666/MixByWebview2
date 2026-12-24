@@ -347,24 +347,6 @@ export function slider(value, min, max, onCommit) {
   return { input, holder };
 }
 
-/** A text field that writes one settings key on change. */
-export function textField(invoke, value, key, options = {}) {
-  const input = document.createElement("input");
-  input.className = "hex";
-  input.style.width = options.width || "320px";
-  if (options.placeholder) input.placeholder = options.placeholder;
-  input.value = value || "";
-  let current = String(value || "");
-  input.addEventListener("change", async () => {
-    const stored = await invoke("settings_set", {
-      patch: { [key]: options.number ? Number(input.value) : input.value },
-    }).catch(() => undefined);
-    if (stored === undefined) input.value = current;
-    else current = input.value;
-  });
-  return input;
-}
-
 /** A select over [value, label] pairs that writes one settings key. */
 export function selectField(invoke, options, value, key, onAfter) {
   const select = document.createElement("select");

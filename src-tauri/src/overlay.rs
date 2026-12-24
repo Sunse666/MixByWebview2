@@ -68,8 +68,8 @@ impl Frame {
 /// A panel that follows its content reports the height it needs one frame later (see
 /// [`follows_content`]), so the number here only has to be close enough that the first
 /// paint does not look wrong. A panel that does not follow its content - the tab card,
-/// the command palette, the settings form - keeps this size for its whole life, because
-/// there the size is the design rather than a measurement.
+/// the command palette - keeps this size for its whole life, because there the size
+/// is the design rather than a measurement.
 pub fn initial_size(kind: &str) -> (f64, f64) {
     match base(kind) {
         // The menu and the column it can open beside itself, which the page parks against
@@ -134,14 +134,6 @@ pub(crate) fn base(kind: &str) -> &str {
     kind.split('&').next().unwrap_or(kind)
 }
 
-/// A value carried in the hash, e.g. the settings section.
-fn section_of(kind: &str) -> &str {
-    kind.split('&')
-        .skip(1)
-        .find_map(|part| part.strip_prefix("section="))
-        .unwrap_or("appearance")
-}
-
 /// Builds the overlay webview with its background and focus behaviour.
 fn overlay_builder(app: &AppHandle, label: &str, page: &str) -> WebviewBuilder<tauri::Wry> {
     let opts = {
@@ -202,18 +194,7 @@ pub fn open(app: &AppHandle, win: &tauri::Window, kind: &str) -> Result<(), Stri
     let chrome_h = crate::window::chrome_height_px(app);
     let room = (win_h - chrome_h - 12.0).max(MIN_H);
 
-    // The settings form is not a bubble: its sections are different heights and it
-    // scrolls inside whatever it is given.
-    let (width, height) = if base(kind) == "settings" {
-        let height = match section_of(kind) {
-            "startup" => 250.0,
-            "theme" => 380.0,
-            _ => 700.0,
-        };
-        (520.0, height)
-    } else {
-        initial_size(kind)
-    };
+    let (width, height) = initial_size(kind);
 
     // The tab search panel opens where the settings say: against the right edge under the
     // tab strip (what a browser does), under the left edge, or in the middle of the window.
@@ -665,7 +646,7 @@ mod panel_geometry_tests {
         }
         // And the panels whose size is the design are not given one, because measuring them
         // would only round a number that never changes.
-        for fixed in ["qr", "thumb", "settings"] {
+        for fixed in ["qr", "thumb", "palette"] {
             assert!(!follows_content(fixed), "{fixed} is a fixed size panel");
         }
     }
@@ -673,10 +654,9 @@ mod panel_geometry_tests {
     #[test]
     fn a_menu_follows_its_content_but_a_card_does_not() {
         assert!(follows_content("context_menu"));
-        assert!(follows_content("app_menu&page=settings"));
+        assert!(follows_content("app_menu&page=extensions"));
         assert!(!follows_content("thumb&id=t1"));
         assert!(!follows_content("palette"));
-        assert!(!follows_content("settings&section=theme"));
     }
 
     #[test]

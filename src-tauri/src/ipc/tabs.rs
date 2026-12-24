@@ -1433,7 +1433,6 @@ pub(crate) fn enforce_live_limit(app: &AppHandle, label: &str) {
                     let _ = webview.close();
                 }
                 crate::logging::info(&format!("suspended {id}"));
-                let _ = app.emit_to(crate::ipc::window_of_tab(&id), "tab:suspended", &id);
             }
             None => return,
         }

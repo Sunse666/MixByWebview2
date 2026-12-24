@@ -20,31 +20,6 @@ import { applyStatic, setLanguage, t } from "./i18n.js";
 const { listen } = window.__TAURI__.event;
 
 const root = document.documentElement;
-const fields = {
-  bg: document.getElementById("bg"),
-  chrome: document.getElementById("chrome"),
-  tab: document.getElementById("tab"),
-  tab_text: document.getElementById("tab-text"),
-  text: document.getElementById("text"),
-  accent: document.getElementById("accent"),
-  url_bg: document.getElementById("url-bg"),
-  hover: document.getElementById("hover"),
-  border: document.getElementById("border"),
-};
-const radius = document.getElementById("radius");
-const radiusOut = document.getElementById("radius-out");
-const tabRadius = document.getElementById("tab-radius");
-const tabRadiusOut = document.getElementById("tab-radius-out");
-const fontSize = document.getElementById("font-size");
-const fontOut = document.getElementById("font-out");
-const fontFamily = document.getElementById("font-family");
-
-const PRESETS = {
-  green: { bg: "#1F2020", chrome: "#1F2020", accent: "#00FF00", text: "#E8E8E8", border: "#2E3131", radius: 15 },
-  dark: { bg: "#111315", chrome: "#181B1E", accent: "#8AB4F8", text: "#DADCE0", border: "#2A2F34", radius: 8 },
-  light: { bg: "#F5F6F7", chrome: "#FFFFFF", accent: "#1A73E8", text: "#202124", border: "#D6D9DC", radius: 10 },
-};
-
 const report = (message) => invoke("ui_log", { message }).catch(() => {});
 report(`overlay boot hash=${location.hash} size=${window.innerWidth}x${window.innerHeight}`);
 
@@ -59,7 +34,7 @@ const decodeValue = (value) => {
   }
 };
 
-const rawHash = location.hash.replace("#", "") || "settings";
+const rawHash = location.hash.replace("#", "");
 const kind = rawHash.split("&")[0];
 const params = new Map(
   rawHash
@@ -68,8 +43,6 @@ const params = new Map(
     .map((pair) => pair.split("="))
     .map(([key, value]) => [key, decodeValue(value)]),
 );
-let current = null;
-
 function applyTheme(theme) {
   // A panel opens with the default stylesheet if the saved theme cannot be read; taking the
   // whole panel down over a missing colour would leave the menu blank instead.
@@ -92,61 +65,12 @@ function applyTheme(theme) {
 
 window.__mixApplyTheme = applyTheme;
 
-function render(theme) {
-  applyTheme(theme);
-  for (const [key, input] of Object.entries(fields)) input.value = theme.colors[key];
-  radius.value = String(Math.round(theme.radius));
-  radiusOut.textContent = `${Math.round(theme.radius)}px`;
-  tabRadius.value = String(Math.round(theme.tab_radius));
-  tabRadiusOut.textContent = `${Math.round(theme.tab_radius)}px`;
-  fontSize.value = String(Math.round(theme.font_size));
-  fontOut.textContent = `${Math.round(theme.font_size)}px`;
-  fontFamily.value = theme.font_family;
-}
-
-async function preview() {
-  if (!current || !current.colors) return;
-  const colors = { ...current.colors };
-  for (const [key, input] of Object.entries(fields)) colors[key] = input.value;
-  const next = {
-    ...current,
-    colors,
-    radius: Number(radius.value),
-    tab_radius: Number(tabRadius.value),
-    font_size: Number(fontSize.value),
-    font_family: fontFamily.value,
-  };
-  // A refused preview used to become an unhandled rejection on every keystroke, and the
-  // next preview then read `current` as undefined; the reason goes on the editor's own
-  // error line and the last accepted theme stays current.
-  const applied = await invoke("theme_apply", { theme: next, persist: false }).catch((error) => {
-    const reason = (error && (error.message || error.code)) || String(error);
-    report(`theme preview failed: ${reason}`);
-    const line = document.getElementById("theme-error");
-    if (line) line.textContent = t(reason) || reason;
-    return null;
-  });
-  if (!applied) return;
-  current = applied;
-  radiusOut.textContent = `${Math.round(current.radius)}px`;
-  tabRadiusOut.textContent = `${Math.round(current.tab_radius)}px`;
-  fontOut.textContent = `${Math.round(current.font_size)}px`;
-}
-
-async function close() {
-  await invoke("overlay_close");
-}
-
 const menu = document.getElementById("menu");
 const appMenu = document.getElementById("app-menu");
-const themePanel = document.getElementById("theme-panel");
 const permissionPanel = document.getElementById("permission-panel");
-const autostartBox = document.getElementById("autostart");
-const restoreBox = document.getElementById("restore");
 
 async function bootAppMenu() {
   appMenu.hidden = false;
-  themePanel.hidden = true;
   menu.hidden = true;
   applyTheme(await invoke("theme_get").catch(() => null));
 
@@ -954,34 +878,6 @@ async function bootAppMenu() {
       row("\u23fb", "Quit", "Ctrl+Q", () => invoke("app_quit"), { danger: true });
     },
 
-    scripts: async () => {
-      header("Userscripts");
-      const list = (await invoke("script_list").catch(() => [])) || [];
-      if (!list.length) {
-        const empty = document.createElement("div");
-        empty.className = "menu-note";
-        empty.textContent = t("No userscripts loaded. Drop *.user.js files into javascript/ and restart.");
-        appMenu.append(empty);
-      }
-      for (const script of list) {
-        const item = document.createElement("div");
-        item.className = "menu-entry";
-        const name = document.createElement("div");
-        name.className = "entry-name";
-        name.textContent = script.name;
-        const state = document.createElement("div");
-        state.className = "entry-note";
-        state.textContent = t(script.run_at) + " \u00b7 " + script.matches.join(", ");
-        item.append(name, state);
-        appMenu.append(item);
-      }
-      divider();
-      row("\u2699", "Open userscripts folder", "", act(() => invoke("open_dir", { which: "scripts" })));
-    },
-
-    // The toolbar's extensions button opens this. It is a page of its own because the
-    // button sits on the strip, not in the menu, and the two lists it needs - what the
-    // browser loaded and what the user chose to hide - belong together.
     extensions: async () => {
       header("Extensions");
       const settings = (await invoke("settings_get").catch(() => null)) || {};
@@ -1062,148 +958,6 @@ async function bootAppMenu() {
       });
     },
 
-    tools: async () => {
-      header("More tools");
-      row("\u2318", "Developer tools", "F12", act(() => invoke("shortcut", { action: "devtools" })));      row("\u26a0", "Open log file", "", act(() => invoke("open_dir", { which: "logs" })));
-      row("\u2261", "Profile folder", "", act(() => invoke("open_dir", { which: "userdata" })));
-      row("\u2691", "Export diagnostics", "", act(async () => {
-        const path = await invoke("diag_export");
-        report("diagnostics saved to " + path);
-        await invoke("open_dir", { which: "diag" });
-      }));
-    },
-
-    language: async () => {
-      header("Language");
-      const settings = (await invoke("settings_get").catch(() => null)) || {};
-      const current = settings.language || "en";
-      const choose = (value) => async () => {
-        await invoke("settings_set", { patch: { language: value } });
-        await applyLanguage();
-        await render("language");
-      };
-      row(current === "en" ? "\u25c9" : "\u25cb", "English", "", choose("en"));
-      row(current === "zh" ? "\u25c9" : "\u25cb", "Simplified Chinese", "", choose("zh"));
-    },
-
-    toolbar: async () => {
-      header("Toolbar");
-      const settings = (await invoke("settings_get").catch(() => null)) || {};
-      const enabled = new Set(settings.toolbar || []);
-      const names = {
-        downloads: "Downloads",
-        translate: "Translate",
-        find: "Find in page",
-        bookmark: "Bookmark",
-        extensions: "Extensions",
-      };
-
-      for (const id of Object.keys(names)) {
-        const on = enabled.has(id);
-        row(on ? "\u2611" : "\u2610", names[id], "", async () => {
-          const next = new Set(settings.toolbar || []);
-          if (next.has(id)) next.delete(id);
-          else next.add(id);
-          await invoke("settings_set", { patch: { toolbar: [...next] } });
-          await render("toolbar");
-        });
-      }
-
-      divider();
-      const loaded = ((await invoke("ext_list").catch(() => [])) || []).filter(
-        (ext) => ext.status === "loaded",
-      );
-      if (!loaded.length) {
-        const note = document.createElement("div");
-        note.className = "menu-note";
-        note.textContent = t("No extensions loaded.");
-        appMenu.append(note);
-        return;
-      }
-      const hidden = new Set(settings.hidden_extensions || []);
-      for (const ext of loaded) {
-        const shown = !(hidden.has(ext.key) || hidden.has(ext.name));
-        row(shown ? "\u2611" : "\u2610", ext.name, "", async () => {
-          // Keyed on the copy name, with the display name accepted for a list an older build
-          // wrote: two extensions may share a display name, and storing that tucked both away.
-          const next = new Set(settings.hidden_extensions || []);
-          if (next.has(ext.key) || next.has(ext.name)) {
-            next.delete(ext.key);
-            next.delete(ext.name);
-          } else {
-            next.add(ext.key || ext.name);
-          }
-          await invoke("settings_set", { patch: { hidden_extensions: [...next] } });
-          await render("toolbar");
-        });
-      }
-    },
-
-    settings: async () => {
-      header("Appearance");
-      row("\u25d0", "Appearance", "", () =>
-        invoke("overlay_open", { kind: "settings&section=appearance" }), { page: true });
-      row("\u25b6", "Startup", "", () =>
-        invoke("overlay_open", { kind: "settings&section=startup" }), { page: true });
-      row("\u1f310", "Language", "", () => render("language"), { page: true });
-      row("\u2398", "Theme file", "", () =>
-        invoke("overlay_open", { kind: "settings&section=theme" }), { page: true });
-      divider();
-      row("\u25a4", "Extensions", "", act(() => invoke("tab_new", { url: "http://tauri.localhost/pages/extensions.html" })));
-      row("\u2699", "Userscripts", "", () => render("scripts"), { page: true });
-      divider();
-      row("\u2261", "Open profile folder", "", act(() => invoke("open_dir", { which: "userdata" })));
-    },
-
-    help: async () => {
-      header("Help");
-      row("\u2318", "Keyboard shortcuts", "", () => render("shortcuts"), { page: true });
-      row("\u25a4", "Open program folder", "", act(() => invoke("open_dir", { which: "root" })));
-      divider();
-      const about = document.createElement("div");
-      about.className = "menu-note";
-      about.textContent =
-        "Mix " + info.version + " (" + info.git + ")\n" +
-        info.os + " \u00b7 WebView2 " + info.webview;
-      appMenu.append(about);
-    },
-
-    shortcuts: async () => {
-      header("Keyboard shortcuts");
-      const keys = [
-        ["Ctrl+T", "New tab"],
-        ["Ctrl+N", "New window"],
-        ["Ctrl+Shift+N", "New incognito tab"],
-        ["Ctrl+Shift+T", "Reopen closed tab"],
-        ["Ctrl+W", "Close tab"],
-        ["Ctrl+Tab", "Next tab"],
-        ["Ctrl+Shift+Tab", "Previous tab"],
-        ["Ctrl+L", "Focus address bar"],
-        ["Ctrl+R / F5", "Reload"],
-        ["Ctrl+P", "Print"],
-        ["Ctrl+J", "Open downloads"],
-        ["Ctrl+D", "Bookmark this page"],
-        ["Middle click", "Close tab"],
-        ["Ctrl+\u00b1", "Zoom in / out"],
-        ["Ctrl+0", "Reset zoom"],
-        ["F11", "Full screen"],
-        ["F12", "Developer tools (debug)"],
-        ["Alt+Shift+\u2190\u2192\u2191\u2193", "Dock the window"],
-        ["Ctrl+Q", "Quit"],
-      ];
-      for (const [combo, what] of keys) {
-        const item = document.createElement("div");
-        item.className = "row shortcut-row";
-        const key = document.createElement("span");
-        key.className = "label";
-        key.textContent = combo;
-        const text = document.createElement("span");
-        text.className = "hint";
-        text.textContent = t(what);
-        item.append(key, text);
-        appMenu.append(item);
-      }
-    },
   };
 
   async function render(page) {
@@ -1294,7 +1048,6 @@ async function bootSuggest() {
 
   menu.hidden = false;
   appMenu.hidden = true;
-  themePanel.hidden = true;
   applyTheme(await invoke("theme_get").catch(() => null));
 
   window.__mixSuggest = (items) => {
@@ -1967,7 +1720,6 @@ async function bootZoom() {
   document.body.classList.add("zoom-panel");
   menu.hidden = false;
   appMenu.hidden = true;
-  themePanel.hidden = true;
   applyTheme(await invoke("theme_get").catch(() => null));
 
   const bar = document.createElement("div");
@@ -2007,7 +1759,6 @@ async function bootZoom() {
 async function bootQr() {
   menu.hidden = false;
   appMenu.hidden = true;
-  themePanel.hidden = true;
   applyTheme(await invoke("theme_get").catch(() => null));
 
   const bar = document.createElement("div");
@@ -2041,7 +1792,6 @@ async function bootQr() {
 async function bootFind() {
   menu.hidden = false;
   appMenu.hidden = true;
-  themePanel.hidden = true;
   applyTheme(await invoke("theme_get").catch(() => null));
 
   const bar = document.createElement("div");
@@ -2107,7 +1857,6 @@ async function bootFind() {
 
 async function bootExtInfo() {
   appMenu.hidden = false;
-  themePanel.hidden = true;
   menu.hidden = true;
   applyTheme(await invoke("theme_get").catch(() => null));
 
@@ -2189,7 +1938,6 @@ async function bootExtInfo() {
 async function bootChromeMenu(kind) {
   menu.hidden = false;
   appMenu.hidden = true;
-  themePanel.hidden = true;
   applyTheme(await invoke("theme_get").catch(() => null));
 
   const item = (label, run) => {
@@ -2325,13 +2073,12 @@ async function bootChromeMenu(kind) {
   const divider = document.createElement("div");
   divider.className = "divider";
   menu.append(divider);
-  item("Settings", () => invoke("overlay_open", { kind: "app_menu&page=settings" }));
+  item("Settings", () => invoke("tab_new", { url: "http://tauri.localhost/pages/settings.html" }));
 }
 
 async function bootMenu() {
   menu.hidden = false;
   appMenu.hidden = true;
-  themePanel.hidden = true;
   applyTheme(await invoke("theme_get").catch(() => null));
 
   const context = (await invoke("menu_context_get").catch(() => null)) || {};
@@ -2448,7 +2195,6 @@ async function bootMenu() {
 
 async function bootPermission() {
   permissionPanel.hidden = false;
-  themePanel.hidden = true;
   appMenu.hidden = true;
   menu.hidden = true;
   applyTheme(await invoke("theme_get").catch(() => null));
@@ -2484,14 +2230,13 @@ document.addEventListener("keydown", (event) => {
 async function applyLanguage() {
   const settings = await invoke("settings_get").catch(() => null);
   setLanguage((settings && settings.language) || "en");
-  // The theme panel and the permission prompt are markup, not rows built in js.
+  // The permission prompt is markup, not rows built in js.
   applyStatic();
 }
 
 async function bootPanel() {
   menu.hidden = true;
   appMenu.hidden = true;
-  themePanel.hidden = true;
   permissionPanel.hidden = true;
   await applyLanguage();
   report(`overlay kind=${kind}`);
@@ -2564,126 +2309,7 @@ async function bootPanel() {
     return;
   }
 
-  const section = params.get("section") || "appearance";
-  const titles = { appearance: "Appearance", startup: "Startup", theme: "Theme file" };
-  document.getElementById("panel-title").textContent = t(titles[section] || "Settings");
-  for (const block of document.querySelectorAll("[data-section]")) {
-    block.hidden = block.dataset.section !== section;
-  }
-  document.getElementById("presets").hidden = section !== "appearance";
-  document.getElementById("panel-back").addEventListener("click", () =>
-    invoke("overlay_open", { kind: "app_menu&page=settings" }),
-  );
-
-  current = await invoke("theme_get").catch(() => null);
-  if (current) render(current);
-
-  autostartBox.checked = await invoke("autostart_get").catch(() => false);
-
-  const settings = (await invoke("settings_get").catch(() => null)) || {};
-  restoreBox.checked = !!settings.restore_session;
-
-  for (const input of Object.values(fields)) input.addEventListener("input", preview);
-  radius.addEventListener("input", preview);
-  tabRadius.addEventListener("input", preview);
-  fontSize.addEventListener("input", preview);
-  fontFamily.addEventListener("change", preview);
-
-  for (const button of document.querySelectorAll("[data-preset]")) {
-    button.addEventListener("click", async () => {
-      const preset = PRESETS[button.dataset.preset];
-      // current is only replaced when the engine accepted the theme; assigning the rejected
-      // promise's value would have written undefined over it.
-      const next = await invoke("theme_apply", {
-        theme: { ...current, colors: { ...current.colors, ...preset }, radius: preset.radius },
-        persist: false,
-      }).catch((error) => {
-        const line = document.getElementById("theme-error");
-        if (line) line.textContent = (error && error.message) || String(error);
-        return null;
-      });
-      if (!next) return;
-      current = next;
-      render(current);
-    });
-  }
-
-  const themeError = document.getElementById("theme-error");
-
-  document.getElementById("theme-export").addEventListener("click", async () => {
-    try {
-      const path = await invoke("theme_export");
-      themeError.textContent = "";
-      report("theme exported to " + path);
-    } catch (error) {
-      themeError.textContent = String(error);
-    }
-  });
-
-  document.getElementById("theme-apply-json").addEventListener("click", async () => {
-    const box = document.getElementById("theme-json");
-    try {
-      current = await invoke("theme_import", { json: box.value });
-      render(current);
-      box.value = "";
-      themeError.textContent = "";
-    } catch (error) {
-      themeError.textContent = String(error);
-    }
-  });
-
-  document.getElementById("save").addEventListener("click", async (event) => {
-    // The three writes are one gesture, and the last two are what the reader actually asked
-    // for ("save my appearance"). Chaining them meant a failure in the first skipped the
-    // other two and left the panel open with nothing said - the theme editor's own error
-    // line stayed empty, because nothing wrote to it.
-    const button = event.currentTarget;
-    const failed = (error) => {
-      const reason = (error && (error.message || error.code)) || String(error);
-      report(`theme save failed: ${reason}`);
-      const line = document.getElementById("theme-error");
-      if (line) line.textContent = t(reason) || reason;
-      return undefined;
-    };
-    try {
-      await invoke("theme_apply", { theme: current, persist: true });
-    } catch (error) {
-      failed(error);
-      return;
-    }
-    // The other two are independent settings; a failure in either is worth saying but should
-    // not look like the theme was not saved, because it was.
-    await invoke("settings_set", { patch: { restore_session: restoreBox.checked } }).catch(
-      (error) => {
-        const reason = (error && (error.message || error.code)) || String(error);
-        report(`restore setting failed: ${reason}`);
-        if (button) button.classList.add("failed");
-      },
-    );
-    await invoke("autostart_set", { enabled: autostartBox.checked }).catch((error) => {
-      const reason = (error && (error.message || error.code)) || String(error);
-      report(`autostart failed: ${reason}`);
-      if (button) button.classList.add("failed");
-    });
-    await close();
-  });
-
-  // A refused revert has to leave the editor up: closing anyway would keep the unsaved
-  // preview on screen with no way back to the saved theme, the same as the settings page.
-  const revert = () =>
-    invoke("theme_revert").then(
-      () => close().catch(() => {}),
-      (error) => {
-        const reason = (error && (error.message || error.code)) || String(error);
-        report(`theme revert failed: ${reason}`);
-        themeError.textContent = t(reason) || reason;
-      },
-    );
-  document.getElementById("cancel").addEventListener("click", revert);
-
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") revert();
-  });
+  report(`overlay kind unknown: ${kind}`);
 }
 
 /** Panels whose size is the design rather than a measurement: Rust keeps it. */
@@ -2694,7 +2320,7 @@ async function bootPanel() {
 //
 // `qr` is here because its picture is a fixed 300x300: measuring a square that never changes
 // would only round it against the same number every time.
-const FIXED_SIZE = new Set(["thumb", "palette", "tab_search", "settings", "qr"]);
+const FIXED_SIZE = new Set(["thumb", "palette", "tab_search", "qr"]);
 
 /// Panels that size themselves instead of being measured by `fitHeight`.
 ///
@@ -2710,7 +2336,7 @@ const SELF_SIZED = new Set(["app_menu"]);
 
 /** The panel the boot function just revealed, if it revealed one. */
 function visiblePanel() {
-  return [menu, appMenu, themePanel, permissionPanel].find(
+  return [menu, appMenu, permissionPanel].find(
     (panel) => !panel.hidden && panel.childElementCount > 0,
   );
 }

@@ -1674,87 +1674,6 @@ window.__mixUrlAction = (action) => {
   }
 };
 
-const ctxMenu = document.getElementById("ctx-menu");
-
-function hideContextMenu() {
-  if (!ctxMenu) return;
-  ctxMenu.hidden = true;
-  ctxMenu.replaceChildren();
-}
-
-function showContextMenu(x, y, rows) {
-  if (!ctxMenu) return;
-  ctxMenu.replaceChildren(
-    ...rows.map((row) => {
-      if (row === "-") {
-        return Object.assign(document.createElement("div"), { className: "ctx-divider" });
-      }
-      const button = document.createElement("button");
-      button.className = "ctx-item";
-      button.textContent = row.label;
-      button.disabled = Boolean(row.disabled);
-      button.addEventListener("click", () => {
-        hideContextMenu();
-        Promise.resolve()
-          .then(() => row.run())
-          .catch((error) => showToast(String(error)));
-      });
-      return button;
-    }),
-  );
-  ctxMenu.hidden = false;
-  const width = ctxMenu.offsetWidth || 180;
-  const height = ctxMenu.offsetHeight || 200;
-  ctxMenu.style.left = Math.min(x, window.innerWidth - width - 6) + "px";
-  ctxMenu.style.top = Math.min(y, window.innerHeight - height - 6) + "px";
-}
-
-function urlEditMenu() {
-  const selection = urlInput.value.slice(urlInput.selectionStart, urlInput.selectionEnd);
-  const read = () => navigator.clipboard.readText();
-  const place = (text) => {
-    const start = urlInput.selectionStart;
-    const end = urlInput.selectionEnd;
-    urlInput.setRangeText(text, start, end, "end");
-    urlInput.dispatchEvent(new Event("input"));
-  };
-
-  return [
-    {
-      label: "Cut",
-      disabled: !selection,
-      run: () =>
-        navigator.clipboard
-          .writeText(selection)
-          .then(() => place(""))
-          .catch(fail),
-    },
-    {
-      label: "Copy",
-      disabled: !selection,
-      run: () => navigator.clipboard.writeText(selection).catch(fail),
-    },
-    { label: "Paste", run: () => read().then(place).catch(fail) },
-    "-",
-    {
-      label: "Select all",
-      run: () => {
-        urlInput.focus();
-        urlInput.select();
-      },
-    },
-  ];
-}
-
-function chromeMenu() {
-  return [
-    { label: "New tab", run: () => invoke("tab_new", { url: null }) },
-    { label: "Reload", run: () => invoke("tab_nav", { action: "reload" }) },
-    "-",
-    { label: "Settings", run: () => invoke("overlay_open", { kind: "app_menu&page=settings" }) },
-  ];
-}
-
 document.addEventListener("contextmenu", (event) => {
   event.preventDefault();
   const inField = event.target === urlInput || Boolean(event.target.closest("#url-wrap"));
@@ -1766,14 +1685,11 @@ document.addEventListener("contextmenu", (event) => {
 });
 
 document.addEventListener("mousedown", (event) => {
-  if (!event.target.closest("#ctx-menu")) hideContextMenu();
   if (document.activeElement === urlInput && !event.target.closest("#url-wrap")) {
     urlInput.blur();
     invoke("focus_page").catch(() => {});
   }
 });
-window.addEventListener("blur", hideContextMenu);
-window.addEventListener("resize", hideContextMenu);
 
 window.__mixSettingsChanged = async () => {
   settings = (await invoke("settings_get").catch(() => null)) || settings;

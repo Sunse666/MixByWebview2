@@ -366,9 +366,6 @@ pub struct Settings {
     /// Hold the middle button and move to scroll.
     #[serde(default = "default_true")]
     pub autoscroll: bool,
-    /// A middle click pastes the clipboard instead of opening a link in a tab.
-    #[serde(default)]
-    pub middle_click_paste: bool,
     /// Copy the selection as soon as it is made.
     #[serde(default = "default_true")]
     pub copy_on_select: bool,
@@ -393,9 +390,6 @@ pub struct Settings {
     /// shortcut. A video a reader is pointing at is the one they mean.
     #[serde(default = "default_true")]
     pub video_keys: bool,
-    /// Put a video's popup window back where it was moved to.
-    #[serde(default)]
-    pub remember_popup_position: bool,
     /// Draw the whole app at 96 dpi whatever the display reports.
     ///
     /// Read once, before the first window exists: Windows fixes a process's dpi awareness
@@ -535,13 +529,11 @@ impl Default for Settings {
             group_auto_pin: false,
             tab_search_place: default_search_place(),
             autoscroll: true,
-            middle_click_paste: false,
             copy_on_select: true,
             fullscreen_hint: true,
             video_popup_hint: true,
             video_pip_button: true,
             video_keys: true,
-            remember_popup_position: false,
             ignore_system_dpi: false,
             eye_comfort: false,
             eye_comfort_color: default_eye_color(),
