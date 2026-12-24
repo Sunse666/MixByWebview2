@@ -85,14 +85,16 @@ export function buildPermissions({ invoke }) {
       verdict.style.textAlign = "right";
       verdict.textContent = t(entry.allow ? "Allowed" : "Blocked");
 
-      const forget = document.createElement("button");
-      forget.className = "button";
-      forget.textContent = t("Forget");
-      forget.addEventListener("click", async () => {
+      // Named apart from the `forget` helper: a button called `forget` shadowed the helper
+      // in this block, so clicking Forget called the element and threw instead of asking.
+      const forgetButton = document.createElement("button");
+      forgetButton.className = "button";
+      forgetButton.textContent = t("Forget");
+      forgetButton.addEventListener("click", async () => {
         if (await forget({ key: entry.key })) await paint();
       });
 
-      row.append(origin, kind, verdict, forget);
+      row.append(origin, kind, verdict, forgetButton);
       list.append(row);
     }
   }
