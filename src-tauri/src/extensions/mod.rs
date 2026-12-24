@@ -281,7 +281,7 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
                 manifest_version: manifest.manifest_version,
                 // The copy is deliberately absent while it is switched off, so this points at
                 // where the copy *will* be. It used to be the empty string, and the page hands
-                // this straight back in `extension_add` when the reader turns the switch on -
+                // this straight back when the reader turns a switch on -
                 // so "off, then on again" asked the browser to load an empty path. Measured:
                 // the copy is removed on the way off (`off, not copied`), so `add` had no
                 // folder to name either way.

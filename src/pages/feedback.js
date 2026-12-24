@@ -22,8 +22,6 @@ export function toast(message, bad) {
 /** Commands worth confirming: the ones that write something down. */
 const WRITES = new Set([
   "settings_set",
-  "extension_live_set",
-  "extension_add",
   "extension_set",
   "autostart_set",
   "bookmark_toggle",

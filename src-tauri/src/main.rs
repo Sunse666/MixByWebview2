@@ -159,7 +159,6 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             ipc::extension_live_list,
-            ipc::extension_live_set,
             ipc::window_control,
             ipc::window_drag,
             ipc::window_resize,
@@ -182,7 +181,6 @@ fn main() {
             ipc::overlay_close,
             ipc::overlay_resize,
             ipc::ext_list,
-            ipc::extension_add,
             ipc::extension_set,
             ipc::group_add,
             ipc::group_toggle,
