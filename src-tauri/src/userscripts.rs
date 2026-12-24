@@ -21,6 +21,8 @@ pub struct Userscript {
     pub excludes: Vec<String>,
     /// "start", "end" or "idle"
     pub run_at: String,
+    /// `@noframes`: skip subframes and run only in the top document.
+    pub noframes: bool,
     pub code: String,
     pub path: String,
     /// Switched off by renaming the file to `.user.js.disabled`.
@@ -109,6 +111,7 @@ pub fn parse(source: &str) -> Option<Userscript> {
     let mut includes = Vec::new();
     let mut excludes = Vec::new();
     let mut run_at = "end".to_string();
+    let mut noframes = false;
 
     for line in source.lines().take(200) {
         let trimmed = line.trim();
@@ -128,6 +131,11 @@ pub fn parse(source: &str) -> Option<Userscript> {
             continue;
         };
         let rest = rest.trim();
+        // A flag directive has no value after it, so it must not fall through the key/value split.
+        if rest == "@noframes" {
+            noframes = true;
+            continue;
+        }
         let Some((key, value)) = rest.split_once(char::is_whitespace) else {
             continue;
         };
@@ -162,6 +170,7 @@ pub fn parse(source: &str) -> Option<Userscript> {
         includes,
         excludes,
         run_at,
+        noframes,
         code: source.to_string(),
         path: String::new(),
         // The file name is the only thing that says so, and `parse` is handed the text.
@@ -279,6 +288,7 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
                 // instead of booleans keeps the payload readable and leaves room for idle
                 // without another flag.
                 "at": script.run_at,
+                "noframes": script.noframes,
                 "code": script.code,
             })
         })
@@ -387,6 +397,7 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
   var run = function (at) {{
     SCRIPTS.forEach(function (script) {{
       if (script.at !== at) return;
+      if (script.noframes && window.top !== window.self) return;
       if (hits(script)) runOne(script);
     }});
   }};
@@ -502,6 +513,24 @@ mod tests {
         assert!(
             !loader.contains("Switched Off"),
             "the disabled one must not be: {loader}"
+        );
+    }
+
+    #[test]
+    fn a_noframes_script_stays_out_of_subframes() {
+        let source = "// ==UserScript==\n// @name  Top Only\n// @match https://example.com/*\n// @noframes\n// ==/UserScript==\n";
+        let script = parse(source).expect("parse");
+        assert!(script.noframes);
+        assert_eq!(
+            script.run_at, "end",
+            "the flag line must not stop the header"
+        );
+        let loader = loader_js(&[script]);
+        assert!(loader.contains("\"noframes\":true"), "{loader}");
+        assert!(loader.contains("window.top !== window.self"), "{loader}");
+        assert!(
+            !parse(SCRIPT).expect("parse").noframes,
+            "absent flag is false"
         );
     }
 
