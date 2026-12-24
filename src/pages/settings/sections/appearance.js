@@ -149,6 +149,48 @@ export function buildAppearance({ settings, invoke }) {
     (value) => save({ sidebar: value }),
   );
 
+  // Which panels the sidebar offers. The list is the setting and its order is the sidebar
+  // tab order, so a reorder dragged there is kept; a panel switched back on goes to the
+  // end. The last one on cannot be switched off: an empty list sanitizes back to all four,
+  // so allowing it would quietly bring every panel back.
+  const SIDEBAR_CHOICES = [
+    ["bookmarks", "Bookmarks"],
+    ["downloads", "Downloads"],
+    ["history", "History"],
+    ["tabs", "Tabs"],
+  ];
+  const sidebarViewIds = () => {
+    const known = SIDEBAR_CHOICES.map(([id]) => id);
+    const wanted = Array.isArray(settings.sidebar_views) ? settings.sidebar_views : [];
+    const kept = [];
+    for (const id of wanted) {
+      if (known.includes(id) && !kept.includes(id)) kept.push(id);
+    }
+    return kept.length ? kept : known.slice();
+  };
+  const saveSidebarViews = async (next) => {
+    const previous = settings.sidebar_views;
+    settings.sidebar_views = next;
+    if (await save({ sidebar_views: next })) return true;
+    settings.sidebar_views = previous;
+    return false;
+  };
+  const sidebarRows = SIDEBAR_CHOICES.map(([id, label]) =>
+    row(
+      label,
+      "",
+      switchEl(sidebarViewIds().includes(id), async (on) => {
+        const list = sidebarViewIds().filter((item) => item !== id);
+        if (on) list.push(id);
+        else if (!list.length) {
+          toast(t("Keep at least one sidebar panel on"), true);
+          return false;
+        }
+        return saveSidebarViews(list);
+      }),
+    ),
+  );
+
   // --- the page -----------------------------------------------------------
   const zoomSelect = choice(
     ZOOM_LEVELS.map((level) => [String(level), Math.round(level * 100) + "%"]),
@@ -328,6 +370,8 @@ export function buildAppearance({ settings, invoke }) {
     switchRow("Pin a new group to the bookmarks bar", "group_auto_pin"),
     row(t("Tab search position"), "", searchPlace),
     row(t("Sidebar position"), "", sideSelect),
+    row(t("Sidebar panels"), t("Which panels the sidebar offers"), null),
+    ...sidebarRows,
     row(t("Tab hover preview"), t("Show a card when the pointer rests on a tab"), switchEl(Boolean(settings.tab_hover_preview), (on) => save({ tab_hover_preview: on }))),
     row(t("Show the tab preview image"), "", switchEl(Boolean(settings.live_thumbs), (on) => save({ live_thumbs: on }))),
     row(t("Show the tab's memory use"), "", switchEl(settings.thumb_show_memory !== false, (on) => save({ thumb_show_memory: on }))),

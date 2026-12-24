@@ -637,6 +637,7 @@ const DICT = {
     "Could not read the source:": "无法读取源代码：",
     "Nothing selected": "没有选中内容",
     "Show the original": "显示原文",
+    "Keep at least one sidebar panel on": "至少保留一个侧边栏面板",
   },
 };
 
