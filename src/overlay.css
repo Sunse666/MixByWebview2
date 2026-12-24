@@ -437,6 +437,16 @@ body.has-sub #app-menu .row[data-sub].open {
 
 .menu-header .back:hover { background: color-mix(in srgb, var(--text) 15%, transparent); }
 
+/* The extension info header shows the biggest icon the manifest declares, already
+   inlined as a data url; with no size of its own it was drawn at whatever the file
+   happened to be (128 px and up), dwarfing the name beside it. */
+.ext-badge {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  flex: 0 0 auto;
+}
+
 .menu-note {
   padding: 8px 10px;
   opacity: 0.65;
