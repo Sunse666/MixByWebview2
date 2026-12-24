@@ -544,6 +544,8 @@ const DICT = {
     "Could not restore:": "恢复失败：",
     "Could not clear:": "清除失败：",
     "Could not remove:": "移除失败：",
+    "Could not open:": "打开失败：",
+    "Could not apply:": "应用失败：",
     "Enabled": "已启用",
     "Disabled": "已禁用",
     "Hidden": "已隐藏",

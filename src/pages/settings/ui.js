@@ -166,8 +166,20 @@ async function openThemeEditor(holder) {
   actions.append(save, reset);
   editor.append(actions);
 
+  // Dragging a colour fires input many times a second; the first refusal is worth saying,
+  // the next fifty are not, so one toast stands until a preview goes through again.
+  let previewFailed = false;
   editor.addEventListener("input", () => {
-    invoke("theme_apply", { theme: draft, persist: false }).catch(() => {});
+    invoke("theme_apply", { theme: draft, persist: false }).then(
+      () => {
+        previewFailed = false;
+      },
+      (error) => {
+        if (previewFailed) return;
+        previewFailed = true;
+        toast(t("Could not apply:") + " " + String(error), true);
+      },
+    );
   });
 
   holder.replaceChildren(editor);

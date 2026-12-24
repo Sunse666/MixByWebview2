@@ -5,6 +5,7 @@
 // and the wording follow the browser this one imitates, because a person who has used that
 // one should not have to learn a second vocabulary for the same five decisions.
 import { t } from "../../../i18n.js";
+import { toast } from "../../feedback.js";
 import { row, switchEl, themePreview } from "../ui.js";
 import { SIZE_PRESETS, ZOOM_LEVELS, TOOLBAR_CHOICES, DEFAULT_TOOLBAR } from "../tables.js";
 
@@ -216,7 +217,16 @@ export function buildAppearance({ settings, invoke }) {
   const fillFonts = async () => {
     if (fontsLoaded) return;
     fontsLoaded = true;
-    const families = (await invoke("font_list").catch(() => [])) || [];
+    const families = await invoke("font_list").then(
+      (list) => list || [],
+      (error) => {
+        // A failed read must not look like a machine with no fonts installed; the next open
+        // of the panel tries again instead of staying empty for the life of the page.
+        fontsLoaded = false;
+        toast(t("Could not open:") + " " + String(error), true);
+        return [];
+      },
+    );
     for (const { list } of [fontFieldOf, monoFieldOf]) {
       list.replaceChildren(
         ...families.map((family) => {
@@ -331,8 +341,16 @@ export function buildAppearance({ settings, invoke }) {
         button.className = "button";
         button.textContent = t("Edit");
         button.addEventListener("click", async () => {
-          const path = await invoke("custom_css_open").catch((error) => "error: " + String(error));
-          button.title = String(path);
+          // A refused open used to end up only in the tooltip, which looks like a click that
+          // did nothing; the reason belongs in the toast the rest of the page uses.
+          const path = await invoke("custom_css_open").then(
+            (value) => value,
+            (error) => {
+              toast(t("Could not open:") + " " + String(error), true);
+              return null;
+            },
+          );
+          if (path) button.title = String(path);
         });
         return button;
       })(),
