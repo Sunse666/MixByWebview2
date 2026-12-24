@@ -894,11 +894,24 @@ body.has-sub #app-menu .row[data-sub].open {
   background: var(--accent, #8ab4f8);
   color: #111;
 }
+.thumb-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+/* An empty notes box still took a gap slot under the card. */
+.thumb-notes:empty { display: none; }
 .thumb-note {
   font-size: 10px;
   opacity: 0.5;
   padding: 0 2px 2px;
   color: var(--text, #e8eaed);
+}
+/* A refused switch is the same notice as a failed row in the menus, so it gets the
+   same colour instead of the faint tone the memory line uses. */
+.thumb-note.thumb-failed {
+  color: #ff6b6b;
+  opacity: 0.95;
 }
 .thumb-card { cursor: pointer; }
 
