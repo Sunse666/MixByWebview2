@@ -150,6 +150,9 @@ function applyThemeMode(mode) {
 }
 
 function applyTheme(theme) {
+  // An unreadable theme leaves the stylesheet's defaults in place instead of throwing the
+  // boot away before the address bar and the keyboard bridge are wired.
+  if (!theme || !theme.colors) return;
   activeTheme = theme;
   // The light mode is a fixed palette, so a theme saved or previewed while it is on stays
   // remembered for the next switch back to dark instead of repainting the strip.
@@ -1759,14 +1762,14 @@ window.addEventListener("blur", hideContextMenu);
 window.addEventListener("resize", hideContextMenu);
 
 window.__mixSettingsChanged = async () => {
-  settings = await invoke("settings_get");
-  renderToolbar(await invoke("ext_list"));
-  renderBookmarks(await invoke("bookmark_list"));
+  settings = (await invoke("settings_get").catch(() => null)) || settings;
+  renderToolbar((await invoke("ext_list").catch(() => [])) || []);
+  renderBookmarks((await invoke("bookmark_list").catch(() => [])) || []);
 };
 
 async function boot() {
-  applyTheme(await invoke("theme_get"));
-  settings = await invoke("settings_get");
+  applyTheme(await invoke("theme_get").catch(() => null));
+  settings = (await invoke("settings_get").catch(() => null)) || {};
   setLanguage(settings.language || "en");
   applyStatic();
   // Before the first strip is built: the shape and the minimum width are what the first
@@ -1863,7 +1866,7 @@ async function boot() {
   });
   await listen("theme:changed", (event) => applyTheme(event.payload));
   await listen("download:changed", (event) => renderDownloads(event.payload));
-  setTabs(await invoke("tab_list"));
+  setTabs((await invoke("tab_list").catch(() => null)) || {});
 
   applyThemeMode(settings.theme_mode || "dark");
   const scheme = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)");
@@ -1950,9 +1953,9 @@ async function boot() {
     act("bookmark_add", { url, title: url });
   });
 
-  renderDownloads(await invoke("download_list"), false);
-  renderToolbar(await invoke("ext_list"));
-  renderBookmarks(await invoke("bookmark_list"));
+  renderDownloads((await invoke("download_list").catch(() => [])) || [], false);
+  renderToolbar((await invoke("ext_list").catch(() => [])) || []);
+  renderBookmarks((await invoke("bookmark_list").catch(() => [])) || []);
 
   for (const button of document.querySelectorAll("[data-window]")) {
     button.addEventListener("click", () =>
