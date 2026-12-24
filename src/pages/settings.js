@@ -51,11 +51,14 @@ async function boot() {
 
   const pages = {
     history: "http://tauri.localhost/pages/history.html",
+    bookmarks: "http://tauri.localhost/pages/bookmarks.html",
     extensions: "http://tauri.localhost/pages/extensions.html",
+    downloads: "http://tauri.localhost/pages/downloads.html",
   };
   addNavItem(nav, "⟲", "History", false, pages.history);
-  addNavItem(nav, "☆", "Bookmarks", false, null);
+  addNavItem(nav, "☆", "Bookmarks", false, pages.bookmarks);
   addNavItem(nav, "⧉", "Extensions", false, pages.extensions);
+  addNavItem(nav, "⇩", "Downloads", false, pages.downloads);
   addNavItem(nav, "⚙", "Settings", true, null);
 
   const ctx = { settings, invoke };

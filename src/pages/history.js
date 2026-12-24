@@ -9,6 +9,7 @@ const main = document.getElementById("main");
 const PAGES = {
   bookmarks: "http://tauri.localhost/pages/bookmarks.html",
   extensions: "http://tauri.localhost/pages/extensions.html",
+  downloads: "http://tauri.localhost/pages/downloads.html",
   settings: "http://tauri.localhost/pages/settings.html",
 };
 
@@ -186,6 +187,7 @@ async function boot() {
   navItem("⟲", "History", true, null);
   navItem("☆", "Bookmarks", false, PAGES.bookmarks);
   navItem("⧉", "Extensions", false, PAGES.extensions);
+  navItem("⇩", "Downloads", false, PAGES.downloads);
   navItem("⚙", "Settings", false, PAGES.settings);
 
   const head = document.createElement("h2");
