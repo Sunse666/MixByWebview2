@@ -121,7 +121,10 @@ async function boot() {
 
       const runAt = document.createElement("div");
       runAt.className = "card-note";
-      runAt.textContent = t(script.run_at) + " · " + (script.matches || []).slice(0, 3).join(", ");
+      // The backend names the timing by what the script asked for ("start"/"end"), while
+      // the dictionary is keyed by Chrome's names for the same two timings.
+      const runAtName = script.run_at === "start" ? "document_start" : "document_end";
+      runAt.textContent = t(runAtName) + " · " + (script.matches || []).slice(0, 3).join(", ");
 
       const actions = document.createElement("div");
       actions.className = "card-actions";
