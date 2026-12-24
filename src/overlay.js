@@ -1411,6 +1411,24 @@ async function bootSearch(mode) {
 
   const close = () => invoke("overlay_close").catch(() => {});
 
+  /// Runs the chosen row and only then closes, so a refused action keeps the panel open
+  /// with the reason under the list instead of looking like a click that did nothing.
+  const run = async (entry) => {
+    try {
+      await entry.run();
+    } catch (error) {
+      const reason = (error && (error.message || error.code)) || String(error);
+      report(`palette action failed: ${reason}`);
+      const message = document.createElement("div");
+      message.className = "palette-empty";
+      message.textContent = `${t("That did not work")}: ${t(reason) || reason}`;
+      list.append(message);
+      message.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    await close();
+  };
+
   const paint = (entries) => {
     rows = entries;
     list.replaceChildren();
@@ -1434,8 +1452,7 @@ async function bootSearch(mode) {
         line.append(hint);
       }
       line.addEventListener("click", () => {
-        close();
-        entry.run();
+        run(entry);
       });
       list.append(line);
     });
@@ -1443,7 +1460,7 @@ async function bootSearch(mode) {
 
   const actions = PALETTE_ACTIONS.map(([label, action]) => ({
     label: t(label),
-    run: () => invoke("shortcut", { action }).catch(() => {}),
+    run: () => invoke("shortcut", { action }),
   }));
 
   let searchSeq = 0;
@@ -1468,7 +1485,7 @@ async function bootSearch(mode) {
           .map(({ tab }) => ({
             label: (tab.pinned ? "\ud83d\udccc " : "") + (tab.title || t("New tab")),
             hint: windows.size > 1 ? tab.url + "  ·  " + tab.window : tab.url,
-            run: () => invoke("tab_focus_any", { window: tab.window, id: tab.id }).catch(() => {}),
+            run: () => invoke("tab_focus_any", { window: tab.window, id: tab.id }),
           })),
       );
       return;
@@ -1491,7 +1508,7 @@ async function bootSearch(mode) {
         found.push({
           label: visit.title || visit.url,
           hint: visit.url,
-          run: () => invoke("tab_navigate", { url: visit.url }).catch(() => {}),
+          run: () => invoke("tab_navigate", { url: visit.url }),
         });
       }
     }
@@ -1512,8 +1529,7 @@ async function bootSearch(mode) {
     const index = items.findIndex((row) => row.classList.contains("active"));
     const entry = rows[index < 0 ? 0 : index];
     if (!entry) return;
-    close();
-    entry.run();
+    run(entry);
   };
 
   input.addEventListener("input", () => search(input.value));
