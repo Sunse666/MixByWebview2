@@ -979,7 +979,7 @@ async function bootAppMenu() {
     // browser loaded and what the user chose to hide - belong together.
     extensions: async () => {
       header("Extensions");
-      const settings = await invoke("settings_get");
+      const settings = (await invoke("settings_get").catch(() => null)) || {};
       const list = await invoke("ext_list").catch(() => []);
       const loaded = (list || []).filter((ext) => ext.status === "loaded");
       const hidden = new Set(settings.hidden_extensions || []);
@@ -2026,11 +2026,32 @@ async function bootFind() {
   status.className = "find-status";
   bar.append(status);
 
+  let searchSeq = 0;
   const search = async (forward, restart) => {
-    if (!input.value) return;
-    await invoke("find_in_page", { text: input.value, forward, restart }).catch(() => {});
+    const seq = ++searchSeq;
+    if (!input.value) {
+      status.textContent = "";
+      return;
+    }
+    const ran = await invoke("find_in_page", {
+      text: input.value,
+      forward,
+      restart,
+    }).then(
+      () => true,
+      (error) => {
+        if (seq === searchSeq) {
+          status.textContent = (error && (error.message || error.code)) || String(error);
+        }
+        return false;
+      },
+    );
+    if (!ran) return;
     await new Promise((resolve) => setTimeout(resolve, 120));
+    if (seq !== searchSeq) return;
     const hit = await invoke("find_status").catch(() => true);
+    // A slower answer to an earlier query must not paint over the one just typed.
+    if (seq !== searchSeq) return;
     status.textContent = hit ? "" : t("No matches");
   };
 
