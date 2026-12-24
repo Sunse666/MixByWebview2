@@ -19,7 +19,7 @@ pub struct Userscript {
     pub matches: Vec<String>,
     pub includes: Vec<String>,
     pub excludes: Vec<String>,
-    /// "start" or "end"
+    /// "start", "end" or "idle"
     pub run_at: String,
     pub code: String,
     pub path: String,
@@ -140,6 +140,7 @@ pub fn parse(source: &str) -> Option<Userscript> {
             "@run-at" => {
                 run_at = match value {
                     "document-start" => "start".to_string(),
+                    "document-idle" => "idle".to_string(),
                     _ => "end".to_string(),
                 }
             }
@@ -274,7 +275,10 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
                 "name": script.name,
                 "allow": allow,
                 "deny": deny,
-                "start": script.run_at == "start",
+                // Three timings the loader matches: start, end and idle. Passing the name
+                // instead of booleans keeps the payload readable and leaves room for idle
+                // without another flag.
+                "at": script.run_at,
                 "code": script.code,
             })
         })
@@ -337,18 +341,35 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
     }}
   }};
 
-  var run = function (onlyStart) {{
+  var run = function (at) {{
     SCRIPTS.forEach(function (script) {{
-      if (!!script.start !== onlyStart) return;
+      if (script.at !== at) return;
       if (hits(script)) runOne(script);
     }});
   }};
 
-  run(true);
+  var runIdle = function () {{
+    if (window.requestIdleCallback) {{
+      window.requestIdleCallback(function () {{ run("idle"); }});
+    }} else {{
+      setTimeout(function () {{ run("idle"); }}, 1);
+    }}
+  }};
+
+  var afterDom = function () {{
+    run("end");
+    if (document.readyState === "complete") {{
+      runIdle();
+    }} else {{
+      window.addEventListener("load", runIdle, {{ once: true }});
+    }}
+  }};
+
+  run("start");
   if (document.readyState === "loading") {{
-    document.addEventListener("DOMContentLoaded", function () {{ run(false); }});
+    document.addEventListener("DOMContentLoaded", afterDom);
   }} else {{
-    run(false);
+    afterDom();
   }}
 }})();
 "#
@@ -439,6 +460,18 @@ mod tests {
             !loader.contains("Switched Off"),
             "the disabled one must not be: {loader}"
         );
+    }
+
+    #[test]
+    fn document_idle_is_its_own_timing() {
+        let idle = "// ==UserScript==\n// @name  Lazy\n// @match https://example.com/*\n// @run-at document-idle\n// ==/UserScript==\n";
+        assert_eq!(parse(idle).expect("parse").run_at, "idle");
+        let end = "// ==UserScript==\n// @name  Late\n// @match https://example.com/*\n// @run-at document-end\n// ==/UserScript==\n";
+        assert_eq!(parse(end).expect("parse").run_at, "end");
+        let loader = loader_js(&[parse(idle).expect("parse"), parse(end).expect("parse")]);
+        assert!(loader.contains("\"at\":\"idle\""), "{loader}");
+        assert!(loader.contains("\"at\":\"end\""), "{loader}");
+        assert!(loader.contains("requestIdleCallback"), "{loader}");
     }
 
     #[test]

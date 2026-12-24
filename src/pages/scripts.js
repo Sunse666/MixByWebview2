@@ -27,6 +27,16 @@ const PAGES = {
   settings: "http://tauri.localhost/pages/settings.html",
 };
 
+/**
+ * The backend names a timing by the short word it stores ("start"/"end"/"idle"); the
+ * dictionary is keyed by Chrome's names for the same timings.
+ */
+const RUN_AT_NAMES = {
+  start: "document_start",
+  end: "document_end",
+  idle: "document_idle",
+};
+
 function navItem(glyph, label, active, page) {
   const item = document.createElement("div");
   item.className = "nav-item" + (active ? " active" : "");
@@ -121,9 +131,9 @@ async function boot() {
 
       const runAt = document.createElement("div");
       runAt.className = "card-note";
-      // The backend names the timing by what the script asked for ("start"/"end"), while
-      // the dictionary is keyed by Chrome's names for the same two timings.
-      const runAtName = script.run_at === "start" ? "document_start" : "document_end";
+      // The backend names the timing by what the script asked for ("start"/"end"/"idle"),
+      // while the dictionary is keyed by Chrome's names for the same timings.
+      const runAtName = RUN_AT_NAMES[script.run_at] || "document_end";
       runAt.textContent = t(runAtName) + " · " + (script.matches || []).slice(0, 3).join(", ");
 
       const actions = document.createElement("div");
