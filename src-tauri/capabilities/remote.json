@@ -38,6 +38,7 @@
     "allow-bili-download",
     "allow-context-menu",
     "allow-permission-request",
-    "allow-permission-poll"
+    "allow-permission-poll",
+    "allow-gm-fetch"
   ]
 }

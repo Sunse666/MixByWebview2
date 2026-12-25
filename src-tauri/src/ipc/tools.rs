@@ -1492,3 +1492,206 @@ pub async fn app_clear_data(
     ));
     Ok(())
 }
+
+/// Largest GM_xmlhttpRequest response read into memory.
+const GM_FETCH_LIMIT: usize = 4 * 1024 * 1024;
+
+#[derive(Deserialize)]
+pub struct GmFetchRequest {
+    #[serde(default)]
+    pub method: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct GmFetchResponse {
+    pub status: u16,
+    #[serde(rename = "statusText")]
+    pub status_text: String,
+    pub headers: String,
+    pub text: String,
+    #[serde(rename = "finalUrl")]
+    pub final_url: String,
+}
+
+/// Accepts the handful of HTTP methods a userscript reasonably needs and nothing else.
+fn gm_method(raw: &str) -> Result<reqwest::Method, AppError> {
+    let name = if raw.trim().is_empty() {
+        "GET"
+    } else {
+        raw.trim()
+    };
+    let method = reqwest::Method::from_bytes(name.to_ascii_uppercase().as_bytes())
+        .map_err(|_| AppError::new("bad_request", format!("unknown http method: {name}")))?;
+    let allowed = [
+        reqwest::Method::GET,
+        reqwest::Method::HEAD,
+        reqwest::Method::POST,
+        reqwest::Method::PUT,
+        reqwest::Method::PATCH,
+        reqwest::Method::DELETE,
+        reqwest::Method::OPTIONS,
+    ];
+    if allowed.contains(&method) {
+        Ok(method)
+    } else {
+        Err(AppError::new(
+            "bad_request",
+            format!("http method not allowed: {name}"),
+        ))
+    }
+}
+
+/// Parses the target of a GM_xmlhttpRequest; only the web is reachable through it.
+fn gm_url(raw: &str) -> Result<reqwest::Url, AppError> {
+    let url = reqwest::Url::parse(raw.trim())
+        .map_err(|_| AppError::new("bad_request", "GM_xmlhttpRequest needs a full http(s) url"))?;
+    if matches!(url.scheme(), "http" | "https") {
+        Ok(url)
+    } else {
+        Err(AppError::new(
+            "bad_request",
+            "GM_xmlhttpRequest only sends http and https requests",
+        ))
+    }
+}
+
+/// Copies a script's headers, dropping the ones the client owns.
+fn gm_headers(
+    input: &std::collections::HashMap<String, String>,
+) -> Result<reqwest::header::HeaderMap, AppError> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    for (name, value) in input {
+        let lower = name.trim().to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "host" | "content-length" | "connection" | "transfer-encoding" | "upgrade"
+        ) {
+            continue;
+        }
+        let header = reqwest::header::HeaderName::from_bytes(lower.as_bytes())
+            .map_err(|_| AppError::new("bad_request", format!("invalid header name: {name}")))?;
+        let value = reqwest::header::HeaderValue::from_str(value.trim()).map_err(|_| {
+            AppError::new("bad_request", format!("invalid header value for {name}"))
+        })?;
+        headers.insert(header, value);
+    }
+    Ok(headers)
+}
+
+/// GM_xmlhttpRequest: the app's HTTP client on behalf of a userscript.
+///
+/// The token is the only thing that tells a userscript apart from the page it runs in, so
+/// a call without it is refused; otherwise every site could use Mix as a cross-origin
+/// proxy. Only GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS and http(s) urls are allowed, and
+/// responses over four megabytes are refused instead of read into memory.
+#[tauri::command]
+pub async fn gm_fetch(
+    state: State<'_, AppState>,
+    token: String,
+    request: GmFetchRequest,
+) -> Result<GmFetchResponse, AppError> {
+    if token.is_empty() || token != state.gm_token {
+        crate::logging::warn("denied gm_fetch: the token did not match");
+        return Err(AppError::new(
+            "untrusted",
+            "only userscripts may use GM_xmlhttpRequest",
+        ));
+    }
+    let method = gm_method(&request.method)?;
+    let url = gm_url(&request.url)?;
+    let headers = gm_headers(&request.headers)?;
+    let client = crate::net::client_builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|err| AppError::new("network", err.to_string()))?;
+    let mut builder = client.request(method.clone(), url);
+    if !headers.is_empty() {
+        builder = builder.headers(headers);
+    }
+    if let Some(body) = request.body {
+        if method != reqwest::Method::GET && method != reqwest::Method::HEAD {
+            builder = builder.body(body);
+        }
+    }
+    let response = builder
+        .send()
+        .await
+        .map_err(|err| AppError::new("network", err.to_string()))?;
+    let status = response.status();
+    let final_url = response.url().to_string();
+    let mut header_text = String::new();
+    for (name, value) in response.headers() {
+        if let Ok(value) = value.to_str() {
+            header_text.push_str(name.as_str());
+            header_text.push_str(": ");
+            header_text.push_str(value);
+            header_text.push_str("\r\n");
+        }
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|err| AppError::new("network", err.to_string()))?;
+    if bytes.len() > GM_FETCH_LIMIT {
+        return Err(AppError::new(
+            "too_large",
+            format!(
+                "GM_xmlhttpRequest response is {} bytes; the limit is {} bytes",
+                bytes.len(),
+                GM_FETCH_LIMIT
+            ),
+        ));
+    }
+    Ok(GmFetchResponse {
+        status: status.as_u16(),
+        status_text: status.canonical_reason().unwrap_or_default().to_string(),
+        headers: header_text,
+        text: String::from_utf8_lossy(&bytes).into_owned(),
+        final_url,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gm_method_accepts_common_verbs_only() {
+        assert_eq!(gm_method("").unwrap(), reqwest::Method::GET);
+        assert_eq!(gm_method(" post ").unwrap(), reqwest::Method::POST);
+        assert!(gm_method("CONNECT").is_err());
+        assert!(gm_method("bad method").is_err());
+    }
+
+    #[test]
+    fn gm_url_keeps_to_http_and_https() {
+        assert_eq!(
+            gm_url(" https://example.com/a ").unwrap().as_str(),
+            "https://example.com/a"
+        );
+        assert!(gm_url("http://127.0.0.1:8080/").is_ok());
+        assert!(gm_url("file:///C:/Windows/win.ini").is_err());
+        assert!(gm_url("javascript:alert(1)").is_err());
+        assert!(gm_url("not a url").is_err());
+    }
+
+    #[test]
+    fn gm_headers_drop_the_ones_the_client_owns() {
+        let mut input = std::collections::HashMap::new();
+        input.insert("Host".to_string(), "evil.test".to_string());
+        input.insert("Content-Length".to_string(), "999".to_string());
+        input.insert("X-Test".to_string(), "ok".to_string());
+        let headers = gm_headers(&input).unwrap();
+        assert!(headers.get("host").is_none());
+        assert!(headers.get("content-length").is_none());
+        assert_eq!(headers.get("x-test").unwrap(), "ok");
+        let mut broken = std::collections::HashMap::new();
+        broken.insert("bad header".to_string(), "x".to_string());
+        assert!(gm_headers(&broken).is_err());
+    }
+}

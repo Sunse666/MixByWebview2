@@ -170,6 +170,26 @@ pub fn new_script_path(dir: &Path, name: &str) -> std::path::PathBuf {
     }
 }
 
+/// A per-run secret handed to the userscript loader.
+///
+/// `gm_fetch` is reachable from remote pages, and any script on such a page can call it.
+/// Only the userscript sandbox ever receives this value, and the command refuses anything
+/// that cannot present it, so a plain page cannot turn the app into a cross-origin proxy.
+pub fn new_token() -> String {
+    use md5::{Digest, Md5};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let seed = format!("{nanos}-{}-{seq}-{:p}", std::process::id(), &COUNTER);
+    let digest = Md5::digest(seed.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// Reads the "// ==UserScript==" block. Unknown keys are ignored on purpose.
 pub fn parse(source: &str) -> Option<Userscript> {
     let mut in_header = false;
@@ -347,7 +367,9 @@ mod regex {
 }
 
 /// A single init script that carries every userscript and matches them in page.
-pub fn loader_js(scripts: &[Userscript]) -> String {
+///
+/// `token` is the per-run secret from [`new_token`], embedded in `GM_xmlhttpRequest`.
+pub fn loader_js(scripts: &[Userscript], token: &str) -> String {
     // Nothing to inject when every script is switched off: an empty loader would still run and
     // set its marker on every page for no reason.
     if scripts.iter().all(|script| script.disabled) {
@@ -382,6 +404,7 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
         .collect();
 
     let json = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into());
+    let token_json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".into());
     let version = env!("CARGO_PKG_VERSION");
 
     format!(
@@ -456,6 +479,83 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
     }}
   }};
 
+  var GM_TOKEN = {token_json};
+
+  // GM_xmlhttpRequest borrows the app's HTTP client, because a page cannot read another
+  // origin's response. The token keeps this closed to plain page scripts.
+  var gmRequest = function (options) {{
+    var details = options || {{}};
+    var aborted = false;
+    var handle = {{ abort: function () {{ aborted = true; }} }};
+    var fire = function (name, value) {{
+      if (typeof details[name] !== "function") return;
+      try {{
+        details[name](value);
+      }} catch (error) {{
+        console.warn("[mix] GM_xmlhttpRequest " + name + " failed:", error);
+      }}
+    }};
+    if (!(window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke)) {{
+      setTimeout(function () {{
+        fire("onerror", {{
+          readyState: 4, status: 0, statusText: "", responseHeaders: "",
+          responseText: "", finalUrl: "", error: "GM_xmlhttpRequest is not available here"
+        }});
+      }}, 0);
+      return handle;
+    }}
+    var headers = {{}};
+    if (details.headers && typeof details.headers === "object") {{
+      Object.keys(details.headers).forEach(function (key) {{ headers[key] = String(details.headers[key]); }});
+    }}
+    var body = details.data;
+    if (body === undefined || body === null) {{
+      body = null;
+    }} else if (typeof body !== "string") {{
+      body = typeof body === "object" ? JSON.stringify(body) : String(body);
+    }}
+    if (body !== null && !headers["Content-Type"] && !headers["content-type"]) {{
+      headers["Content-Type"] = "application/x-www-form-urlencoded";
+    }}
+    window.__TAURI_INTERNALS__.invoke("gm_fetch", {{
+      token: GM_TOKEN,
+      request: {{
+        method: String(details.method || "GET").toUpperCase(),
+        url: String(details.url || ""),
+        headers: headers,
+        body: body
+      }}
+    }}).then(function (response) {{
+      if (aborted) return;
+      var result = {{
+        readyState: 4,
+        status: response.status,
+        statusText: response.statusText || "",
+        responseHeaders: response.headers || "",
+        responseText: response.text || "",
+        finalUrl: response.finalUrl || String(details.url || "")
+      }};
+      if (details.responseType === "json") {{
+        try {{ result.response = JSON.parse(result.responseText); }}
+        catch (error) {{ result.response = null; }}
+      }} else {{
+        result.response = result.responseText;
+      }}
+      fire("onload", result);
+      fire("onloadend", result);
+    }}).catch(function (error) {{
+      if (aborted) return;
+      var detail = (error && (error.message || error.code)) || String(error);
+      var failure = {{
+        readyState: 4, status: 0, statusText: "", responseHeaders: "",
+        responseText: "", finalUrl: String(details.url || ""), error: String(detail)
+      }};
+      fire("onerror", failure);
+      fire("onloadend", failure);
+    }});
+    return handle;
+  }};
+
   var runOne = function (script) {{
     var store = gm(script.name);
     var sandbox = {{
@@ -466,6 +566,7 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
       GM_addStyle: addStyle,
       GM_registerMenuCommand: registerMenu,
       GM_unregisterMenuCommand: unregisterMenu,
+      GM_xmlhttpRequest: gmRequest,
       GM_info: {{
         scriptHandler: "Mix",
         version: "{version}",
@@ -491,6 +592,7 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
         "GM_addStyle",
         "GM_registerMenuCommand",
         "GM_unregisterMenuCommand",
+        "GM_xmlhttpRequest",
         "GM_info",
         "unsafeWindow",
         script.code
@@ -502,6 +604,7 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
         sandbox.GM_addStyle,
         sandbox.GM_registerMenuCommand,
         sandbox.GM_unregisterMenuCommand,
+        sandbox.GM_xmlhttpRequest,
         sandbox.GM_info,
         sandbox.unsafeWindow
       );
@@ -652,7 +755,7 @@ mod tests {
 
     #[test]
     fn loader_is_empty_without_scripts() {
-        assert!(loader_js(&[]).is_empty());
+        assert!(loader_js(&[], "tok").is_empty());
     }
 
     #[test]
@@ -662,7 +765,7 @@ mod tests {
         // every parsed script and had no way to tell which were switched off.
         let mut script = parse(SCRIPT).expect("parse");
         script.disabled = true;
-        let loader = loader_js(&[script]);
+        let loader = loader_js(&[script], "tok");
         assert!(
             loader.is_empty(),
             "a loader with nothing enabled must not be injected at all"
@@ -674,7 +777,7 @@ mod tests {
         off.name = "Switched Off".to_string();
         let mut on = parse(SCRIPT).expect("parse");
         on.name = "Switched On".to_string();
-        let loader = loader_js(&[off, on]);
+        let loader = loader_js(&[off, on], "tok");
         assert!(
             loader.contains("Switched On"),
             "the enabled one must be there"
@@ -694,7 +797,7 @@ mod tests {
             script.run_at, "end",
             "the flag line must not stop the header"
         );
-        let loader = loader_js(&[script]);
+        let loader = loader_js(&[script], "tok");
         assert!(loader.contains("\"noframes\":true"), "{loader}");
         assert!(loader.contains("window.top !== window.self"), "{loader}");
         assert!(
@@ -705,7 +808,7 @@ mod tests {
 
     #[test]
     fn gm_helpers_are_passed_to_scripts() {
-        let loader = loader_js(&[parse(SCRIPT).expect("parse")]);
+        let loader = loader_js(&[parse(SCRIPT).expect("parse")], "tok");
         for name in [
             "GM_getValue",
             "GM_setValue",
@@ -723,7 +826,7 @@ mod tests {
     #[test]
     fn gm_info_carries_the_script_metadata() {
         let source = "// ==UserScript==\n// @name Info\n// @description  Demo desc\n// @version 2.0\n// @match https://example.com/*\n// @include https://example.org/*\n// @exclude https://example.com/private/*\n// ==/UserScript==\n";
-        let loader = loader_js(&[parse(source).expect("parse")]);
+        let loader = loader_js(&[parse(source).expect("parse")], "tok");
         for needle in [
             "\"description\":\"Demo desc\"",
             "\"version\":\"2.0\"",
@@ -744,7 +847,10 @@ mod tests {
         assert_eq!(parse(idle).expect("parse").run_at, "idle");
         let end = "// ==UserScript==\n// @name  Late\n// @match https://example.com/*\n// @run-at document-end\n// ==/UserScript==\n";
         assert_eq!(parse(end).expect("parse").run_at, "end");
-        let loader = loader_js(&[parse(idle).expect("parse"), parse(end).expect("parse")]);
+        let loader = loader_js(
+            &[parse(idle).expect("parse"), parse(end).expect("parse")],
+            "tok",
+        );
         assert!(loader.contains("\"at\":\"idle\""), "{loader}");
         assert!(loader.contains("\"at\":\"end\""), "{loader}");
         assert!(loader.contains("requestIdleCallback"), "{loader}");
@@ -752,14 +858,14 @@ mod tests {
 
     #[test]
     fn a_script_failure_is_reported_to_the_log() {
-        let loader = loader_js(&[parse(SCRIPT).expect("parse")]);
+        let loader = loader_js(&[parse(SCRIPT).expect("parse")], "tok");
         assert!(loader.contains("userscript failed: "), "{loader}");
         assert!(loader.contains("ui_log"), "{loader}");
     }
 
     #[test]
     fn menu_commands_are_registered_and_runnable() {
-        let loader = loader_js(&[parse(SCRIPT).expect("parse")]);
+        let loader = loader_js(&[parse(SCRIPT).expect("parse")], "tok");
         for needle in [
             "GM_registerMenuCommand",
             "GM_unregisterMenuCommand",
@@ -808,6 +914,32 @@ mod tests {
         std::fs::write(dir.join("Demo-2.user.js.disabled"), "").unwrap();
         assert_eq!(new_script_path(&dir, "Demo"), dir.join("Demo-3.user.js"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gm_xmlhttp_request_is_passed_to_scripts() {
+        let loader = loader_js(&[parse(SCRIPT).expect("parse")], "s3cret");
+        for needle in [
+            "GM_xmlhttpRequest",
+            "GM_xmlhttpRequest: gmRequest",
+            "\"s3cret\"",
+            "invoke(\"gm_fetch\"",
+            "responseHeaders",
+            "onloadend",
+            "onerror",
+            "responseType === \"json\"",
+        ] {
+            assert!(loader.contains(needle), "loader is missing {needle}");
+        }
+    }
+
+    #[test]
+    fn a_fresh_token_is_long_and_unique() {
+        let first = new_token();
+        let second = new_token();
+        assert_eq!(first.len(), 32, "md5 hex");
+        assert!(first.chars().all(|ch| ch.is_ascii_hexdigit()));
+        assert_ne!(first, second);
     }
 
     #[test]

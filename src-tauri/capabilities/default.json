@@ -53,6 +53,7 @@
     "allow-script-save",
     "allow-script-menu-run",
     "allow-ui-log",
+    "allow-gm-fetch",
     "allow-zoom-get",
     "allow-zoom-step",
     "allow-tab-print",

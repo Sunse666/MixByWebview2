@@ -180,6 +180,8 @@ pub struct AppState {
     pub extensions: Vec<ExtInfo>,
     pub nav: parking_lot::RwLock<Nav>,
     pub scripts: Vec<crate::userscripts::ScriptInfo>,
+    /// Per-run secret embedded in the userscript loader and required by `gm_fetch`.
+    pub gm_token: String,
 }
 
 impl AppState {
@@ -192,7 +194,8 @@ impl AppState {
     ) -> Self {
         let mut opts = crate::tabs::WebviewOpts::for_dirs(&dirs, &extensions);
         let scripts = userscripts.iter().map(|script| script.info()).collect();
-        let scripts_js = crate::userscripts::loader_js(&userscripts);
+        let gm_token = crate::userscripts::new_token();
+        let scripts_js = crate::userscripts::loader_js(&userscripts, &gm_token);
         opts.userscripts = scripts_js.clone();
         let downloads = crate::downloads::load_history(&dirs);
         let history = crate::library::load_visits(&dirs.history_file);
@@ -230,6 +233,7 @@ impl AppState {
                 reachability: std::sync::Arc::new(crate::net::Reachability::default()),
             }),
             scripts,
+            gm_token,
             dirs,
             cores: parking_lot::RwLock::new(cores),
             settings: parking_lot::RwLock::new(settings),
