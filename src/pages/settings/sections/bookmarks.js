@@ -11,6 +11,16 @@ export function buildBookmarks({ settings, invoke }) {
     return saved !== undefined;
   };
 
+  /// Writes a patch and answers the settings the backend kept, or null when it did not.
+  ///
+  /// settings_set clamps these delays on the way in, so the fields are filled back from what
+  /// came back: otherwise a number below the floor would stay on screen while a different
+  /// one is what the bar waits for.
+  const write = async (patch) => {
+    const saved = await invoke("settings_set", { patch }).catch(() => undefined);
+    return saved && typeof saved === "object" ? saved : null;
+  };
+
   const head = document.createElement("h2");
   head.textContent = t("Bookmarks");
   head.style.margin = "18px 0 10px";
@@ -62,14 +72,12 @@ export function buildBookmarks({ settings, invoke }) {
   edgeField.max = "200";
   edgeField.value = String(savedReveal.edge);
   edgeField.addEventListener("change", async () => {
-    const next = Number(edgeField.value) || 0;
-    if (!(await save({ bookmark_reveal_edge: next }))) {
-      edgeField.value = String(savedReveal.edge);
-      revealBox.checked = savedReveal.edge > 0;
-      syncReveal();
-      return;
-    }
-    savedReveal.edge = next;
+    const saved = await write({ bookmark_reveal_edge: Number(edgeField.value) || 0 });
+    const kept = saved ? Number(saved.bookmark_reveal_edge) || 0 : savedReveal.edge;
+    savedReveal.edge = kept;
+    edgeField.value = String(kept);
+    revealBox.checked = kept > 0;
+    syncReveal();
   });
 
   const delayField = document.createElement("input");
@@ -79,12 +87,10 @@ export function buildBookmarks({ settings, invoke }) {
   delayField.max = "2000";
   delayField.value = String(savedReveal.delay);
   delayField.addEventListener("change", async () => {
-    const next = Number(delayField.value) || 250;
-    if (!(await save({ bookmark_reveal_delay: next }))) {
-      delayField.value = String(savedReveal.delay);
-      return;
-    }
-    savedReveal.delay = next;
+    const saved = await write({ bookmark_reveal_delay: Number(delayField.value) || 250 });
+    const kept = saved ? Number(saved.bookmark_reveal_delay) || 250 : savedReveal.delay;
+    savedReveal.delay = kept;
+    delayField.value = String(kept);
   });
 
   const hideField = document.createElement("input");
@@ -94,12 +100,10 @@ export function buildBookmarks({ settings, invoke }) {
   hideField.max = "5000";
   hideField.value = String(savedReveal.hide);
   hideField.addEventListener("change", async () => {
-    const next = Number(hideField.value) || 1200;
-    if (!(await save({ bookmark_hide_delay: next }))) {
-      hideField.value = String(savedReveal.hide);
-      return;
-    }
-    savedReveal.hide = next;
+    const saved = await write({ bookmark_hide_delay: Number(hideField.value) || 1200 });
+    const kept = saved ? Number(saved.bookmark_hide_delay) || 1200 : savedReveal.hide;
+    savedReveal.hide = kept;
+    hideField.value = String(kept);
   });
 
   const revealRow = document.createElement("div");
@@ -119,14 +123,12 @@ export function buildBookmarks({ settings, invoke }) {
     if (revealBox.checked && !Number(edgeField.value)) edgeField.value = "10";
     if (!revealBox.checked) edgeField.value = "0";
     syncReveal();
-    const next = Number(edgeField.value) || 0;
-    if (!(await save({ bookmark_reveal_edge: next }))) {
-      edgeField.value = String(savedReveal.edge);
-      revealBox.checked = savedReveal.edge > 0;
-      syncReveal();
-      return;
-    }
-    savedReveal.edge = next;
+    const saved = await write({ bookmark_reveal_edge: Number(edgeField.value) || 0 });
+    const kept = saved ? Number(saved.bookmark_reveal_edge) || 0 : savedReveal.edge;
+    savedReveal.edge = kept;
+    edgeField.value = String(kept);
+    revealBox.checked = kept > 0;
+    syncReveal();
   });
   syncReveal();
 

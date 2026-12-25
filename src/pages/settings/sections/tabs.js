@@ -12,6 +12,16 @@ export function buildTabs({ settings, invoke }) {
     return saved !== undefined;
   };
 
+  /// Writes a patch and answers the settings the backend kept, or null when it did not.
+  ///
+  /// settings_set sanitizes on the way in: a wait below 100 ms or past 2000 ms is stored as
+  /// the nearest allowed value, and 0 means off. Reading the kept value back is the only way
+  /// the field can show what is actually in effect instead of what was typed.
+  const write = async (patch) => {
+    const saved = await invoke("settings_set", { patch }).catch(() => undefined);
+    return saved && typeof saved === "object" ? saved : null;
+  };
+
   /// A select over [value, label] pairs whose write is the caller's.
   ///
   /// Not `selectField`: six of these store a string under one key, and building them all
@@ -111,35 +121,31 @@ export function buildTabs({ settings, invoke }) {
   hoverField.max = "2000";
   hoverField.value = String(settings.tab_hover_activate ?? 0);
   const currentHover = { text: hoverField.value };
-  hoverField.addEventListener("change", async () => {
-    const next = Number(hoverField.value) || 0;
-    if (!(await save({ tab_hover_activate: next }))) {
-      hoverField.value = currentHover.text;
-      hoverBox.checked = Number(currentHover.text) > 0;
-      hoverField.disabled = !hoverBox.checked;
-      return;
-    }
-    currentHover.text = String(next);
-  });
-  const hoverRow = document.createElement("div");
-  hoverRow.className = "sentence";
   const hoverBox = document.createElement("input");
   hoverBox.type = "checkbox";
   hoverBox.checked = (settings.tab_hover_activate ?? 0) > 0;
+  /// Puts the field, the tick and the draft on one stored number.
+  const syncHover = (raw) => {
+    const kept = Number(raw) || 0;
+    currentHover.text = String(kept);
+    hoverField.value = String(kept);
+    hoverBox.checked = kept > 0;
+    hoverField.disabled = kept === 0;
+  };
+  hoverField.addEventListener("change", async () => {
+    const saved = await write({ tab_hover_activate: Number(hoverField.value) || 0 });
+    syncHover(saved ? saved.tab_hover_activate : currentHover.text);
+  });
+  const hoverRow = document.createElement("div");
+  hoverRow.className = "sentence";
   hoverBox.addEventListener("change", async () => {
     if (hoverBox.checked && !Number(hoverField.value)) hoverField.value = "200";
     if (!hoverBox.checked) hoverField.value = "0";
     hoverField.disabled = !hoverBox.checked;
-    const next = Number(hoverField.value) || 0;
-    if (!(await save({ tab_hover_activate: next }))) {
-      hoverField.value = currentHover.text;
-      hoverBox.checked = Number(currentHover.text) > 0;
-      hoverField.disabled = !hoverBox.checked;
-      return;
-    }
-    currentHover.text = String(next);
+    const saved = await write({ tab_hover_activate: Number(hoverField.value) || 0 });
+    syncHover(saved ? saved.tab_hover_activate : currentHover.text);
   });
-  hoverField.disabled = !hoverBox.checked;
+  syncHover(currentHover.text);
   const sayHover = (text) => {
     const span = document.createElement("span");
     span.textContent = t(text);
