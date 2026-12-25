@@ -21,11 +21,18 @@ parking_lot = "0.12.5"
 reqwest = { version = "0.13.3", default-features = false, features = ["rustls", "json", "cookies", "form", "system-proxy"] }
 md-5 = "0.10.6"
 arboard = "3.7.0"
-winreg = "0.56.0"
 rfd = { version = "0.17.2", default-features = false }
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# rfd's build script fails on Linux unless a dialog backend is chosen, and the Windows
+# build never fetches the xdg-portal/wayland crates. gtk3 reuses the GTK libraries tauri
+# already links against, so the lockfile gains no new packages.
+rfd = { version = "0.17.2", default-features = false, features = ["gtk3"] }
+
 [target.'cfg(windows)'.dependencies]
+# winreg refuses to compile off Windows, so it only exists for the Windows target.
+winreg = "0.56.0"
 webview2-com = "0.39"
 windows-core = "0.62"
 windows = { version = "0.62", features = [

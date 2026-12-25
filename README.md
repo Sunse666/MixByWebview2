@@ -163,7 +163,7 @@ Mix/
 - **另存为只保存文档本身**：不含外链样式、脚本和图片，用浏览器打开会缺样式；跨域 iframe 与画布内容也拿不到
 - **无痕标签隔离的是 cookie 与缓存**：下载的文件仍会留在磁盘上，只是不写进下载记录
 - **拖出窗口的标签会新开一个进程**（与 `Ctrl+N` 同享 `UserData`，但拖出的那个关闭后不影响主窗口继续运行）
-- **只在 Windows 上编译验证过**：macOS / Linux 的适配层还没写（`src-tauri/src/platform/` 里只有 `windows.rs`）
+- **Linux 只做了基础适配**：`.github/workflows/linux.yml` 在 Ubuntu 22.04 上打 Debian 12 可用的 `.deb` 和 tar 包；依赖 WebView2 的能力在 Linux 上不生效或降级（扩展加载、页面截图与缩略图、挂起冻结、下载暂停 / 取消、标签内存统计、静音、外部协议交给系统程序），也没有实机验证过。macOS 未适配（`src-tauri/src/platform/` 里只有 `windows.rs`）
 - **多显示器只做过单屏验证**：窗口位置恢复会检查是否落在某个显示器上（落空则移到主屏中央），有 7 个单测覆盖这段算术，但没有在真实的双屏 / 拔掉副屏的环境里跑过
 - **混合 DPI 未测量**：代码会响应 `ScaleFactorChanged` 重排全局，但本机只有一块 96 dpi 屏幕，跨 100%/150% 显示器拖动时的对齐没有实测过。这是目前最弱的一条已知缺陷
 - **上传没有接管**：下载由 `DownloadStarting` 拦截后交给内部引擎，文件选择器则完全交给 WebView2 自己的对话框，未实测
@@ -224,6 +224,11 @@ powershell -File ..\scripts\build-portable.ps1
 `build.rs`（ACL 生成）和 `capabilities/default.json`（本地页面授权），三份清单不再手工维护。
 
 产物在 `dist/Mix-<version>-release.zip`。
+
+Linux 包由 GitHub Actions 生成：`.github/workflows/linux.yml` 在 Ubuntu 22.04 上构建，
+产出 `mix_<version>_amd64.deb`（依赖 `libwebkit2gtk-4.1-0`、`libgtk-3-0` 等运行库）和
+`mix-linux-x64.tar.gz`。推送后在 Actions 运行页的 Artifacts 里下载；基线选 Ubuntu 22.04
+是为了让二进制在 Debian 12（glibc 2.36）上能直接运行。
 
 ## 许可证
 

@@ -44,6 +44,14 @@ node scripts/gen-commands.js
 - CI pins the toolchain with `MIX_TOOLCHAIN=1.97.1`; use the same version locally
   (`cargo +1.97.1 ...`). clippy gains lints between releases, so changing the version
   changes the gate result.
+- `linux.yml` builds the Linux package on `ubuntu-22.04` with the same 1.97.1 toolchain
+  and uploads `mix_<version>_amd64.deb` plus `mix-linux-x64.tar.gz`. Keep the runner
+  pinned: Ubuntu 22.04 (glibc 2.35) is the oldest base with webkit2gtk 4.1 development
+  packages and its binary runs on Debian 12; `ubuntu-latest` (24.04, glibc 2.39) would
+  not. Platform differences stay behind `cfg(windows)` / `cfg(not(windows))` (see
+  `platform/mod.rs` and the stubs in `audio`, `mem`, `screenshot`, `thumbs`, `freeze`,
+  `ext_live`, `fonts`, `downloads`); Linux-only crate features belong in
+  `[target.'cfg(target_os = "linux")'.dependencies]` (for example `rfd`'s `gtk3`).
 - When dependencies are cached or the network is off, use
   `cargo +1.97.1 build --release --offline`.
 - `node --check` alone is not enough for internal pages: `scripts/check-pages.js`
