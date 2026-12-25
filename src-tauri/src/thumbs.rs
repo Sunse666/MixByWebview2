@@ -52,6 +52,7 @@ fn capture_once(webview: &tauri::Webview) -> Option<Vec<u8>> {
 }
 
 #[cfg(not(windows))]
+#[allow(dead_code)]
 fn capture_once(_webview: &tauri::Webview) -> Option<Vec<u8>> {
     None
 }

@@ -2,7 +2,9 @@
 
 use crate::ipc::AppError;
 
+#[cfg(windows)]
 const PROG_ID: &str = "MixHTML";
+#[cfg(windows)]
 const CLIENT: &str = "Mix";
 
 #[cfg(windows)]

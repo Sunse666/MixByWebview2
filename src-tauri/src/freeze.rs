@@ -9,6 +9,7 @@ fn store() -> parking_lot::MutexGuard<'static, Option<HashSet<String>>> {
     FROZEN.lock()
 }
 
+#[cfg(windows)]
 pub fn is_frozen(id: &str) -> bool {
     store()
         .as_ref()

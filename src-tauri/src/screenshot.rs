@@ -45,11 +45,13 @@ pub fn call_timeout(
 }
 
 #[cfg(not(windows))]
+#[allow(dead_code)]
 pub fn call(_webview: &tauri::Webview, _method: &str, _params: &str) -> Option<String> {
     None
 }
 
 #[cfg(not(windows))]
+#[allow(dead_code)]
 pub fn call_timeout(
     _webview: &tauri::Webview,
     _method: &str,
@@ -106,6 +108,7 @@ pub fn capture_full(_webview: &tauri::Webview) -> Option<Vec<u8>> {
     None
 }
 
+#[cfg(any(windows, test))]
 pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buffer: u32 = 0;

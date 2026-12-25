@@ -361,6 +361,8 @@ pub struct WebviewOpts {
     pub ui_data_dir: Option<std::path::PathBuf>,
     /// Used when sharing that profile is refused.
     pub ui_fallback_dir: Option<std::path::PathBuf>,
+    /// Only WebView2 can load an unpacked extension; elsewhere the field does not exist.
+    #[cfg(windows)]
     pub extensions_dir: Option<std::path::PathBuf>,
     /// Compiled userscript loader; empty when the drop folder has no scripts.
     pub userscripts: String,
@@ -368,21 +370,21 @@ pub struct WebviewOpts {
 
 impl WebviewOpts {
     pub fn for_dirs(dirs: &AppDirs, extensions: &[crate::extensions::ExtInfo]) -> Self {
-        let any_loaded = extensions
-            .iter()
-            .any(|ext| ext.status == crate::extensions::Status::Loaded);
+        #[cfg(not(windows))]
+        let _ = extensions;
         Self {
             tab_data_dir: Some(dirs.profile.clone()),
             ui_data_dir: Some(dirs.profile.clone()),
             ui_fallback_dir: Some(dirs.profile_ui.clone()),
             #[cfg(windows)]
-            extensions_dir: if any_loaded {
+            extensions_dir: if extensions
+                .iter()
+                .any(|ext| ext.status == crate::extensions::Status::Loaded)
+            {
                 Some(dirs.extensions.clone())
             } else {
                 None
             },
-            #[cfg(not(windows))]
-            extensions_dir: None,
             userscripts: String::new(),
         }
     }
