@@ -10,7 +10,8 @@
 // when the same string appears anywhere in the sources as a literal. Text is often
 // translated through a variable (t(label) over a list of labels, menu definitions passed
 // around as data), and a narrower rule would report those as dead and invite their
-// deletion. Exits 1 when something is missing, so it can gate a release.
+// deletion. Exits 1 when something is missing or defined more than once, so it can gate
+// a release.
 
 const fs = require("fs");
 const path = require("path");
@@ -21,6 +22,7 @@ const src = path.join(root, "src");
 const dict = new Set();
 const seen = new Map();
 const duplicates = [];
+const repeats = [];
 const i18n = fs.readFileSync(path.join(src, "i18n.js"), "utf8");
 let lineNumber = 0;
 for (const line of i18n.split(/\r?\n/)) {
@@ -44,6 +46,10 @@ for (const line of i18n.split(/\r?\n/)) {
       duplicates.push(
         '"' + key + '"  line ' + first.line + ' ' + first.value + '  vs  line ' + lineNumber + ' ' + value,
       );
+    } else {
+      // Even an identical second entry is dead weight that drifts the moment one copy is
+      // edited, so it fails the check instead of quietly piling up.
+      repeats.push('"' + key + '"  lines ' + first.line + " and " + lineNumber);
     }
   } else {
     seen.set(key, { line: lineNumber, value });
@@ -446,4 +452,9 @@ if (duplicates.length) {
   console.log("a key is defined twice with different values (" + duplicates.length + "):");
   for (const entry of duplicates) console.log("  " + entry);
 }
-process.exit(missing.length || duplicates.length ? 1 : 0);
+if (repeats.length) {
+  console.log("");
+  console.log("a key is defined more than once (" + repeats.length + "):");
+  for (const entry of repeats) console.log("  " + entry);
+}
+process.exit(missing.length || duplicates.length || repeats.length ? 1 : 0);
