@@ -1618,6 +1618,40 @@ fn gm_transport_error(err: reqwest::Error) -> AppError {
     }
 }
 
+/// Reads the response body without ever holding more than the limit in memory.
+///
+/// `response.bytes()` used to read the whole body first and only then compare its length,
+/// so a large file was downloaded into memory in full just to be thrown away. A declared
+/// Content-Length is refused before any of it is read; a chunked body is cut off at the
+/// first chunk that would cross the limit.
+async fn gm_read_body(mut response: reqwest::Response) -> Result<Vec<u8>, AppError> {
+    let too_large = |size: Option<u64>| match size {
+        Some(size) => AppError::new(
+            "too_large",
+            format!(
+                "GM_xmlhttpRequest response is {size} bytes; the limit is {GM_FETCH_LIMIT} bytes"
+            ),
+        ),
+        None => AppError::new(
+            "too_large",
+            format!("GM_xmlhttpRequest response exceeds the limit of {GM_FETCH_LIMIT} bytes"),
+        ),
+    };
+    if let Some(size) = response.content_length() {
+        if size > GM_FETCH_LIMIT as u64 {
+            return Err(too_large(Some(size)));
+        }
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(gm_transport_error)? {
+        if body.len() + chunk.len() > GM_FETCH_LIMIT {
+            return Err(too_large(None));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// One running GM_xmlhttpRequest that `gm_abort` may still stop.
 #[derive(Default)]
 struct GmCancel {
@@ -1741,17 +1775,7 @@ pub async fn gm_fetch(
                 header_text.push_str("\r\n");
             }
         }
-        let bytes = response.bytes().await.map_err(gm_transport_error)?;
-        if bytes.len() > GM_FETCH_LIMIT {
-            return Err(AppError::new(
-                "too_large",
-                format!(
-                    "GM_xmlhttpRequest response is {} bytes; the limit is {} bytes",
-                    bytes.len(),
-                    GM_FETCH_LIMIT
-                ),
-            ));
-        }
+        let bytes = gm_read_body(response).await?;
         Ok(GmFetchResponse {
             status: status.as_u16(),
             status_text: status.canonical_reason().unwrap_or_default().to_string(),
@@ -1836,5 +1860,71 @@ mod tests {
         assert!(!gm_cancel(41), "a second abort has nothing left to stop");
         drop(guard);
         assert!(!gm_cancel(41), "the entry is gone once the request ends");
+    }
+
+    /// Serves one canned HTTP response on localhost and returns its url.
+    fn gm_test_response(response: Vec<u8>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut request = [0u8; 2048];
+                let _ = stream.read(&mut request);
+                let _ = stream.write_all(&response);
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}/")
+    }
+
+    fn gm_test_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client")
+    }
+
+    fn gm_test_body(client: &reqwest::Client, url: String) -> Result<Vec<u8>, AppError> {
+        tauri::async_runtime::block_on(async move {
+            let response = client.get(url).send().await.map_err(gm_transport_error)?;
+            gm_read_body(response).await
+        })
+    }
+
+    #[test]
+    fn gm_read_body_keeps_a_small_response() {
+        let url = gm_test_response(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello".to_vec(),
+        );
+        let body = gm_test_body(&gm_test_client(), url).expect("small body");
+        assert_eq!(body, b"hello");
+    }
+
+    #[test]
+    fn gm_read_body_refuses_an_oversized_content_length() {
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            GM_FETCH_LIMIT + 1
+        );
+        let url = gm_test_response(header.into_bytes());
+        let err = gm_test_body(&gm_test_client(), url).expect_err("must refuse");
+        assert_eq!(err.code, "too_large");
+        assert!(err.message.contains("4194305"), "{}", err.message);
+    }
+
+    #[test]
+    fn gm_read_body_stops_at_the_limit_without_a_content_length() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        );
+        let size = GM_FETCH_LIMIT + 1;
+        raw.extend_from_slice(format!("{size:x}\r\n").as_bytes());
+        raw.extend_from_slice(&vec![b'a'; size]);
+        raw.extend_from_slice(b"\r\n0\r\n\r\n");
+        let url = gm_test_response(raw);
+        let err = gm_test_body(&gm_test_client(), url).expect_err("must refuse");
+        assert_eq!(err.code, "too_large");
     }
 }
