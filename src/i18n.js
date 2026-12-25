@@ -510,7 +510,6 @@ const DICT = {
     "Medium": "中",
     "Large": "大",
     "Extra large": "特大",
-    "Off": "关闭",
     "Home address": "主页地址",
     "Opened by the home button; empty uses the start page": "主页按钮打开的地址，留空则用起始页面",
     "Choose the language of the interface": "选择界面语言",

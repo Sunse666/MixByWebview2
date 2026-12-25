@@ -60,7 +60,7 @@ export function buildClearData({ settings, invoke }) {
     let message;
     try {
       const done = await invoke("clear_data", { kinds: [...picked] });
-      message = t("Cleared") + ": " + (done || []).join(", ");
+      message = t("Cleared") + ": " + (done || []).map((kind) => t(KINDS[kind] || kind)).join(", ");
     } catch (error) {
       message = t("Could not clear:") + " " + String(error);
     }
