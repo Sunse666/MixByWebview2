@@ -2,20 +2,26 @@
 
 use super::*;
 
-/// The actions a page may ask for by forwarding a key or a gesture.
+/// Actions a page may ask for without any proof that a person asked for them.
 ///
 /// `shortcut` has to be reachable from a remote page: the injected script is what turns a
 /// keystroke inside a page into one of these, because the chrome strip never sees those keys.
-/// That makes this command a surface any site can reach, and most of the actions below are
-/// about the browser window rather than about the page - a site could close the window,
-/// minimise it, open devtools, pin or duplicate tabs. Those are allowed only for callers that
-/// are the app's own pages.
+/// That makes this command a surface any site can reach, and some actions are about the
+/// browser window rather than about the page - closing the window, minimising it, opening
+/// devtools, pinning or duplicating tabs. Those stay out of this list and are allowed only
+/// for the app's own pages, or when the call carries the per-run token the injected
+/// forwarder attaches (`forwarded`): that is what keeps a real Ctrl+Shift+T or a gesture the
+/// reader configured working while a page asking for `close_window` on its own is refused.
 ///
 /// What is left here is what a page plausibly produces: its own navigation and zoom, its own
 /// find and translate, opening a link in a new tab, dismissing an overlay.
 const FROM_A_PAGE: &[&str] = &[
     "reload",
     "stop",
+    // History navigation is something a page does itself anyway, and both gestures default
+    // to it (L back, R forward) through the forwarder.
+    "back",
+    "forward",
     "zoom_in",
     "zoom_out",
     "zoom_reset",
@@ -59,6 +65,16 @@ fn page_may(action: &str) -> bool {
     FROM_A_PAGE.contains(&action)
 }
 
+/// Whether a `shortcut` call carries the per-run token the injected forwarder attaches.
+///
+/// A keystroke or a gesture comes from the same remote page as a direct `invoke`, so the
+/// action name alone cannot tell them apart. The token lives in the forwarder's closure,
+/// which page scripts cannot read, and `window.__TAURI_INTERNALS__` is non-writable, so the
+/// call cannot be intercepted to fish the token out.
+fn forwarded(expected: &str, token: Option<&str>) -> bool {
+    matches!(token, Some(token) if !token.is_empty() && !expected.is_empty() && token == expected)
+}
+
 #[tauri::command]
 pub async fn shortcut(
     app: AppHandle,
@@ -66,11 +82,16 @@ pub async fn shortcut(
     webview: tauri::Webview,
     state: State<'_, AppState>,
     action: String,
+    token: Option<String>,
 ) -> Result<(), AppError> {
     // A page asks for the actions a page can produce; anything about the window itself has to
-    // come from the app's own pages, which is what the chrome strip is. The check is here
-    // rather than in the match so a new action defaults to "not for a page".
-    if !trusted(&webview) && !page_may(&action) {
+    // come from the app's own pages, which is what the chrome strip is, or from a keystroke
+    // or gesture the injected forwarder turned into an action and signed with the run token.
+    // The check is here rather than in the match so a new action defaults to "not for a page".
+    if !trusted(&webview)
+        && !page_may(&action)
+        && !forwarded(&state.shortcut_token, token.as_deref())
+    {
         crate::logging::warn(&format!(
             "refused shortcut {action} for a page that may not ask for it"
         ));
@@ -110,6 +131,7 @@ pub async fn shortcut(
         }
         "next_tab" => cycle_tab(&app, &window, 1).await,
         "prev_tab" => cycle_tab(&app, &window, -1).await,
+        "back" | "forward" => tab_nav(app, window, state, action).await?,
         "focus_url" => {
             let _ = window.set_focus();
             if let Some(chrome) = app.get_webview(&format!("{}-chrome", window.label())) {
@@ -314,7 +336,7 @@ pub async fn shortcut(
 
 #[cfg(test)]
 mod tests {
-    use super::{page_may, FROM_A_PAGE};
+    use super::{forwarded, page_may, FROM_A_PAGE};
 
     #[test]
     fn a_page_may_ask_for_the_things_a_page_produces() {
@@ -327,9 +349,23 @@ mod tests {
             "close_tab",
             "bookmark",
             "focus_url",
+            "back",
+            "forward",
         ] {
             assert!(page_may(action), "should be allowed: {action}");
         }
+    }
+
+    #[test]
+    fn a_forwarded_shortcut_needs_the_run_token() {
+        // The forwarder signs its calls with the run token so keys and gestures reach the
+        // window actions below; anything else must not get through with an empty or missing
+        // token, and an empty expected token must never match either.
+        assert!(forwarded("run-secret", Some("run-secret")));
+        assert!(!forwarded("run-secret", Some("")));
+        assert!(!forwarded("run-secret", Some("other")));
+        assert!(!forwarded("run-secret", None));
+        assert!(!forwarded("", Some("")));
     }
 
     #[test]

@@ -182,6 +182,9 @@ pub struct AppState {
     pub scripts: Vec<crate::userscripts::ScriptInfo>,
     /// Per-run secret embedded in the userscript loader and required by `gm_fetch`.
     pub gm_token: String,
+    /// Per-run secret embedded in the injected forwarder so `shortcut` can tell a forwarded
+    /// keystroke or gesture from a page calling the command for a window action itself.
+    pub shortcut_token: String,
 }
 
 impl AppState {
@@ -195,6 +198,7 @@ impl AppState {
         let mut opts = crate::tabs::WebviewOpts::for_dirs(&dirs, &extensions);
         let scripts = userscripts.iter().map(|script| script.info()).collect();
         let gm_token = crate::userscripts::new_token();
+        let shortcut_token = crate::userscripts::new_token();
         let scripts_js = crate::userscripts::loader_js(&userscripts, &gm_token);
         opts.userscripts = scripts_js.clone();
         let downloads = crate::downloads::load_history(&dirs);
@@ -234,6 +238,7 @@ impl AppState {
             }),
             scripts,
             gm_token,
+            shortcut_token,
             dirs,
             cores: parking_lot::RwLock::new(cores),
             settings: parking_lot::RwLock::new(settings),

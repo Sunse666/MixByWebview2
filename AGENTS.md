@@ -113,9 +113,11 @@ measurements, not preference:
   need the per-launch `gm_token` (`userscripts::new_token()`) that ordinary pages cannot
   obtain. When adding a remote-callable command, update `remote.json`, `main.rs` and run
   `gen-commands.js`.
-- **Shortcuts must be forwarded by the injected page script**: the allowlist in
-  `ipc/keys.rs` must match the actions the injected script actually sends; a test guards
-  this. An action that is blocked simply does nothing when pressed.
+- **Shortcuts must be forwarded by the injected page script**: `shortcut` takes
+  window-level actions only from trusted pages or when the call carries the per-run
+  `shortcut_token` that `tabs.rs` embeds in the forwarder's closure (keys, gestures); the
+  allowlist in `ipc/keys.rs` stays for what a page may ask for on its own, and a test
+  guards it. An action the forwarder cannot get through simply does nothing when pressed.
 - **Settings writes go through `settings_set`**: the backend's `Settings::sanitize()`
   normalises on write and on load (clamps numbers, fixes enums); the frontend must fill
   controls back from the returned saved settings and must not assume the typed value was

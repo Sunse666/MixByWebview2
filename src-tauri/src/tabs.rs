@@ -339,6 +339,20 @@ pub fn default_drag() -> std::collections::BTreeMap<String, String> {
 
 const SHORTCUT_FORWARDER: &str = include_str!("injected/forwarder.js");
 
+/// Wraps the page forwarder with the per-run token its `shortcut` calls carry.
+///
+/// The token is a variable inside this closure, never a property on `window`, so page
+/// scripts cannot read it; and the wrapper keeps the forwarder's top-level statements in
+/// the closure too. `shortcut` accepts window-level actions from a remote page only when
+/// the call carries this token, which is what separates a real keystroke or gesture from a
+/// page invoking the command directly.
+fn shortcut_forwarder(token: &str) -> String {
+    let json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        "(function () {{\nvar __mixShortcutToken = {json};\nvar __mixSendShortcut = function (action) {{\n  if (!window.__TAURI_INTERNALS__ || !window.__TAURI_INTERNALS__.invoke) return;\n  window.__TAURI_INTERNALS__.invoke(\"shortcut\", {{ action: action, token: __mixShortcutToken }}).catch(function () {{}});\n}};\n{SHORTCUT_FORWARDER}\n}})();\n"
+    )
+}
+
 /// Where the webview keeps its profile and, on Windows, its extensions.
 #[derive(Clone, Debug, Default)]
 pub struct WebviewOpts {
@@ -534,6 +548,10 @@ pub fn create(
     let app = win.app_handle().clone();
     let nav_app = app.clone();
     let owner = crate::ipc::window_of_tab(id).to_string();
+    let shortcut_token = app
+        .try_state::<crate::ipc::AppState>()
+        .map(|state| state.shortcut_token.clone())
+        .unwrap_or_default();
     let target = parse_url(url).unwrap_or_else(|| "about:blank".parse().expect("static url"));
     let background = win
         .app_handle()
@@ -558,7 +576,7 @@ pub fn create(
         })
         .initialization_script(custom_css_script())
         .initialization_script(shortcut_prefix())
-        .initialization_script(SHORTCUT_FORWARDER)
+        .initialization_script(shortcut_forwarder(&shortcut_token))
         .on_navigation({
             let tab_id = id.to_string();
             let app = nav_app;
@@ -784,7 +802,10 @@ pub(crate) fn insertion_point(
 
 #[cfg(test)]
 mod tests {
-    use super::{foreign_scheme, insertion_point, page_words, proxy_label, scheme_allowed, Tab};
+    use super::{
+        foreign_scheme, insertion_point, page_words, proxy_label, scheme_allowed,
+        shortcut_forwarder, Tab,
+    };
     use crate::ipc::TabGroup;
 
     /// A tab with nothing but an id: the only field the placement question looks at.
@@ -992,5 +1013,18 @@ mod tests {
             proxy_label("manual", " http://127.0.0.1:7890 "),
             "manual http://127.0.0.1:7890"
         );
+    }
+
+    #[test]
+    fn the_page_forwarder_carries_the_run_token_inside_its_closure() {
+        let script = shortcut_forwarder("a\"b");
+        assert!(script.starts_with("(function () {\n"));
+        assert!(script.contains("var __mixShortcutToken = \"a\\\"b\";"));
+        assert!(script.contains("token: __mixShortcutToken"));
+        assert!(script.trim_end().ends_with("})();"));
+        // The forwarder no longer invokes `shortcut` itself: every key and gesture goes
+        // through the one helper that attaches the token.
+        assert_eq!(script.matches("\"shortcut\"").count(), 1);
+        assert!(!script.contains("invoke(\"shortcut\", { action: action })"));
     }
 }

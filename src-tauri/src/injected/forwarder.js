@@ -3,7 +3,7 @@
     if (event.button !== 0 || __mixDismiss) return;
     __mixDismiss = true;
     setTimeout(() => { __mixDismiss = false; }, 100);
-    window.__TAURI_INTERNALS__.invoke("shortcut", { action: "dismiss" }).catch(() => {});
+    __mixSendShortcut("dismiss");
   }, true);
 
 (function () {
@@ -1158,8 +1158,7 @@
   window.__mixKeys = true;
 
   var send = function (action) {
-    if (!window.__TAURI_INTERNALS__ || !window.__TAURI_INTERNALS__.invoke) return;
-    window.__TAURI_INTERNALS__.invoke("shortcut", { action: action }).catch(function () {});
+    __mixSendShortcut(action);
   };
 
   var comboOf = function (event) {
@@ -1401,8 +1400,7 @@
     .split(/[,\s]+/)
     .filter(Boolean);
   function send(action) {
-    if (!window.__TAURI_INTERNALS__ || !window.__TAURI_INTERNALS__.invoke) return;
-    window.__TAURI_INTERNALS__.invoke("shortcut", { action: action }).catch(function () {});
+    __mixSendShortcut(action);
   }
 
   var host = location.hostname.replace(/^www\./, '').toLowerCase();

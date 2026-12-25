@@ -281,6 +281,7 @@ pub fn install(app: &mut tauri::App) {
                     chrome,
                     state,
                     "devtools".to_string(),
+                    None,
                 );
                 let _ = tauri::async_runtime::block_on(call);
             });
