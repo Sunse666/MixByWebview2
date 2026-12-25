@@ -244,7 +244,10 @@ async function boot() {
       // while the dictionary is keyed by Chrome's names for the same timings.
       const runAtName = RUN_AT_NAMES[script.run_at] || "document_end";
       const version = script.version ? "v" + script.version + " · " : "";
-      runAt.textContent = version + t(runAtName) + " · " + (script.matches || []).slice(0, 3).join(", ");
+      // A script may match through @include only; showing just @match left the line ending
+      // in a bare separator.
+      const patterns = (script.matches || []).concat(script.includes || []);
+      runAt.textContent = version + t(runAtName) + " · " + patterns.slice(0, 3).join(", ");
 
       const actions = document.createElement("div");
       actions.className = "card-actions";

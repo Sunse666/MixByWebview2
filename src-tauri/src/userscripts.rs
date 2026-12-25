@@ -9,6 +9,8 @@ pub struct ScriptInfo {
     pub version: String,
     pub run_at: String,
     pub matches: Vec<String>,
+    pub includes: Vec<String>,
+    pub excludes: Vec<String>,
     pub path: String,
     /// Disabled scripts are listed but never injected.
     #[serde(default)]
@@ -46,6 +48,8 @@ impl Userscript {
             version: self.version.clone(),
             run_at: self.run_at.clone(),
             matches: self.matches.clone(),
+            includes: self.includes.clone(),
+            excludes: self.excludes.clone(),
             path: self.path.clone(),
             disabled: self.disabled,
         }
@@ -889,6 +893,17 @@ mod tests {
         assert_eq!(info.version, "1.2.3");
         let plain = parse(SCRIPT).expect("parse");
         assert!(plain.description.is_empty() && plain.version.is_empty());
+    }
+
+    #[test]
+    fn include_patterns_travel_to_the_card() {
+        // A script that only has @include has an empty @match list; the card still needs
+        // something to show besides the timing.
+        let source = "// ==UserScript==\n// @name Include Only\n// @include https://example.org/*\n// @exclude https://example.org/private/*\n// ==/UserScript==\n";
+        let info = parse(source).expect("parse").info();
+        assert!(info.matches.is_empty());
+        assert_eq!(info.includes, vec!["https://example.org/*"]);
+        assert_eq!(info.excludes, vec!["https://example.org/private/*"]);
     }
 
     #[test]
