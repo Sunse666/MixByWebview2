@@ -1227,6 +1227,18 @@
     window.__TAURI_INTERNALS__.invoke("context_menu", { request: payload }).catch(function () {});
   };
 
+  // Names the userscript loader collected through GM_registerMenuCommand. The menu runs in
+  // another webview, so only the captions travel over IPC; the callbacks stay in this page.
+  var scriptMenuCommands = function () {
+    try {
+      var host = window.top && window.top.__mixScriptMenu ? window.top : window;
+      if (host.__mixScriptMenu) return host.__mixScriptMenu.list().slice(0, 20);
+    } catch (error) {
+      /* cross origin */
+    }
+    return null;
+  };
+
   window.addEventListener("contextmenu", function (event) {
     if (window.__mixGesturePending) {
       window.__mixGesturePending = false;
@@ -1257,7 +1269,8 @@
       link: link ? link.href : null,
       image: image ? (image.currentSrc || image.src) : null,
       selection: selection ? selection.slice(0, 200) : null,
-      editable: !!(event.target.isContentEditable || /^(input|textarea)$/i.test(event.target.tagName || ""))
+      editable: !!(event.target.isContentEditable || /^(input|textarea)$/i.test(event.target.tagName || "")),
+      scripts: scriptMenuCommands()
     });
   }, true);
 

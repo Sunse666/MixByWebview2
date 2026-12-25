@@ -425,6 +425,23 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
     return style;
   }};
 
+  // GM_registerMenuCommand entries, shown in the browser's page context menu.
+  var MENU = [];
+  var registerMenu = function (caption, run) {{
+    if (typeof run !== "function") return 0;
+    var id = MENU.length ? MENU[MENU.length - 1].id + 1 : 1;
+    MENU.push({{ id: id, caption: String(caption || "userscript"), run: run }});
+    return id;
+  }};
+  var unregisterMenu = function (id) {{
+    for (var i = 0; i < MENU.length; i += 1) {{
+      if (MENU[i].id === id) {{
+        MENU.splice(i, 1);
+        return;
+      }}
+    }}
+  }};
+
   var runOne = function (script) {{
     var store = gm(script.name);
     var sandbox = {{
@@ -433,6 +450,8 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
       GM_deleteValue: store.del,
       GM_listValues: store.keys,
       GM_addStyle: addStyle,
+      GM_registerMenuCommand: registerMenu,
+      GM_unregisterMenuCommand: unregisterMenu,
       GM_info: {{ script: {{ name: script.name }} }},
       unsafeWindow: window
     }};
@@ -443,6 +462,8 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
         "GM_deleteValue",
         "GM_listValues",
         "GM_addStyle",
+        "GM_registerMenuCommand",
+        "GM_unregisterMenuCommand",
         "GM_info",
         "unsafeWindow",
         script.code
@@ -452,6 +473,8 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
         sandbox.GM_deleteValue,
         sandbox.GM_listValues,
         sandbox.GM_addStyle,
+        sandbox.GM_registerMenuCommand,
+        sandbox.GM_unregisterMenuCommand,
         sandbox.GM_info,
         sandbox.unsafeWindow
       );
@@ -467,6 +490,32 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
       }} catch (ignored) {{}}
     }}
   }};
+
+  // Only the top document owns the menu: a subframe's callbacks belong to that frame, and
+  // the context menu opened on the top page would run them against the wrong window.
+  if (window.top === window.self) {{
+    window.__mixScriptMenu = {{
+      list: function () {{
+        return MENU.map(function (item) {{ return item.caption; }});
+      }},
+      run: function (index) {{
+        var item = MENU[index];
+        if (!item) return;
+        try {{
+          item.run();
+        }} catch (error) {{
+          console.warn("[mix] userscript menu failed:", item.caption, error);
+          try {{
+            if (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) {{
+              window.__TAURI_INTERNALS__.invoke("ui_log", {{
+                message: "userscript menu failed: " + item.caption + ": " + String((error && error.message) || error)
+              }}).catch(function () {{}});
+            }}
+          }} catch (ignored) {{}}
+        }}
+      }}
+    }};
+  }}
 
   var run = function (at) {{
     SCRIPTS.forEach(function (script) {{
@@ -642,6 +691,21 @@ mod tests {
         let loader = loader_js(&[parse(SCRIPT).expect("parse")]);
         assert!(loader.contains("userscript failed: "), "{loader}");
         assert!(loader.contains("ui_log"), "{loader}");
+    }
+
+    #[test]
+    fn menu_commands_are_registered_and_runnable() {
+        let loader = loader_js(&[parse(SCRIPT).expect("parse")]);
+        for needle in [
+            "GM_registerMenuCommand",
+            "GM_unregisterMenuCommand",
+            "window.__mixScriptMenu",
+            "window.top === window.self",
+            "userscript menu failed: ",
+            "ui_log",
+        ] {
+            assert!(loader.contains(needle), "loader is missing {needle}");
+        }
     }
 
     #[test]

@@ -2188,6 +2188,16 @@ async function bootMenu() {
   });
   item("\u2691", "Inspect", "", () => invoke("shortcut", { action: "devtools" }));
 
+  // Userscript menu commands are named by the scripts themselves, so their captions are
+  // data rather than dictionary keys; each row sends its position back to the page.
+  const scriptCommands = Array.isArray(context.scripts) ? context.scripts : [];
+  if (scriptCommands.length) {
+    divider();
+    scriptCommands.forEach((caption, index) => {
+      item("\u2699", caption, "", () => invoke("script_menu_run", { index }));
+    });
+  }
+
   menu.addEventListener("pointerdown", (event) => {
     if (event.target === menu) invoke("overlay_close").catch(() => {});
   });

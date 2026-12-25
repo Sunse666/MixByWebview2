@@ -79,6 +79,7 @@ fn main() {
         "script_list",
         "script_read",
         "script_save",
+        "script_menu_run",
         "ui_log",
         "zoom_get",
         "zoom_step",

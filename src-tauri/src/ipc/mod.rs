@@ -360,6 +360,12 @@ pub struct MenuContext {
     pub editable: bool,
     /// The tab a menu was opened for.
     pub tab: Option<String>,
+    /// Captions of GM_registerMenuCommand entries the page offered when this menu opened.
+    #[serde(default)]
+    pub scripts: Vec<String>,
+    /// Webview label of the page that opened the context menu; never sent to the overlay.
+    #[serde(skip)]
+    pub page: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -371,6 +377,7 @@ pub struct MenuRequest {
     pub image: Option<String>,
     pub selection: Option<String>,
     pub editable: Option<bool>,
+    pub scripts: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize)]

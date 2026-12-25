@@ -130,7 +130,7 @@ Mix/
 
 **扩展**：解压后的文件夹放进 `crx/`，扩展页会显示。支持 MV3。
 
-**用户脚本**：`javascript/` 里放 `*.user.js`，支持 `@name` / `@description` / `@version`（卡片显示）/ `@match` / `@run-at`（`document-start` / `document-end` / `document-idle`）/ `@noframes`（不在子框架执行）。用户脚本页可新建、编辑、启用/停用或删除。
+**用户脚本**：`javascript/` 里放 `*.user.js`，支持 `@name` / `@description` / `@version`（卡片显示）/ `@match` / `@run-at`（`document-start` / `document-end` / `document-idle`）/ `@noframes`（不在子框架执行）。用户脚本页可新建、编辑、启用/停用或删除；脚本通过 `GM_registerMenuCommand` 注册的命令出现在网页右键菜单里。
 
 ## 自定义
 
@@ -151,7 +151,7 @@ Mix/
 
 - **不支持密码管理**：没有凭据库集成，也没有自动填充
 - **挂起、撤销关闭、会话恢复都只记住地址**：页面会重新加载，浏览器的后退/前进历史、未提交的表单内容、已选中的上传文件都会丢。默认最多 12 个标签同时存活，超出即挂起
-- **用户脚本提供 `GM_getValue` / `GM_setValue` / `GM_deleteValue` / `GM_listValues` / `GM_addStyle` / `GM_info` / `unsafeWindow`**；用到 `GM_xmlhttpRequest`、`GM_registerMenuCommand` 的脚本会失败，同步抛出的错误会在 DevTools 控制台和 `UserData/logs/mix.log` 各留一条（`ui: userscript failed: <名字>: <错误>`）
+- **用户脚本提供 `GM_getValue` / `GM_setValue` / `GM_deleteValue` / `GM_listValues` / `GM_addStyle` / `GM_registerMenuCommand` / `GM_unregisterMenuCommand` / `GM_info` / `unsafeWindow`**；用到 `GM_xmlhttpRequest` 的脚本会失败，同步抛出的错误会在 DevTools 控制台和 `UserData/logs/mix.log` 各留一条（`ui: userscript failed: <名字>: <错误>`）
 - **翻译依赖第三方网页接口**（`cn.bing.com`；开启回退时依次用 Google 翻译与 MyMemory），接口变动或网络受限时会失败；跨域 iframe 内的文字无法翻译（同源 iframe 与开放的 Shadow DOM 可以）
 - **输入法只验证到跟按键不冲突**：组合输入时不会把按键当成浏览器快捷键（实测），但候选窗跟随光标要靠真人用真输入法看
 - **只能装 MV3 扩展**，且扩展的 popup 气泡打不开（WebView2 没暴露该接口），只能看扩展信息

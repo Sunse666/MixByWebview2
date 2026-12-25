@@ -913,6 +913,36 @@ pub async fn script_remove(
     Ok(())
 }
 
+/// Runs one command a page registered through `GM_registerMenuCommand`.
+///
+/// Only an app page (the overlay) may ask; the page that offered the menu is remembered
+/// with the menu context, so a tab switch while the menu is open cannot send the command
+/// to whichever page happens to be in front now.
+#[tauri::command]
+pub async fn script_menu_run(
+    app: tauri::AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+    index: u32,
+) -> Result<(), AppError> {
+    require_trusted(&webview)?;
+    let page = state.ui.read().menu_context.page.clone();
+    let Some(label) = page else {
+        return Err(AppError::new(
+            "script_menu",
+            "no page offered a script menu",
+        ));
+    };
+    let target = app
+        .get_webview(&label)
+        .ok_or_else(|| AppError::new("script_menu", "the page is gone"))?;
+    target
+        .eval(format!(
+            "window.__mixScriptMenu && window.__mixScriptMenu.run({index})"
+        ))
+        .map_err(|err| AppError::new("script_menu", err.to_string()))
+}
+
 /// Reads one userscript's whole file so the scripts page can edit it in place.
 #[tauri::command]
 pub async fn script_read(

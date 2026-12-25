@@ -87,6 +87,7 @@ pub async fn chrome_menu(
 
 #[tauri::command]
 pub async fn context_menu(
+    webview: tauri::Webview,
     app: AppHandle,
     window: tauri::Window,
     state: State<'_, AppState>,
@@ -106,6 +107,15 @@ pub async fn context_menu(
             .map(|value| value.chars().take(200).collect()),
         editable: request.editable.unwrap_or(false),
         tab: None,
+        scripts: request
+            .scripts
+            .unwrap_or_default()
+            .into_iter()
+            .map(|value| value.trim().chars().take(60).collect::<String>())
+            .filter(|value| !value.is_empty())
+            .take(20)
+            .collect(),
+        page: Some(webview.label().to_string()),
     };
     state.ui.write().menu_context = context.clone();
 

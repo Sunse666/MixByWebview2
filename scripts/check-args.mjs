@@ -38,7 +38,7 @@ function commandParameters() {
         const [, param, type] = declared;
         // Tauri fills these in; a page never sends them. Matched on the type, because a
         // command may well take a `window: String` of its own next to the injected window.
-        if (/^(AppHandle|State<|tauri::Window|tauri::Webview)/.test(type)) continue;
+        if (/^(?:tauri::)?(?:AppHandle|Window|Webview)\b|^State</.test(type)) continue;
         // `param: Option<T>` may be left out by a caller.
         params.push({ name: param, optional: type.startsWith("Option<") });
       }

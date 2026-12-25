@@ -51,6 +51,7 @@
     "allow-script-list",
     "allow-script-read",
     "allow-script-save",
+    "allow-script-menu-run",
     "allow-ui-log",
     "allow-zoom-get",
     "allow-zoom-step",
