@@ -484,13 +484,22 @@ pub fn loader_js(scripts: &[Userscript], token: &str) -> String {
   }};
 
   var GM_TOKEN = {token_json};
+  var gmNextId = 1;
+  var gmAbortRequest = function (id) {{
+    try {{
+      if (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) {{
+        window.__TAURI_INTERNALS__.invoke("gm_abort", {{ token: GM_TOKEN, id: id }}).catch(function () {{}});
+      }}
+    }} catch (error) {{}}
+  }};
 
   // GM_xmlhttpRequest borrows the app's HTTP client, because a page cannot read another
   // origin's response. The token keeps this closed to plain page scripts.
   var gmRequest = function (options) {{
     var details = options || {{}};
-    var aborted = false;
-    var handle = {{ abort: function () {{ aborted = true; }} }};
+    var id = gmNextId++;
+    var url = String(details.url || "");
+    var settled = false;
     var fire = function (name, value) {{
       if (typeof details[name] !== "function") return;
       try {{
@@ -499,12 +508,31 @@ pub fn loader_js(scripts: &[Userscript], token: &str) -> String {
         console.warn("[mix] GM_xmlhttpRequest " + name + " failed:", error);
       }}
     }};
+    var failure = function (code, message) {{
+      return {{
+        readyState: 4, status: 0, statusText: "", responseHeaders: "",
+        responseText: "", finalUrl: url, error: message, errorCode: code
+      }};
+    }};
+    var handle = {{ abort: function () {{
+      if (settled) return;
+      settled = true;
+      // The backend is told as well, so the transfer stops instead of running to the end
+      // with nobody left to hear the answer.
+      gmAbortRequest(id);
+      setTimeout(function () {{
+        var value = failure("aborted", "aborted");
+        fire("onabort", value);
+        fire("onloadend", value);
+      }}, 0);
+    }} }};
     if (!(window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke)) {{
       setTimeout(function () {{
-        fire("onerror", {{
-          readyState: 4, status: 0, statusText: "", responseHeaders: "",
-          responseText: "", finalUrl: "", error: "GM_xmlhttpRequest is not available here"
-        }});
+        if (settled) return;
+        settled = true;
+        var value = failure("unavailable", "GM_xmlhttpRequest is not available here");
+        fire("onerror", value);
+        fire("onloadend", value);
       }}, 0);
       return handle;
     }}
@@ -521,23 +549,27 @@ pub fn loader_js(scripts: &[Userscript], token: &str) -> String {
     if (body !== null && !headers["Content-Type"] && !headers["content-type"]) {{
       headers["Content-Type"] = "application/x-www-form-urlencoded";
     }}
+    var timeout = Number(details.timeout);
     window.__TAURI_INTERNALS__.invoke("gm_fetch", {{
       token: GM_TOKEN,
       request: {{
+        id: id,
         method: String(details.method || "GET").toUpperCase(),
-        url: String(details.url || ""),
+        url: url,
         headers: headers,
-        body: body
+        body: body,
+        timeout: timeout > 0 ? Math.floor(timeout) : null
       }}
     }}).then(function (response) {{
-      if (aborted) return;
+      if (settled) return;
+      settled = true;
       var result = {{
         readyState: 4,
         status: response.status,
         statusText: response.statusText || "",
         responseHeaders: response.headers || "",
         responseText: response.text || "",
-        finalUrl: response.finalUrl || String(details.url || "")
+        finalUrl: response.finalUrl || url
       }};
       if (details.responseType === "json") {{
         try {{ result.response = JSON.parse(result.responseText); }}
@@ -548,14 +580,13 @@ pub fn loader_js(scripts: &[Userscript], token: &str) -> String {
       fire("onload", result);
       fire("onloadend", result);
     }}).catch(function (error) {{
-      if (aborted) return;
+      if (settled) return;
+      settled = true;
+      var code = (error && error.code) || "network";
       var detail = (error && (error.message || error.code)) || String(error);
-      var failure = {{
-        readyState: 4, status: 0, statusText: "", responseHeaders: "",
-        responseText: "", finalUrl: String(details.url || ""), error: String(detail)
-      }};
-      fire("onerror", failure);
-      fire("onloadend", failure);
+      var value = failure(code, String(detail));
+      fire(code === "timeout" ? "ontimeout" : "onerror", value);
+      fire("onloadend", value);
     }});
     return handle;
   }};
@@ -939,9 +970,13 @@ mod tests {
             "GM_xmlhttpRequest: gmRequest",
             "\"s3cret\"",
             "invoke(\"gm_fetch\"",
+            "invoke(\"gm_abort\"",
             "responseHeaders",
             "onloadend",
             "onerror",
+            "onabort",
+            "ontimeout",
+            "timeout: timeout > 0 ? Math.floor(timeout) : null",
             "responseType === \"json\"",
         ] {
             assert!(loader.contains(needle), "loader is missing {needle}");

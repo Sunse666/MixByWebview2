@@ -82,6 +82,7 @@ fn main() {
         "script_menu_run",
         "ui_log",
         "gm_fetch",
+        "gm_abort",
         "zoom_get",
         "zoom_step",
         "tab_print",

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-gm-abort"
+description = "Enables the gm_abort command without any pre-configured scope."
+commands.allow = ["gm_abort"]
+
+[[permission]]
+identifier = "deny-gm-abort"
+description = "Denies the gm_abort command without any pre-configured scope."
+commands.deny = ["gm_abort"]

@@ -204,6 +204,7 @@ fn main() {
             ipc::script_menu_run,
             ipc::ui_log,
             ipc::gm_fetch,
+            ipc::gm_abort,
             ipc::zoom_get,
             ipc::zoom_step,
             ipc::tab_print,

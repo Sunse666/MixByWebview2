@@ -1,6 +1,11 @@
 //! Downloads, backups, userscripts, clipboard and the other shell-level commands.
 
 use super::*;
+use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 #[tauri::command]
 pub async fn download_list(
@@ -1495,6 +1500,10 @@ pub async fn app_clear_data(
 
 /// Largest GM_xmlhttpRequest response read into memory.
 const GM_FETCH_LIMIT: usize = 4 * 1024 * 1024;
+/// How long a GM_xmlhttpRequest may take when the script names no timeout.
+const GM_TIMEOUT_DEFAULT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Longest timeout a script may ask for; a page must not pin a connection forever.
+const GM_TIMEOUT_MAX: std::time::Duration = std::time::Duration::from_secs(120);
 
 #[derive(Deserialize)]
 pub struct GmFetchRequest {
@@ -1502,9 +1511,15 @@ pub struct GmFetchRequest {
     pub method: String,
     pub url: String,
     #[serde(default)]
-    pub headers: std::collections::HashMap<String, String>,
+    pub headers: HashMap<String, String>,
     #[serde(default)]
     pub body: Option<String>,
+    /// Caller-chosen id, so `gm_abort` can stop a request that is still running.
+    #[serde(default)]
+    pub id: Option<u64>,
+    /// Milliseconds; zero or absent means the default.
+    #[serde(default)]
+    pub timeout: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -1583,6 +1598,91 @@ fn gm_headers(
     Ok(headers)
 }
 
+/// Takes how long the script allows a GM_xmlhttpRequest to run.
+///
+/// Zero or absent keeps the default; a script cannot ask for a wait longer than the cap,
+/// because a page must not be able to pin a connection for as long as it likes.
+fn gm_timeout(ms: Option<u64>) -> std::time::Duration {
+    match ms {
+        Some(ms) if ms > 0 => std::time::Duration::from_millis(ms).min(GM_TIMEOUT_MAX),
+        _ => GM_TIMEOUT_DEFAULT,
+    }
+}
+
+/// Classifies a transport failure, so the page can tell a timeout from a plain error.
+fn gm_transport_error(err: reqwest::Error) -> AppError {
+    if err.is_timeout() {
+        AppError::new("timeout", "GM_xmlhttpRequest timed out")
+    } else {
+        AppError::new("network", err.to_string())
+    }
+}
+
+/// One running GM_xmlhttpRequest that `gm_abort` may still stop.
+#[derive(Default)]
+struct GmCancel {
+    aborted: AtomicBool,
+    /// The task waiting on `gm_fetch`, woken when the flag flips.
+    waker: Mutex<Option<std::task::Waker>>,
+}
+
+fn gm_cancels() -> &'static Mutex<HashMap<u64, Arc<GmCancel>>> {
+    static CANCELS: OnceLock<Mutex<HashMap<u64, Arc<GmCancel>>>> = OnceLock::new();
+    CANCELS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Marks a running request as cancelled and wakes the task waiting on it.
+///
+/// Only the first call for an id answers true: once the flag is set there is nothing left
+/// to stop. The entry itself stays until the request's guard drops, so a late abort that
+/// arrives while the future is unwinding still flips the flag.
+fn gm_cancel(id: u64) -> bool {
+    let cancel = gm_cancels().lock().get(&id).cloned();
+    let Some(cancel) = cancel else {
+        return false;
+    };
+    if cancel.aborted.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    if let Some(waker) = cancel.waker.lock().take() {
+        waker.wake();
+    }
+    true
+}
+
+/// Drops the abort entry when the request finishes, however it finishes.
+struct GmCancelGuard(u64);
+
+impl Drop for GmCancelGuard {
+    fn drop(&mut self) {
+        gm_cancels().lock().remove(&self.0);
+    }
+}
+
+/// Runs `future`, giving up as soon as `cancel` is flipped by `gm_abort`.
+///
+/// Dropping the inner future is what closes the connection; without this an abort only
+/// suppressed the callbacks while the transfer kept running to the end.
+async fn gm_wait<F: Future>(future: F, cancel: Option<Arc<GmCancel>>) -> Option<F::Output> {
+    let mut future = Box::pin(future);
+    let Some(cancel) = cancel else {
+        return Some(future.await);
+    };
+    std::future::poll_fn(move |cx| {
+        if cancel.aborted.load(Ordering::SeqCst) {
+            return std::task::Poll::Ready(None);
+        }
+        *cancel.waker.lock() = Some(cx.waker().clone());
+        // The abort may have landed between the check and storing the waker; waking would
+        // then have found nothing to wake, so look once more before polling the request.
+        if cancel.aborted.load(Ordering::SeqCst) {
+            return std::task::Poll::Ready(None);
+        }
+        future.as_mut().poll(cx).map(Some)
+    })
+    .await
+}
+
 /// GM_xmlhttpRequest: the app's HTTP client on behalf of a userscript.
 ///
 /// The token is the only thing that tells a userscript apart from the page it runs in, so
@@ -1605,8 +1705,9 @@ pub async fn gm_fetch(
     let method = gm_method(&request.method)?;
     let url = gm_url(&request.url)?;
     let headers = gm_headers(&request.headers)?;
+    let timeout = gm_timeout(request.timeout);
     let client = crate::net::client_builder()
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(timeout)
         .build()
         .map_err(|err| AppError::new("network", err.to_string()))?;
     let mut builder = client.request(method.clone(), url);
@@ -1618,42 +1719,64 @@ pub async fn gm_fetch(
             builder = builder.body(body);
         }
     }
-    let response = builder
-        .send()
-        .await
-        .map_err(|err| AppError::new("network", err.to_string()))?;
-    let status = response.status();
-    let final_url = response.url().to_string();
-    let mut header_text = String::new();
-    for (name, value) in response.headers() {
-        if let Ok(value) = value.to_str() {
-            header_text.push_str(name.as_str());
-            header_text.push_str(": ");
-            header_text.push_str(value);
-            header_text.push_str("\r\n");
+
+    let (cancel, _guard) = match request.id {
+        Some(id) => {
+            let cancel = Arc::new(GmCancel::default());
+            gm_cancels().lock().insert(id, cancel.clone());
+            (Some(cancel), Some(GmCancelGuard(id)))
         }
-    }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|err| AppError::new("network", err.to_string()))?;
-    if bytes.len() > GM_FETCH_LIMIT {
+        None => (None, None),
+    };
+    let work = async {
+        let response = builder.send().await.map_err(gm_transport_error)?;
+        let status = response.status();
+        let final_url = response.url().to_string();
+        let mut header_text = String::new();
+        for (name, value) in response.headers() {
+            if let Ok(value) = value.to_str() {
+                header_text.push_str(name.as_str());
+                header_text.push_str(": ");
+                header_text.push_str(value);
+                header_text.push_str("\r\n");
+            }
+        }
+        let bytes = response.bytes().await.map_err(gm_transport_error)?;
+        if bytes.len() > GM_FETCH_LIMIT {
+            return Err(AppError::new(
+                "too_large",
+                format!(
+                    "GM_xmlhttpRequest response is {} bytes; the limit is {} bytes",
+                    bytes.len(),
+                    GM_FETCH_LIMIT
+                ),
+            ));
+        }
+        Ok(GmFetchResponse {
+            status: status.as_u16(),
+            status_text: status.canonical_reason().unwrap_or_default().to_string(),
+            headers: header_text,
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+            final_url,
+        })
+    };
+    let Some(result) = gm_wait(work, cancel).await else {
+        return Err(AppError::new("aborted", "GM_xmlhttpRequest was aborted"));
+    };
+    result
+}
+
+/// Stops a running GM_xmlhttpRequest by the id the loader gave it.
+#[tauri::command]
+pub fn gm_abort(state: State<'_, AppState>, token: String, id: u64) -> Result<bool, AppError> {
+    if token.is_empty() || token != state.gm_token {
+        crate::logging::warn("denied gm_abort: the token did not match");
         return Err(AppError::new(
-            "too_large",
-            format!(
-                "GM_xmlhttpRequest response is {} bytes; the limit is {} bytes",
-                bytes.len(),
-                GM_FETCH_LIMIT
-            ),
+            "untrusted",
+            "only userscripts may use GM_xmlhttpRequest",
         ));
     }
-    Ok(GmFetchResponse {
-        status: status.as_u16(),
-        status_text: status.canonical_reason().unwrap_or_default().to_string(),
-        headers: header_text,
-        text: String::from_utf8_lossy(&bytes).into_owned(),
-        final_url,
-    })
+    Ok(gm_cancel(id))
 }
 
 #[cfg(test)]
@@ -1693,5 +1816,25 @@ mod tests {
         let mut broken = std::collections::HashMap::new();
         broken.insert("bad header".to_string(), "x".to_string());
         assert!(gm_headers(&broken).is_err());
+    }
+
+    #[test]
+    fn gm_timeout_defaults_and_is_capped() {
+        assert_eq!(gm_timeout(None), GM_TIMEOUT_DEFAULT);
+        assert_eq!(gm_timeout(Some(0)), GM_TIMEOUT_DEFAULT);
+        assert_eq!(gm_timeout(Some(5000)), std::time::Duration::from_secs(5));
+        assert_eq!(gm_timeout(Some(999_999)), GM_TIMEOUT_MAX);
+    }
+
+    #[test]
+    fn gm_abort_only_reaches_a_registered_request() {
+        let cancel = Arc::new(GmCancel::default());
+        gm_cancels().lock().insert(41, cancel.clone());
+        let guard = GmCancelGuard(41);
+        assert!(gm_cancel(41));
+        assert!(cancel.aborted.load(Ordering::SeqCst));
+        assert!(!gm_cancel(41), "a second abort has nothing left to stop");
+        drop(guard);
+        assert!(!gm_cancel(41), "the entry is gone once the request ends");
     }
 }
