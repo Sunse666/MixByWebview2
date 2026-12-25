@@ -130,7 +130,7 @@ Mix/
 
 **扩展**：解压后的文件夹放进 `crx/`，扩展页会显示。支持 MV3。
 
-**用户脚本**：`javascript/` 里放 `*.user.js`，支持 `@name` / `@description` / `@version`（卡片显示）/ `@match` / `@run-at`（`document-start` / `document-end` / `document-idle`）/ `@noframes`（不在子框架执行）。用户脚本页可新建、编辑、启用/停用或删除；脚本通过 `GM_registerMenuCommand` 注册的命令出现在网页右键菜单里。
+**用户脚本**：`javascript/` 里放 `*.user.js`，支持 `@name` / `@description` / `@version`（卡片显示）/ `@match` / `@run-at`（`document-start` / `document-end` / `document-idle`）/ `@noframes`（不在子框架执行）。用户脚本页可新建、编辑、启用/停用或删除；脚本通过 `GM_registerMenuCommand` 注册的命令出现在网页右键菜单里。`GM_info` 暴露处理器名（`Mix`）、处理器版本与当前脚本的 `name` / `description` / `version` / `matches` / `includes` / `excludes` / `runAt` / `noframes`。
 
 ## 自定义
 

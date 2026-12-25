@@ -356,8 +356,13 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
             let (allow, deny) = compiled_patterns(script);
             serde_json::json!({
                 "name": script.name,
+                "description": script.description,
+                "version": script.version,
                 "allow": allow,
                 "deny": deny,
+                "matches": script.matches,
+                "includes": script.includes,
+                "excludes": script.excludes,
                 // Three timings the loader matches: start, end and idle. Passing the name
                 // instead of booleans keeps the payload readable and leaves room for idle
                 // without another flag.
@@ -369,6 +374,7 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
         .collect();
 
     let json = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into());
+    let version = env!("CARGO_PKG_VERSION");
 
     format!(
         r#"
@@ -452,7 +458,20 @@ pub fn loader_js(scripts: &[Userscript]) -> String {
       GM_addStyle: addStyle,
       GM_registerMenuCommand: registerMenu,
       GM_unregisterMenuCommand: unregisterMenu,
-      GM_info: {{ script: {{ name: script.name }} }},
+      GM_info: {{
+        scriptHandler: "Mix",
+        version: "{version}",
+        script: {{
+          name: script.name,
+          description: script.description,
+          version: script.version,
+          matches: script.matches,
+          includes: script.includes,
+          excludes: script.excludes,
+          runAt: script.at,
+          noframes: script.noframes
+        }}
+      }},
       unsafeWindow: window
     }};
     try {{
@@ -671,6 +690,24 @@ mod tests {
             "localStorage.key",
         ] {
             assert!(loader.contains(name), "loader is missing {name}");
+        }
+    }
+
+    #[test]
+    fn gm_info_carries_the_script_metadata() {
+        let source = "// ==UserScript==\n// @name Info\n// @description  Demo desc\n// @version 2.0\n// @match https://example.com/*\n// @include https://example.org/*\n// @exclude https://example.com/private/*\n// ==/UserScript==\n";
+        let loader = loader_js(&[parse(source).expect("parse")]);
+        for needle in [
+            "\"description\":\"Demo desc\"",
+            "\"version\":\"2.0\"",
+            "\"matches\":[\"https://example.com/*\"]",
+            "\"includes\":[\"https://example.org/*\"]",
+            "\"excludes\":[\"https://example.com/private/*\"]",
+            "scriptHandler: \"Mix\"",
+            &format!("version: \"{}\"", env!("CARGO_PKG_VERSION")),
+            "runAt: script.at",
+        ] {
+            assert!(loader.contains(needle), "loader is missing {needle}");
         }
     }
 
