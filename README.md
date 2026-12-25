@@ -130,7 +130,7 @@ Mix/
 
 **扩展**：解压后的文件夹放进 `crx/`，扩展页会显示。支持 MV3。
 
-**用户脚本**：`javascript/` 里放 `*.user.js`，支持 `@name` / `@description` / `@version`（卡片显示）/ `@include` / `@exclude` / `@match`（端口不参与比较，`https://example.com/*` 也匹配 `https://example.com:8443/`）/ `@run-at`（`document-start` / `document-end` / `document-idle`）/ `@noframes`（不在子框架执行）。用户脚本页可新建、编辑、启用/停用或删除；脚本通过 `GM_registerMenuCommand` 注册的命令出现在网页右键菜单里。`GM_info` 暴露处理器名（`Mix`）、处理器版本与当前脚本的 `name` / `description` / `version` / `matches` / `includes` / `excludes` / `runAt` / `noframes`。`GM_xmlhttpRequest` 走应用自己的 HTTP 客户端发起跨域请求：只发 `http` / `https`，方法限 GET / HEAD / POST / PUT / PATCH / DELETE / OPTIONS，默认 30 秒超时（脚本可用 `timeout` 指定毫秒，最长 120 秒，超时触发 `ontimeout`），响应上限 4 MiB，不自动带浏览器的登录 Cookie（需要时用 `headers` 手动传），`responseType: "json"` 会解析到 `response`；`abort()` 会通知后端真正中断请求并触发 `onabort`，失败与结束分别走 `onerror` / `onloadend`。
+**用户脚本**：`javascript/` 里放 `*.user.js`，支持 `@name` / `@description` / `@version`（卡片显示）/ `@include` / `@exclude` / `@match`（端口不参与比较，`https://example.com/*` 也匹配 `https://example.com:8443/`）/ `@run-at`（`document-start` / `document-end` / `document-idle`）/ `@noframes`（不在子框架执行）。用户脚本页可新建、编辑、启用/停用或删除；脚本通过 `GM_registerMenuCommand` 注册的命令出现在网页右键菜单里。`GM_info` 暴露处理器名（`Mix`）、处理器版本与当前脚本的 `name` / `description` / `version` / `matches` / `includes` / `excludes` / `runAt` / `noframes`。`GM_xmlhttpRequest` 走应用自己的 HTTP 客户端发起跨域请求：只发 `http` / `https`，方法限 GET / HEAD / POST / PUT / PATCH / DELETE / OPTIONS，默认 30 秒超时（脚本可用 `timeout` 指定毫秒，最长 120 秒，超时触发 `ontimeout`），响应上限 4 MiB，不自动带浏览器的登录 Cookie（需要时用 `headers` 手动传），`responseType: "json"` 会解析到 `response`；`abort()` 会通知后端真正中断请求并触发 `onabort`，失败与结束分别走 `onerror` / `onloadend`。传入 `onprogress` 会在读取响应体时按块收到进度（`loaded` / `total`，有无 `Content-Length` 由 `lengthComputable` 标出）。
 
 ## 自定义
 

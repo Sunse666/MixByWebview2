@@ -550,6 +550,32 @@ pub fn loader_js(scripts: &[Userscript], token: &str) -> String {
       headers["Content-Type"] = "application/x-www-form-urlencoded";
     }}
     var timeout = Number(details.timeout);
+    var progress = null;
+    if (typeof details.onprogress === "function") {{
+      try {{
+        var ChannelCtor = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.Channel;
+        if (ChannelCtor) {{
+          progress = new ChannelCtor();
+          progress.onmessage = function (message) {{
+            if (settled) return;
+            var known = typeof message.total === "number";
+            fire("onprogress", {{
+              readyState: 3,
+              status: 0,
+              statusText: "",
+              responseHeaders: "",
+              responseText: "",
+              finalUrl: url,
+              lengthComputable: known,
+              loaded: Number(message.loaded) || 0,
+              total: known ? message.total : 0
+            }});
+          }};
+        }}
+      }} catch (error) {{
+        progress = null;
+      }}
+    }}
     window.__TAURI_INTERNALS__.invoke("gm_fetch", {{
       token: GM_TOKEN,
       request: {{
@@ -558,7 +584,8 @@ pub fn loader_js(scripts: &[Userscript], token: &str) -> String {
         url: url,
         headers: headers,
         body: body,
-        timeout: timeout > 0 ? Math.floor(timeout) : null
+        timeout: timeout > 0 ? Math.floor(timeout) : null,
+        onProgress: progress || undefined
       }}
     }}).then(function (response) {{
       if (settled) return;
@@ -976,6 +1003,10 @@ mod tests {
             "onerror",
             "onabort",
             "ontimeout",
+            "onprogress",
+            "core.Channel",
+            "onProgress: progress || undefined",
+            "lengthComputable",
             "timeout: timeout > 0 ? Math.floor(timeout) : null",
             "responseType === \"json\"",
         ] {

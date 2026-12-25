@@ -1520,6 +1520,18 @@ pub struct GmFetchRequest {
     /// Milliseconds; zero or absent means the default.
     #[serde(default)]
     pub timeout: Option<u64>,
+    /// Channel the page asks for when it wants an `onprogress` callback.
+    #[serde(default, rename = "onProgress")]
+    pub on_progress: Option<tauri::ipc::JavaScriptChannelId>,
+}
+
+/// One `onprogress` event sent while the response body is being read.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GmProgress {
+    pub loaded: usize,
+    /// Declared Content-Length when the server sent one.
+    pub total: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -1624,7 +1636,10 @@ fn gm_transport_error(err: reqwest::Error) -> AppError {
 /// so a large file was downloaded into memory in full just to be thrown away. A declared
 /// Content-Length is refused before any of it is read; a chunked body is cut off at the
 /// first chunk that would cross the limit.
-async fn gm_read_body(mut response: reqwest::Response) -> Result<Vec<u8>, AppError> {
+async fn gm_read_body(
+    mut response: reqwest::Response,
+    progress: Option<&tauri::ipc::Channel<GmProgress>>,
+) -> Result<Vec<u8>, AppError> {
     let too_large = |size: Option<u64>| match size {
         Some(size) => AppError::new(
             "too_large",
@@ -1637,7 +1652,8 @@ async fn gm_read_body(mut response: reqwest::Response) -> Result<Vec<u8>, AppErr
             format!("GM_xmlhttpRequest response exceeds the limit of {GM_FETCH_LIMIT} bytes"),
         ),
     };
-    if let Some(size) = response.content_length() {
+    let total = response.content_length();
+    if let Some(size) = total {
         if size > GM_FETCH_LIMIT as u64 {
             return Err(too_large(Some(size)));
         }
@@ -1648,6 +1664,14 @@ async fn gm_read_body(mut response: reqwest::Response) -> Result<Vec<u8>, AppErr
             return Err(too_large(None));
         }
         body.extend_from_slice(&chunk);
+        if let Some(channel) = progress {
+            // The page may have gone away mid-download; a failed progress send must not
+            // turn a body that arrived into a failed request.
+            let _ = channel.send(GmProgress {
+                loaded: body.len(),
+                total,
+            });
+        }
     }
     Ok(body)
 }
@@ -1725,6 +1749,7 @@ async fn gm_wait<F: Future>(future: F, cancel: Option<Arc<GmCancel>>) -> Option<
 /// responses over four megabytes are refused instead of read into memory.
 #[tauri::command]
 pub async fn gm_fetch(
+    webview: tauri::Webview,
     state: State<'_, AppState>,
     token: String,
     request: GmFetchRequest,
@@ -1754,6 +1779,9 @@ pub async fn gm_fetch(
         }
     }
 
+    let progress: Option<tauri::ipc::Channel<GmProgress>> = request
+        .on_progress
+        .map(|channel| channel.channel_on(webview.clone()));
     let (cancel, _guard) = match request.id {
         Some(id) => {
             let cancel = Arc::new(GmCancel::default());
@@ -1775,7 +1803,7 @@ pub async fn gm_fetch(
                 header_text.push_str("\r\n");
             }
         }
-        let bytes = gm_read_body(response).await?;
+        let bytes = gm_read_body(response, progress.as_ref()).await?;
         Ok(GmFetchResponse {
             status: status.as_u16(),
             status_text: status.canonical_reason().unwrap_or_default().to_string(),
@@ -1885,11 +1913,19 @@ mod tests {
             .expect("client")
     }
 
-    fn gm_test_body(client: &reqwest::Client, url: String) -> Result<Vec<u8>, AppError> {
+    fn gm_test_body_with(
+        client: &reqwest::Client,
+        url: String,
+        progress: Option<tauri::ipc::Channel<GmProgress>>,
+    ) -> Result<Vec<u8>, AppError> {
         tauri::async_runtime::block_on(async move {
             let response = client.get(url).send().await.map_err(gm_transport_error)?;
-            gm_read_body(response).await
+            gm_read_body(response, progress.as_ref()).await
         })
+    }
+
+    fn gm_test_body(client: &reqwest::Client, url: String) -> Result<Vec<u8>, AppError> {
+        gm_test_body_with(client, url, None)
     }
 
     #[test]
@@ -1926,5 +1962,32 @@ mod tests {
         let url = gm_test_response(raw);
         let err = gm_test_body(&gm_test_client(), url).expect_err("must refuse");
         assert_eq!(err.code, "too_large");
+    }
+
+    #[test]
+    fn gm_read_body_reports_progress_chunks() {
+        let url = gm_test_response(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789"
+                .to_vec(),
+        );
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let channel: tauri::ipc::Channel<GmProgress> = tauri::ipc::Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                sink.lock().push(json);
+            }
+            Ok(())
+        });
+        let body = gm_test_body_with(&gm_test_client(), url, Some(channel)).expect("body");
+        assert_eq!(body, b"0123456789");
+        let raw = seen.lock().clone();
+        assert!(!raw.is_empty(), "at least one progress event");
+        let events: Vec<serde_json::Value> = raw
+            .iter()
+            .map(|json| serde_json::from_str(json).expect("json"))
+            .collect();
+        let last = events.last().expect("last event");
+        assert_eq!(last["loaded"], 10);
+        assert_eq!(last["total"], 10);
     }
 }
