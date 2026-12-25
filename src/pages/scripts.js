@@ -243,7 +243,8 @@ async function boot() {
       // The backend names the timing by what the script asked for ("start"/"end"/"idle"),
       // while the dictionary is keyed by Chrome's names for the same timings.
       const runAtName = RUN_AT_NAMES[script.run_at] || "document_end";
-      runAt.textContent = t(runAtName) + " · " + (script.matches || []).slice(0, 3).join(", ");
+      const version = script.version ? "v" + script.version + " · " : "";
+      runAt.textContent = version + t(runAtName) + " · " + (script.matches || []).slice(0, 3).join(", ");
 
       const actions = document.createElement("div");
       actions.className = "card-actions";
@@ -304,7 +305,14 @@ async function boot() {
       spacer.className = "spacer";
 
       actions.append(edit, remove, spacer, toggle);
-      card.append(title, runAt, actions);
+      if (script.description) {
+        const description = document.createElement("div");
+        description.className = "card-note";
+        description.textContent = script.description;
+        card.append(title, description, runAt, actions);
+      } else {
+        card.append(title, runAt, actions);
+      }
       grid.append(card);
     }
   };

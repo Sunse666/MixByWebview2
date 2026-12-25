@@ -5,6 +5,8 @@ use std::path::Path;
 #[derive(Debug, Clone, Serialize)]
 pub struct ScriptInfo {
     pub name: String,
+    pub description: String,
+    pub version: String,
     pub run_at: String,
     pub matches: Vec<String>,
     pub path: String,
@@ -16,6 +18,8 @@ pub struct ScriptInfo {
 #[derive(Debug, Clone)]
 pub struct Userscript {
     pub name: String,
+    pub description: String,
+    pub version: String,
     pub matches: Vec<String>,
     pub includes: Vec<String>,
     pub excludes: Vec<String>,
@@ -38,6 +42,8 @@ impl Userscript {
     pub fn info(&self) -> ScriptInfo {
         ScriptInfo {
             name: self.name.clone(),
+            description: self.description.clone(),
+            version: self.version.clone(),
             run_at: self.run_at.clone(),
             matches: self.matches.clone(),
             path: self.path.clone(),
@@ -169,6 +175,8 @@ pub fn parse(source: &str) -> Option<Userscript> {
     let mut in_header = false;
     let mut saw_header = false;
     let mut name = String::new();
+    let mut description = String::new();
+    let mut version = String::new();
     let mut matches = Vec::new();
     let mut includes = Vec::new();
     let mut excludes = Vec::new();
@@ -204,6 +212,8 @@ pub fn parse(source: &str) -> Option<Userscript> {
         let value = value.trim();
         match key {
             "@name" => name = value.to_string(),
+            "@description" => description = value.to_string(),
+            "@version" => version = value.to_string(),
             "@match" => matches.push(value.to_string()),
             "@include" => includes.push(value.to_string()),
             "@exclude" => excludes.push(value.to_string()),
@@ -228,6 +238,8 @@ pub fn parse(source: &str) -> Option<Userscript> {
         } else {
             name
         },
+        description,
+        version,
         matches,
         includes,
         excludes,
@@ -630,6 +642,19 @@ mod tests {
         let loader = loader_js(&[parse(SCRIPT).expect("parse")]);
         assert!(loader.contains("userscript failed: "), "{loader}");
         assert!(loader.contains("ui_log"), "{loader}");
+    }
+
+    #[test]
+    fn description_and_version_are_read_for_the_card() {
+        let source = "// ==UserScript==\n// @name Full\n// @description  Does a thing\n// @version 1.2.3\n// @match https://example.com/*\n// ==/UserScript==\n";
+        let script = parse(source).expect("parse");
+        assert_eq!(script.description, "Does a thing");
+        assert_eq!(script.version, "1.2.3");
+        let info = script.info();
+        assert_eq!(info.description, "Does a thing");
+        assert_eq!(info.version, "1.2.3");
+        let plain = parse(SCRIPT).expect("parse");
+        assert!(plain.description.is_empty() && plain.version.is_empty());
     }
 
     #[test]
