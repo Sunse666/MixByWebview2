@@ -283,18 +283,26 @@ pub fn match_to_regex(pattern: &str) -> Option<String> {
         Some(index) => (&rest[..index], &rest[index..]),
         None => (rest, "/*"),
     };
+    // Ports never take part in the comparison, and `localhost:*` is a common way to spell
+    // "any port" anyway; drop the suffix and allow an optional port after the host instead.
+    let host = host.strip_suffix(":*").unwrap_or(host);
 
-    let host_regex = if host == "*" {
-        "[^/]+".to_string()
+    // `[^/]+` for the any-host pattern already swallows a `:port`; an exact or wildcard
+    // domain has to allow one explicitly, because the pattern itself never names a port.
+    let (host_regex, port) = if host == "*" {
+        ("[^/]+".to_string(), "")
     } else if let Some(domain) = host.strip_prefix("*.") {
         let dot = r"\.";
-        format!("(?:[^/]+{dot})?{}", regex::escape_component(domain))
+        (
+            format!("(?:[^/]+{dot})?{}", regex::escape_component(domain)),
+            "(?::[0-9]+)?",
+        )
     } else {
-        regex::escape_component(host)
+        (regex::escape_component(host), "(?::[0-9]+)?")
     };
 
     Some(format!(
-        "^{scheme_regex}://{host_regex}{}$",
+        "^{scheme_regex}://{host_regex}{port}{}$",
         glob_fragment(path)
     ))
 }
@@ -623,6 +631,25 @@ mod tests {
         assert!(site.starts_with("^https://example"), "got {site}");
         assert!(site.ends_with("/docs/.*$"), "got {site}");
     }
+
+    #[test]
+    fn a_match_pattern_ignores_the_port() {
+        // Match patterns and @include globs match the host regardless of port, and a trailing
+        // `:*` must not be read as a literal part of the host.
+        assert_eq!(
+            match_to_regex("https://example.com/*").unwrap(),
+            r"^https://example\.com(?::[0-9]+)?/.*$"
+        );
+        assert_eq!(
+            match_to_regex("*://localhost:*/*").unwrap(),
+            r"^(?:https?)://localhost(?::[0-9]+)?/.*$"
+        );
+        assert_eq!(
+            match_to_regex("*://*.example.com/*").unwrap(),
+            r"^(?:https?)://(?:[^/]+\.)?example\.com(?::[0-9]+)?/.*$"
+        );
+    }
+
     #[test]
     fn loader_is_empty_without_scripts() {
         assert!(loader_js(&[]).is_empty());
