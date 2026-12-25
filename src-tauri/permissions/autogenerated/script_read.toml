@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-script-read"
+description = "Enables the script_read command without any pre-configured scope."
+commands.allow = ["script_read"]
+
+[[permission]]
+identifier = "deny-script-read"
+description = "Denies the script_read command without any pre-configured scope."
+commands.deny = ["script_read"]

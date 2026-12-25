@@ -77,6 +77,8 @@ fn main() {
         "script_set_enabled",
         "script_remove",
         "script_list",
+        "script_read",
+        "script_save",
         "ui_log",
         "zoom_get",
         "zoom_step",

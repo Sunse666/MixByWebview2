@@ -549,6 +549,9 @@ const DICT = {
     "Nothing selected": "没有选中内容",
     "Show the original": "显示原文",
     "Keep at least one sidebar panel on": "至少保留一个侧边栏面板",
+    "New script": "新建脚本",
+    "Edit script": "编辑脚本",
+    "Your code here": "在这里写代码",
   },
 };
 

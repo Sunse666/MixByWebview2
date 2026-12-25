@@ -102,6 +102,68 @@ fn collect(dir: &Path, depth: usize, out: &mut Vec<Userscript>) {
     }
 }
 
+/// Turns the `@name` a script carries into a file name inside the scripts folder.
+///
+/// Windows forbids a handful of characters and trailing dots in a file name and reserves a
+/// few device names even with an extension; anything left unusable falls back to
+/// `userscript` instead of failing the save.
+pub fn file_name_for(name: &str) -> String {
+    let mut kept = String::new();
+    for ch in name.chars() {
+        if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+            continue;
+        }
+        kept.push(ch);
+    }
+    let capped: String = kept.trim().chars().take(60).collect();
+    let trimmed = capped
+        .trim_end_matches(|ch: char| ch == '.' || ch.is_whitespace())
+        .trim();
+    let base = if trimmed.is_empty() {
+        "userscript"
+    } else {
+        trimmed
+    };
+    let head = base
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_uppercase();
+    const RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    if RESERVED.contains(&head.as_str()) {
+        format!("_{base}.user.js")
+    } else {
+        format!("{base}.user.js")
+    }
+}
+
+/// Picks a path in `dir` for a new script without overwriting an existing one.
+///
+/// A disabled script keeps its name by holding it with `.disabled` on the end, so it
+/// counts as taken too: otherwise creating "Demo" again would silently produce a second
+/// enabled copy of a script the reader had switched off.
+pub fn new_script_path(dir: &Path, name: &str) -> std::path::PathBuf {
+    let file_name = file_name_for(name);
+    let taken = |path: &Path| path.exists() || path.with_extension("js.disabled").exists();
+    let first = dir.join(&file_name);
+    if !taken(&first) {
+        return first;
+    }
+    let stem = file_name.trim_end_matches(".user.js");
+    let mut index = 2;
+    loop {
+        let candidate = dir.join(format!("{stem}-{index}.user.js"));
+        if !taken(&candidate) {
+            return candidate;
+        }
+        index += 1;
+    }
+}
+
 /// Reads the "// ==UserScript==" block. Unknown keys are ignored on purpose.
 pub fn parse(source: &str) -> Option<Userscript> {
     let mut in_header = false;
@@ -568,6 +630,31 @@ mod tests {
         let loader = loader_js(&[parse(SCRIPT).expect("parse")]);
         assert!(loader.contains("userscript failed: "), "{loader}");
         assert!(loader.contains("ui_log"), "{loader}");
+    }
+
+    #[test]
+    fn a_script_name_becomes_a_safe_file_name() {
+        assert_eq!(file_name_for("Demo"), "Demo.user.js");
+        assert_eq!(file_name_for("a:b/c?*"), "abc.user.js");
+        assert_eq!(file_name_for("  "), "userscript.user.js");
+        assert_eq!(file_name_for("dots..."), "dots.user.js");
+        assert_eq!(file_name_for("CON"), "_CON.user.js");
+        let long = "x".repeat(80);
+        assert_eq!(file_name_for(&long), format!("{}.user.js", "x".repeat(60)));
+    }
+
+    #[test]
+    fn a_new_script_never_overwrites_an_existing_file() {
+        let dir = std::env::temp_dir().join("mix-user-script-new-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        assert_eq!(new_script_path(&dir, "Demo"), dir.join("Demo.user.js"));
+        std::fs::write(dir.join("Demo.user.js"), "").unwrap();
+        assert_eq!(new_script_path(&dir, "Demo"), dir.join("Demo-2.user.js"));
+        // A disabled script still owns the name.
+        std::fs::write(dir.join("Demo-2.user.js.disabled"), "").unwrap();
+        assert_eq!(new_script_path(&dir, "Demo"), dir.join("Demo-3.user.js"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

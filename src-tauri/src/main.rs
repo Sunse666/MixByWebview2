@@ -199,6 +199,8 @@ fn main() {
             ipc::script_set_enabled,
             ipc::script_remove,
             ipc::script_list,
+            ipc::script_read,
+            ipc::script_save,
             ipc::ui_log,
             ipc::zoom_get,
             ipc::zoom_step,

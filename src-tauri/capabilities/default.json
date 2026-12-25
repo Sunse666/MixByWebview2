@@ -49,6 +49,8 @@
     "allow-script-set-enabled",
     "allow-script-remove",
     "allow-script-list",
+    "allow-script-read",
+    "allow-script-save",
     "allow-ui-log",
     "allow-zoom-get",
     "allow-zoom-step",

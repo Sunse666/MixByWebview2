@@ -130,7 +130,7 @@ Mix/
 
 **扩展**：解压后的文件夹放进 `crx/`，扩展页会显示。支持 MV3。
 
-**用户脚本**：`javascript/` 里放 `*.user.js`，支持 `@name` / `@match` / `@run-at`（`document-start` / `document-end` / `document-idle`）/ `@noframes`（不在子框架执行）。用户脚本页可启用/停用。
+**用户脚本**：`javascript/` 里放 `*.user.js`，支持 `@name` / `@match` / `@run-at`（`document-start` / `document-end` / `document-idle`）/ `@noframes`（不在子框架执行）。用户脚本页可新建、编辑、启用/停用或删除。
 
 ## 自定义
 

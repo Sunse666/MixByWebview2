@@ -80,7 +80,11 @@ async function boot() {
   folder.className = "button";
   folder.textContent = t("Open scripts folder");
   folder.addEventListener("click", () => acts("open_dir", { which: "scripts" }));
-  bar.append(folder);
+  const fresh = document.createElement("button");
+  fresh.className = "button";
+  fresh.textContent = t("New script");
+  fresh.addEventListener("click", () => openEditor(null));
+  bar.append(folder, fresh);
   main.append(bar);
 
   const grid = document.createElement("div");
@@ -107,6 +111,111 @@ async function boot() {
    * removal put the switch or the card straight back where it was.
    */
   let scripts = (await invoke("script_list").catch(() => [])) || [];
+
+  // The editor works on the whole file, header included: the header is the part that
+  // decides where and when a script runs, so splitting it into fields would hide half of
+  // what a script is. A failed save keeps the draft on screen because the usual reason is
+  // a header the scanner cannot parse, which is editable right there.
+  const editor = document.createElement("div");
+  editor.className = "card";
+  editor.hidden = true;
+  const editorTitle = document.createElement("div");
+  editorTitle.className = "card-title";
+  const editorSource = document.createElement("textarea");
+  editorSource.className = "json-box";
+  editorSource.rows = 16;
+  editorSource.spellcheck = false;
+  editorSource.wrap = "off";
+  const editorNote = document.createElement("div");
+  editorNote.className = "card-note";
+  const editorActions = document.createElement("div");
+  editorActions.className = "card-actions";
+  const editorSave = document.createElement("button");
+  editorSave.className = "button";
+  editorSave.textContent = t("Save");
+  const editorCancel = document.createElement("button");
+  editorCancel.className = "button";
+  editorCancel.textContent = t("Cancel");
+  editorActions.append(editorSave, editorCancel);
+  editor.append(editorTitle, editorSource, editorNote, editorActions);
+  main.insertBefore(editor, grid);
+
+  let editingPath = null;
+  let editorSeq = 0;
+
+  const template = () =>
+    [
+      "// ==UserScript==",
+      "// @name " + t("New script"),
+      "// @match https://example.com/*",
+      "// @run-at document-end",
+      "// ==/UserScript==",
+      "",
+      "(function () {",
+      "  // " + t("Your code here"),
+      "})();",
+      "",
+    ].join("\n");
+
+  function openEditor(script) {
+    const seq = ++editorSeq;
+    editorNote.textContent = "";
+    if (!script) {
+      editingPath = null;
+      editorTitle.textContent = t("New script");
+      editorSource.value = template();
+      editor.hidden = false;
+      editorSource.focus();
+      return;
+    }
+    invoke("script_read", { path: script.path }).then(
+      (text) => {
+        if (seq !== editorSeq) return;
+        editingPath = script.path;
+        editorTitle.textContent = t("Edit script");
+        editorSource.value = String(text);
+        editor.hidden = false;
+        editorSource.focus();
+      },
+      (error) => {
+        if (seq !== editorSeq) return;
+        const detail = (error && (error.message || error.code)) || String(error);
+        toast(String(detail), true);
+      },
+    );
+  }
+
+  editorCancel.addEventListener("click", () => {
+    editorSeq += 1;
+    editor.hidden = true;
+    editingPath = null;
+  });
+
+  editorSave.addEventListener("click", async () => {
+    editorSave.disabled = true;
+    editorNote.textContent = "";
+    const saved = await invoke("script_save", {
+      path: editingPath,
+      source: editorSource.value,
+    }).then(
+      (value) => value,
+      (error) => {
+        const detail = (error && (error.message || error.code)) || String(error);
+        editorNote.textContent = t("Could not save:") + " " + String(detail);
+        return null;
+      },
+    );
+    editorSave.disabled = false;
+    if (!saved) return;
+    const index = scripts.findIndex((item) => item.path === editingPath);
+    if (index >= 0) scripts[index] = saved;
+    else scripts.push(saved);
+    scripts.sort((a, b) => a.name.localeCompare(b.name));
+    editingPath = null;
+    editor.hidden = true;
+    restartBar.hidden = false;
+    paint();
+  });
 
   const paint = () => {
     grid.replaceChildren();
@@ -162,6 +271,11 @@ async function boot() {
         paint();
       });
 
+      const edit = document.createElement("button");
+      edit.className = "button";
+      edit.textContent = t("Edit");
+      edit.addEventListener("click", () => openEditor(script));
+
       const remove = document.createElement("button");
       remove.className = "button";
       remove.textContent = t("Remove");
@@ -189,7 +303,7 @@ async function boot() {
       const spacer = document.createElement("div");
       spacer.className = "spacer";
 
-      actions.append(remove, spacer, toggle);
+      actions.append(edit, remove, spacer, toggle);
       card.append(title, runAt, actions);
       grid.append(card);
     }

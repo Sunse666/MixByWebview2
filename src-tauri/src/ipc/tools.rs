@@ -842,6 +842,20 @@ fn script_path_inside(state: &AppState, path: &str) -> Result<std::path::PathBuf
     Ok(resolved)
 }
 
+/// Narrower than `script_path_inside`: editing is only offered for files the scanner
+/// reads, so a stray note beside the scripts cannot be opened or replaced from the page.
+fn script_file_inside(state: &AppState, path: &str) -> Result<std::path::PathBuf, AppError> {
+    let target = script_path_inside(state, path)?;
+    let name = target
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    if !name.ends_with(".user.js") && !name.ends_with(".user.js.disabled") {
+        return Err(AppError::new("bad_script", "not a userscript file"));
+    }
+    Ok(target)
+}
+
 /// Userscripts are files, so disabling means renaming the suffix: the scanner
 /// only picks up names ending in ".user.js".
 #[tauri::command]
@@ -897,6 +911,61 @@ pub async fn script_remove(
     std::fs::remove_file(&target).map_err(|err| AppError::new("script", err.to_string()))?;
     crate::logging::info(&format!("userscript removed: {}", target.display()));
     Ok(())
+}
+
+/// Reads one userscript's whole file so the scripts page can edit it in place.
+#[tauri::command]
+pub async fn script_read(
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<String, AppError> {
+    require_trusted(&webview)?;
+    let target = script_file_inside(&state, &path)?;
+    std::fs::read_to_string(&target).map_err(|err| AppError::new("script", err.to_string()))
+}
+
+/// Writes a script's source back, or creates a new file when there is no path yet.
+///
+/// The source is checked before it touches the disk: a file whose header does not parse
+/// would sit in the folder without appearing in the list, so the save is refused and the
+/// page keeps the draft on screen instead. An existing disabled script keeps its
+/// `.disabled` suffix and stays disabled.
+#[tauri::command]
+pub async fn script_save(
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+    path: Option<String>,
+    source: String,
+) -> Result<crate::userscripts::ScriptInfo, AppError> {
+    require_trusted(&webview)?;
+    let parsed = crate::userscripts::parse(&source).ok_or_else(|| {
+        AppError::new(
+            "bad_script",
+            "the script needs an ==UserScript== header with @match or @include",
+        )
+    })?;
+
+    let target = match path {
+        Some(existing) => script_file_inside(&state, &existing)?,
+        None => {
+            std::fs::create_dir_all(&state.dirs.scripts)
+                .map_err(|err| AppError::new("script", err.to_string()))?;
+            crate::userscripts::new_script_path(&state.dirs.scripts, &parsed.name)
+        }
+    };
+
+    std::fs::write(&target, &source).map_err(|err| AppError::new("script", err.to_string()))?;
+    crate::logging::info(&format!("userscript saved: {}", target.display()));
+
+    let file_name = target
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    let mut info = parsed.info();
+    info.path = target.display().to_string();
+    info.disabled = file_name.ends_with(".user.js.disabled");
+    Ok(info)
 }
 
 #[tauri::command]
