@@ -221,11 +221,6 @@ powershell -File ..\scripts\build-portable.ps1
 
 产物在 `dist/Mix-<version>-release.zip`。
 
-## 开发约定
-
-仓库里跟踪的文档只有 `README.md` 和 `AGENTS.md` 两个；`docs/` 只留在本机，不随仓库分发。
-仓库里放什么、提交信息格式、每次改动的固定动作与架构约束都写在 [AGENTS.md](AGENTS.md)。
-
 ## 许可证
 
 [LICENSE](LICENSE)
