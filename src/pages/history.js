@@ -224,9 +224,10 @@ async function boot() {
   search.setAttribute("list", "history-suggest");
 
   const list = document.createElement("div");
-  // "Load more" sits under the list and is only drawn while there is more to fetch: the file
-  // holds up to 5000 visits and this page reads them a page at a time, because drawing five
-  // thousand rows at once is what made the page slow to open in the first place.
+  // "Load more" sits under the list and is only drawn while there are more matching rows:
+  // the whole history is read so search, the site chips and "Select all" see all of it, but
+  // only one page of rows is drawn at a time, because building five thousand rows at once is
+  // what made the page slow to open in the first place.
   const more = document.createElement("button");
   more.className = "button";
   more.textContent = t("Load more");
@@ -234,13 +235,10 @@ async function boot() {
   main.append(bar, sites, datalist, actions, list, more);
 
   let siteFilter = "";
-  /// How many visits have been read from the backend so far.
-  let loaded = 0;
-  /// How many are recorded, as of the last time it was asked.
-  let total = 0;
   const PAGE = 500;
-
-  const hasMore = () => loaded < total;
+  /// How many matching rows are on screen. Every visit is kept in memory, but the list is
+  /// drawn a page at a time.
+  let shownRows = PAGE;
 
   const visible = () => {
     const needle = search.value.trim().toLowerCase();
@@ -271,6 +269,7 @@ async function boot() {
       if (value === siteFilter) button.style.borderColor = "var(--accent)";
       button.addEventListener("click", () => {
         siteFilter = siteFilter === value ? "" : value;
+        shownRows = PAGE;
         paintSites();
         paint();
       });
@@ -309,7 +308,7 @@ async function boot() {
         : t("Delete selected");
 
     const rows = visible();
-    more.hidden = !hasMore();
+    more.hidden = rows.length <= shownRows;
     if (!rows.length) {
       const empty = document.createElement("div");
       empty.className = "empty";
@@ -319,26 +318,12 @@ async function boot() {
       list.append(empty);
       return;
     }
-    list.append(groupRows(rows, paint));
+    list.append(groupRows(rows.slice(0, shownRows), paint));
   };
 
-  more.addEventListener("click", async () => {
-    more.disabled = true;
-    // A read that failed is not an empty page: treating it as one hid the button for good.
-    const next = await invoke("history_list", { limit: PAGE, offset: loaded }).catch(() => null);
-    if (!next) {
-      more.disabled = false;
-      return;
-    }
-    const fresh = next.filter((visit) => !tombstones.has(keyOf(visit)));
-    visits = visits.concat(fresh);
-    loaded += next.length;
-    // A backend that answered with nothing is the authority on there being no more, even if
-    // the count said otherwise: a record can be removed between the two calls.
-    if (!next.length) total = loaded;
-    more.disabled = false;
-    paintSuggestions();
-    paintSites();
+  more.addEventListener("click", () => {
+    // Every visit is already in memory; this only draws the next page of rows.
+    shownRows += PAGE;
     paint();
   });
 
@@ -372,7 +357,12 @@ async function boot() {
 
 
 
-  search.addEventListener("input", paint);
+  search.addEventListener("input", () => {
+    // A new query starts at the first page of matches: keeping the old count would skip the
+    // top of a different result set.
+    shownRows = PAGE;
+    paint();
+  });
 
   selectAll.addEventListener("click", () => {
     const rows = visible();
@@ -421,38 +411,43 @@ async function boot() {
     siteFilter = "";
     // Otherwise "Load more" stays up until the next poll compares the old count with the
     // empty list.
-    loaded = 0;
-    total = 0;
+    shownRows = PAGE;
     paintSuggestions();
     paintSites();
     paint();
   });
 
   const reload = async () => {
-    // Everything read so far is re-fetched, not just the first page: a visit recorded now
-    // goes to the front of the list, so a refresh that only read 500 rows would drop the
-    // ones the reader had paged in and put the list back to one screen.
-    const want = Math.max(PAGE, loaded);
-    const listed = await invoke("history_list", { limit: want }).catch(() => null);
+    // The first page and the count are cheap and together say whether anything changed: a
+    // new visit goes to the front, and a removal shows up in the count even when it happened
+    // past the first page.
+    const head = await invoke("history_list", { limit: PAGE, offset: 0 }).catch(() => null);
     // A poll that could not read the file leaves the rows on screen alone instead of
     // emptying the page until the next one.
-    if (!listed) return;
-    const fresh = listed.filter((visit) => !tombstones.has(keyOf(visit)));
+    if (!head) return;
+    const fresh = head.filter((visit) => !tombstones.has(keyOf(visit)));
     const count = await invoke("history_count").catch(() => null);
-    total = typeof count === "number" ? count : fresh.length;
-    const same =
-      fresh.length === visits.length &&
+    // Without the count there is no way to know how much to read, so wait for the next poll
+    // instead of replacing the whole list with a single page.
+    if (typeof count !== "number") return;
+    const sameHead =
+      fresh.length === Math.min(visits.length, PAGE) &&
       fresh.every((visit, index) => keyOf(visit) === keyOf(visits[index]));
-    if (same) {
-      // The rows are the same; the count may not be, and the button follows the count.
-      more.hidden = !hasMore();
+    if (sameHead && count === visits.length) return;
+    // Something changed: read the whole history once, so search covers all of it.
+    const all = await invoke("history_list", { limit: count, offset: 0 }).catch(() => null);
+    if (!all) return;
+    const whole = all.filter((visit) => !tombstones.has(keyOf(visit)));
+    if (
+      whole.length === visits.length &&
+      whole.every((visit, index) => keyOf(visit) === keyOf(visits[index]))
+    ) {
       return;
     }
-    visits = fresh;
-    loaded = fresh.length;
+    visits = whole;
     // A visit removed elsewhere must not stay selected here: the button would count a row
-    // that is no longer on screen and send a removal for it again.
-    const present = new Set(fresh.map(keyOf));
+    // that is no longer present and send a removal for it again.
+    const present = new Set(whole.map(keyOf));
     for (const key of [...selection]) {
       if (!present.has(key)) selection.delete(key);
     }
@@ -462,6 +457,8 @@ async function boot() {
   };
 
   await reload();
+  // Draws even when the reload found nothing: an empty history needs its message too.
+  paint();
 
 
 
