@@ -530,7 +530,7 @@ pub async fn source_ready(
         ui.source_from = None;
         ui.source = Some(html);
     }
-    let page = "http://tauri.localhost/pages/source.html".to_string();
+    let page = app_page("source");
     tab_new(app, window, state, Some(page), None, None).await?;
     Ok(())
 }
@@ -676,7 +676,7 @@ pub async fn article_ready(
         ui.article_from = None;
         ui.article = Some(article);
     }
-    let page = "http://tauri.localhost/pages/reader.html".to_string();
+    let page = app_page("reader");
     tab_new(app, window, state, Some(page), None, None).await?;
     Ok(())
 }

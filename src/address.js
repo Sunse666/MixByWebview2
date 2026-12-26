@@ -16,9 +16,34 @@ export const SEARCH_ENGINES = {
   ddg: "https://duckduckgo.com/?q=",
 };
 
+/**
+ * Where the app's own pages live, as the webview serves them on this platform.
+ *
+ * Tauri answers `tauri://localhost` on Linux and macOS and `http://tauri.localhost` on
+ * Windows. Naming the Windows one in a link, or in the filter that hides these pages from
+ * the sites a reader visited, left every internal page failing with "connection refused"
+ * off Windows. Read from the page itself instead of picked by user agent: protocol and
+ * host are the two fields every webview serialises the same way for this scheme, where
+ * `location.origin` for a non-special scheme is `null` in WebKit.
+ */
+export const APP_ORIGIN =
+  typeof location !== "undefined" && location.protocol && location.host
+    ? location.protocol + "//" + location.host
+    : "http://tauri.localhost";
+
+/** Whether a url is one of the app's own pages rather than a site the reader visited. */
+export function isAppUrl(url) {
+  const value = String(url || "").toLowerCase();
+  const origin = APP_ORIGIN.toLowerCase();
+  if (value === origin || value.startsWith(origin + "/")) return true;
+  // A profile copied between Windows and Linux keeps visits recorded under the other
+  // platform's name for these same pages; neither form is a site anyone browsed.
+  return /^(?:[a-z]+:\/\/tauri\.localhost|tauri:\/\/localhost)(?:[/:?#]|$)/.test(value);
+}
+
 /** The app's own pages, by the short name the address bar shows. */
 export function internalPage(name) {
-  return "http://tauri.localhost/pages/" + name + ".html";
+  return APP_ORIGIN + "/pages/" + name + ".html";
 }
 
 /**

@@ -1,6 +1,6 @@
 import { setLanguage, t } from "../i18n.js";
 import { toast, withFeedback, setFeedbackText } from "./feedback.js";
-import { addressFor } from "../address.js";
+import { addressFor, isAppUrl } from "../address.js";
 
 const invoke = withFeedback(window.__TAURI__.core.invoke);
 
@@ -62,7 +62,7 @@ async function boot() {
   const counts = new Map();
   for (const visit of visits) {
     const host = hostOf(visit.url);
-    if (!host || host.startsWith("tauri.localhost")) continue;
+    if (!host || isAppUrl(visit.url)) continue;
     const entry = counts.get(host) || { host, url: visit.url, count: 0 };
     // The count the backend keeps, not one per row. A row is one url, so adding 1 per row
     // ranked a site by how many of its pages had each been opened once - which is not how

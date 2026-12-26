@@ -123,7 +123,7 @@ function installDom() {
     return null;
   };
   globalThis.document = document;
-  globalThis.location = { hash: "", origin: "http://tauri.localhost", reload() {} };
+  globalThis.location = { hash: "", protocol: "http:", host: "tauri.localhost", origin: "http://tauri.localhost", reload() {} };
   globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
   // The overlay measures itself to size its panel; without these it throws inside a boot
   // that reports rather than rejects, so the failure would be a line in the log and nothing
@@ -201,7 +201,7 @@ async function check(name) {
 async function checkOverlay() {
   pageErrors = [];
   installDom();
-  globalThis.location = { hash: "#app_menu", origin: "http://tauri.localhost", reload() {} };
+  globalThis.location = { hash: "#app_menu", protocol: "http:", host: "tauri.localhost", origin: "http://tauri.localhost", reload() {} };
   globalThis.window.innerWidth = 628;
   globalThis.window.innerHeight = 684;
   const file = path.join(__dirname, "..", "src", "overlay.js");

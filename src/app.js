@@ -5,7 +5,7 @@ import { applyStatic, setLanguage, t } from "./i18n.js";
 // What the address bar does with what was typed into it lives in `address.js`: the new tab
 // page asks the same question, and answering it differently is what made a search typed
 // there replace the tab with the "not a web address" page.
-import { addressFor, looksLikeAddress } from "./address.js";
+import { APP_ORIGIN, addressFor, looksLikeAddress } from "./address.js";
 const { listen } = window.__TAURI__.event;
 
 const root = document.documentElement;
@@ -1549,7 +1549,7 @@ function prettyUrl(url) {
   if (section) {
     return "mix://" + section[1].toLowerCase();
   }
-  const prefix = "http://tauri.localhost/pages/";
+  const prefix = APP_ORIGIN + "/pages/";
   if (url.startsWith(prefix)) {
     return "mix://" + url.slice(prefix.length).replace(/\.html$/, "");
   }

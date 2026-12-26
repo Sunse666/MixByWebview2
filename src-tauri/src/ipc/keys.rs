@@ -253,11 +253,11 @@ pub async fn shortcut(
                         settings.home_url.clone()
                     }
                 }
-                "open_history" => "http://tauri.localhost/pages/history.html".to_string(),
-                "open_bookmarks" => "http://tauri.localhost/pages/bookmarks.html".to_string(),
-                "open_settings" => "http://tauri.localhost/pages/settings.html".to_string(),
-                "open_extensions" => "http://tauri.localhost/pages/extensions.html".to_string(),
-                _ => "http://tauri.localhost/pages/downloads.html".to_string(),
+                "open_history" => app_page("history"),
+                "open_bookmarks" => app_page("bookmarks"),
+                "open_settings" => app_page("settings"),
+                "open_extensions" => app_page("extensions"),
+                _ => app_page("downloads"),
             };
             // Only the home page has a row of its own. The browser's own pages always open in
             // a tab of their own: replacing the page a reader is on with one of the app's

@@ -1,6 +1,7 @@
 // The settings page: builds each section and folds them into the sidebar order.
 import { setLanguage, t } from "../i18n.js";
 import { withFeedback, setFeedbackText } from "./feedback.js";
+import { internalPage } from "../address.js";
 import { addNavItem, groupSections } from "./settings/shell.js";
 import { buildClearData } from "./settings/sections/clear-data.js";
 import { buildStartup } from "./settings/sections/startup.js";
@@ -50,10 +51,10 @@ async function boot() {
   document.title = t("Settings");
 
   const pages = {
-    history: "http://tauri.localhost/pages/history.html",
-    bookmarks: "http://tauri.localhost/pages/bookmarks.html",
-    extensions: "http://tauri.localhost/pages/extensions.html",
-    downloads: "http://tauri.localhost/pages/downloads.html",
+    history: internalPage("history"),
+    bookmarks: internalPage("bookmarks"),
+    extensions: internalPage("extensions"),
+    downloads: internalPage("downloads"),
   };
   addNavItem(nav, "⟲", "History", false, pages.history);
   addNavItem(nav, "☆", "Bookmarks", false, pages.bookmarks);

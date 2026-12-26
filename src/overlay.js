@@ -17,6 +17,7 @@ window.addEventListener("blur", () => {
   invoke("overlay_close").catch(() => {});
 });
 import { applyStatic, setLanguage, t } from "./i18n.js";
+import { internalPage } from "./address.js";
 const { listen } = window.__TAURI__.event;
 
 const root = document.documentElement;
@@ -590,7 +591,7 @@ async function bootAppMenu() {
     }
 
     footRow(foot, "Bookmark manager", () =>
-      invoke("tab_new", { url: "http://tauri.localhost/pages/bookmarks.html" }),
+      invoke("tab_new", { url: internalPage("bookmarks") }),
     );
   }
 
@@ -633,7 +634,7 @@ async function bootAppMenu() {
 
     footRow(foot, "Open downloads folder", () => invoke("open_dir", { which: "downloads" }));
     footRow(foot, "All downloads", () =>
-      invoke("tab_new", { url: "http://tauri.localhost/pages/downloads.html" }),
+      invoke("tab_new", { url: internalPage("downloads") }),
     );
   }
 
@@ -683,7 +684,7 @@ async function bootAppMenu() {
 
     footRow(foot, "Open extension folder", () => invoke("open_dir", { which: "extensions" }));
     footRow(foot, "Extensions page", () =>
-      invoke("tab_new", { url: "http://tauri.localhost/pages/extensions.html" }),
+      invoke("tab_new", { url: internalPage("extensions") }),
     );
   }
 
@@ -733,11 +734,11 @@ async function bootAppMenu() {
     add("\u2261", "Profile folder", "", () => invoke("open_dir", { which: "userdata" }));
     add("\u2699", "Diagnose super drag", "", () => invoke("drag_probe"));
     add("\u25a4", "Userscripts", "", () =>
-      invoke("tab_new", { url: "http://tauri.localhost/pages/scripts.html" }),
+      invoke("tab_new", { url: internalPage("scripts") }),
     );
 
     footRow(foot, "Settings", () =>
-      invoke("tab_new", { url: "http://tauri.localhost/pages/settings.html" }),
+      invoke("tab_new", { url: internalPage("settings") }),
     );
   }
 
@@ -782,8 +783,8 @@ async function bootAppMenu() {
       });
       list.append(button);
     };
-    add("\u2261", "Keyboard shortcuts", "http://tauri.localhost/pages/settings.html#shortcuts");
-    add("\u2691", "Export diagnostics", "http://tauri.localhost/pages/settings.html#backup");
+    add("\u2261", "Keyboard shortcuts", internalPage("settings") + "#shortcuts");
+    add("\u2691", "Export diagnostics", internalPage("settings") + "#backup");
 
     footRow(foot, "Open log file", () => invoke("open_dir", { which: "logs" }));
   }
@@ -867,7 +868,7 @@ async function bootAppMenu() {
       rowMenu("\u25a4", "Extensions", "", (panel) => buildExtensionsSub(panel));
       rowMenu("\u2261", "More tools", "", (panel) => buildToolsSub(panel));
       divider();
-      row("\u2699", "Settings", "", act(() => invoke("tab_new", { url: "http://tauri.localhost/pages/settings.html" })));
+      row("\u2699", "Settings", "", act(() => invoke("tab_new", { url: internalPage("settings") })));
       rowMenu("\u003f", "Help", "", (panel) => buildHelpSub(panel));
 
       const about = document.createElement("div");
@@ -937,7 +938,7 @@ async function bootAppMenu() {
       row("\u25a4", "Open extension folder", "", act(() =>
         invoke("open_dir", { which: "extensions" })));
       row("\u2699", "Extensions page", "", act(() =>
-        invoke("tab_new", { url: "http://tauri.localhost/pages/extensions.html" })));
+        invoke("tab_new", { url: internalPage("extensions") })));
     },
 
     closed: async () => {
@@ -1373,7 +1374,7 @@ async function bootDownloads() {
   foot.addEventListener("click", () => {
     // Only close when the tab really opened; a refused one keeps the bubble up with the
     // reason under the list, like the other actions here.
-    invoke("tab_new", { url: "http://tauri.localhost/pages/downloads.html" }).then(
+    invoke("tab_new", { url: internalPage("downloads") }).then(
       () => invoke("overlay_close").catch(() => {}),
       (error) => note(error),
     );
@@ -2073,7 +2074,7 @@ async function bootChromeMenu(kind) {
   const divider = document.createElement("div");
   divider.className = "divider";
   menu.append(divider);
-  item("Settings", () => invoke("tab_new", { url: "http://tauri.localhost/pages/settings.html" }));
+  item("Settings", () => invoke("tab_new", { url: internalPage("settings") }));
 }
 
 async function bootMenu() {

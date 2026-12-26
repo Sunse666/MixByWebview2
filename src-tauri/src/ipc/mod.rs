@@ -437,6 +437,35 @@ impl From<serde_json::Error> for AppError {
     }
 }
 
+/// Origin the bundled pages are served from on this platform.
+///
+/// Tauri maps the app's assets to `http://tauri.localhost` on Windows and to
+/// `tauri://localhost` on Linux and macOS. A page, a default address or an error page
+/// that names the other platform's origin gets "connection refused" instead.
+#[cfg(windows)]
+pub const APP_ORIGIN: &str = "http://tauri.localhost";
+#[cfg(not(windows))]
+pub const APP_ORIGIN: &str = "tauri://localhost";
+
+/// Address of one of the app's own pages, by the short name the address bar shows.
+pub fn app_page(name: &str) -> String {
+    format!("{APP_ORIGIN}/pages/{name}.html")
+}
+
+/// `scheme://host[:port]/` of a bundled page, as links to the other bundled pages need it.
+///
+/// Built from the scheme and the host rather than `Url::origin()`: off Windows the pages
+/// live under the non-special `tauri:` scheme, whose origin serialises as `null`, so the
+/// old check for an `http` origin left `app_base` empty - and the browser's own error
+/// page never replaced the webview's.
+pub fn origin_of(url: &tauri::Url) -> Option<String> {
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{}://{}:{}/", url.scheme(), host, port),
+        None => format!("{}://{}/", url.scheme(), host),
+    })
+}
+
 /// Pages the app serves itself; remote sites never match.
 pub(crate) fn trusted_url(url: &str) -> bool {
     let trimmed = url.trim();
@@ -901,6 +930,37 @@ mod trusted_caller_tests {
             "file:///C:/Windows/System32/drivers/etc/hosts"
         ));
         assert!(!trusted_url(""));
+    }
+}
+
+#[cfg(test)]
+mod bundled_page_tests {
+    use super::*;
+
+    #[test]
+    fn bundled_pages_use_the_origin_this_platform_serves_them_from() {
+        assert_eq!(
+            app_page("settings"),
+            format!("{APP_ORIGIN}/pages/settings.html")
+        );
+        #[cfg(windows)]
+        assert!(app_page("newtab").starts_with("http://tauri.localhost/"));
+        #[cfg(not(windows))]
+        assert!(app_page("newtab").starts_with("tauri://localhost/"));
+    }
+
+    #[test]
+    fn the_app_base_keeps_the_scheme_and_the_host_of_a_bundled_page() {
+        let windows = tauri::Url::parse("http://tauri.localhost/index.html").unwrap();
+        assert_eq!(
+            origin_of(&windows).as_deref(),
+            Some("http://tauri.localhost/")
+        );
+        let linux = tauri::Url::parse("tauri://localhost/pages/newtab.html").unwrap();
+        assert_eq!(origin_of(&linux).as_deref(), Some("tauri://localhost/"));
+        let dev = tauri::Url::parse("http://localhost:1420/").unwrap();
+        assert_eq!(origin_of(&dev).as_deref(), Some("http://localhost:1420/"));
+        assert_eq!(origin_of(&tauri::Url::parse("about:blank").unwrap()), None);
     }
 }
 

@@ -171,7 +171,7 @@ pub async fn tab_new(
                 if !settings.newtab_url.is_empty() {
                     settings.newtab_url.clone()
                 } else if settings.new_tab_page {
-                    "http://tauri.localhost/pages/newtab.html".to_string()
+                    app_page("newtab")
                 } else {
                     settings.start_url.clone()
                 }

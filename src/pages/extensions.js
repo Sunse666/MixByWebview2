@@ -1,5 +1,6 @@
 import { setLanguage, t } from "../i18n.js";
 import { toast, withFeedback, setFeedbackText } from "./feedback.js";
+import { internalPage } from "../address.js";
 
 const invoke = withFeedback(window.__TAURI__.core.invoke);
 const { listen } = window.__TAURI__.event;
@@ -21,10 +22,10 @@ const nav = document.getElementById("nav");
 const main = document.getElementById("main");
 
 const PAGES = {
-  history: "http://tauri.localhost/pages/history.html",
-  bookmarks: "http://tauri.localhost/pages/bookmarks.html",
-  downloads: "http://tauri.localhost/pages/downloads.html",
-  settings: "http://tauri.localhost/pages/settings.html",
+  history: internalPage("history"),
+  bookmarks: internalPage("bookmarks"),
+  downloads: internalPage("downloads"),
+  settings: internalPage("settings"),
 };
 
 function navItem(glyph, label, active, page) {

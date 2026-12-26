@@ -429,8 +429,7 @@ fn frame_test(app: &tauri::AppHandle) {
         return;
     }
     let handle = app.clone();
-    let base = std::env::var("MIX_FRAME_URL")
-        .unwrap_or_else(|_| "http://tauri.localhost/pages/newtab.html".to_string());
+    let base = std::env::var("MIX_FRAME_URL").unwrap_or_else(|_| crate::ipc::app_page("newtab"));
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(2500));
         let Some(win) = handle.get_window(PRIMARY) else {
