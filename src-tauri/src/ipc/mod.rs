@@ -657,14 +657,22 @@ pub(crate) fn emit_tabs(app: &AppHandle, label: &str) {
 
 fn window_geometry(app: &AppHandle, label: &str) -> Option<crate::session::WindowGeometry> {
     let win = app.get_window(label)?;
-    let position = win.outer_position().ok()?;
     let size = win.inner_size().ok()?;
+    // The chrome webview carries platform queries to the GTK main thread on Linux; off
+    // Linux the position is tao's own. A desktop that does not report positions (Wayland)
+    // yields none, which is saved as (0, 0) and treated as "no saved position" on restore.
+    let chrome = app.get_webview(&format!("{label}-chrome"));
+    let (x, y) = crate::platform::window_position(chrome.as_ref(), &win).unwrap_or((0, 0));
+    let maximized = chrome
+        .as_ref()
+        .and_then(|webview| crate::platform::is_maximized(webview, &win).ok())
+        .unwrap_or_else(|| win.is_maximized().unwrap_or(false));
     Some(crate::session::WindowGeometry {
-        x: position.x,
-        y: position.y,
+        x,
+        y,
         width: size.width,
         height: size.height,
-        maximized: win.is_maximized().unwrap_or(false),
+        maximized,
     })
 }
 

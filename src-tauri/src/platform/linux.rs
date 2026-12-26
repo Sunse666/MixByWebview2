@@ -172,21 +172,72 @@ fn ensure_fixed<W: IsA<gtk::Widget>>(view: &W) -> Option<gtk::Fixed> {
 /// synchronously. The timeout keeps a stalled main loop from hanging a click; callers
 /// fall back to tao's cached answer when this returns `None`.
 pub fn window_state(webview: &Webview) -> Option<(bool, bool)> {
+    with_gdk_window(webview, |window| {
+        let flags = window.state();
+        (
+            flags.contains(gtk::gdk::WindowState::MAXIMIZED),
+            flags.contains(gtk::gdk::WindowState::FULLSCREEN),
+        )
+    })
+}
+
+/// The GDK backend in use, as `"wayland"`, `"x11"` or another GDK type name.
+pub fn display_backend() -> &'static str {
+    match gtk::gdk::Display::default() {
+        Some(display) => match display.type_().name() {
+            "GdkWaylandDisplay" => "wayland",
+            "GdkX11Display" => "x11",
+            _ => "other",
+        },
+        None => "none",
+    }
+}
+
+/// Whether the desktop lets a window know where it is and ask to be put back there.
+///
+/// Wayland deliberately does neither: the compositor places every new toplevel, ignores
+/// move requests and reports (0, 0) for an origin. Mix then keeps the size and leaves
+/// the position alone instead of pretending it can restore one.
+pub fn positions_available() -> bool {
+    display_backend() != "wayland"
+}
+
+/// The toplevel's origin on screen, in physical pixels, straight from GDK.
+///
+/// tao's `outer_position` is built from `GdkWindow::frame_extents()`, whose origin is
+/// the shadow margin of a client-decorated window - always (0, 0) for Mix - so every
+/// session was saved at the corner and asked for it on the next start. GDK's own origin
+/// is the real place under X11. Wayland has none to report, so `None`.
+pub fn window_position(webview: &Webview, scale: f64) -> Option<(i32, i32)> {
+    if !positions_available() {
+        return None;
+    }
+    let (x, y) = with_gdk_window(webview, |window| {
+        let (x, y, _) = window.origin();
+        (x, y)
+    })?;
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    Some((
+        (x as f64 * scale).round() as i32,
+        (y as f64 * scale).round() as i32,
+    ))
+}
+
+/// Runs `read` on the GdkWindow of the toplevel on the GTK main thread and waits up to
+/// half a second for the answer.
+fn with_gdk_window<T: Send + 'static>(
+    webview: &Webview,
+    read: impl FnOnce(&gtk::gdk::Window) -> T + Send + 'static,
+) -> Option<T> {
     let (tx, rx) = std::sync::mpsc::channel();
     webview
         .with_webview(move |platform| {
-            let state = platform
+            let value = platform
                 .inner()
                 .toplevel()
                 .and_then(|toplevel| toplevel.window())
-                .map(|window| {
-                    let flags = window.state();
-                    (
-                        flags.contains(gtk::gdk::WindowState::MAXIMIZED),
-                        flags.contains(gtk::gdk::WindowState::FULLSCREEN),
-                    )
-                });
-            let _ = tx.send(state);
+                .map(|window| read(&window));
+            let _ = tx.send(value);
         })
         .ok()?;
     rx.recv_timeout(std::time::Duration::from_millis(500))

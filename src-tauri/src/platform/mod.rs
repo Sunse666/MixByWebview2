@@ -85,6 +85,46 @@ pub fn is_fullscreen(webview: &tauri::Webview, window: &tauri::Window) -> tauri:
     window.is_fullscreen()
 }
 
+/// The desktop's window-positioning backend on Linux (`wayland`, `x11`, ...), for logs.
+#[cfg(target_os = "linux")]
+pub fn display_backend() -> &'static str {
+    linux::display_backend()
+}
+
+/// Whether this desktop lets a window know and choose its screen position.
+///
+/// Wayland does not: the compositor places every new toplevel, ignores move requests and
+/// reports (0, 0) as the origin. Mix then restores only the size and lets the compositor
+/// place the window. Linux-only; other platforms always have real positions.
+#[cfg(target_os = "linux")]
+pub fn positions_available() -> bool {
+    linux::positions_available()
+}
+
+/// The window's top-left corner on the desktop, from the platform's own source.
+///
+/// On Linux tao's `outer_position` comes from `GdkWindow::frame_extents()`, whose origin
+/// is the shadow margin of a client-decorated window - always (0, 0) for Mix - so every
+/// session was saved at the corner and every restore asked for it. GDK reports the real
+/// origin under X11; on Wayland there is none to report, so `None` is returned instead
+/// of a made-up corner. Every other platform keeps tao's answer.
+pub fn window_position(
+    webview: Option<&tauri::Webview>,
+    window: &tauri::Window,
+) -> Option<(i32, i32)> {
+    #[cfg(target_os = "linux")]
+    {
+        let scale = window.scale_factor().unwrap_or(1.0);
+        webview.and_then(|webview| linux::window_position(webview, scale))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = webview;
+        window.outer_position().ok().map(|p| (p.x, p.y))
+    }
+}
+
 /// Puts one child webview directly underneath another.
 pub fn place_below(webview: &tauri::Webview, above: &tauri::Webview) {
     #[cfg(target_os = "linux")]

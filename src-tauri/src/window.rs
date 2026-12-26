@@ -395,35 +395,61 @@ pub fn open_window(
         .decorations(false)
         .transparent(cfg!(any(target_os = "macos", target_os = "linux")))
         .visible(false);
+    // Where to ask the window to start when there is a position worth restoring.
+    //
+    // On Linux tao's `outer_position` is the shadow origin of a client-decorated window,
+    // always (0, 0), so sessions written by older builds hold that corner and restore
+    // asked for it - and a desktop without window positions (Wayland) can neither report
+    // nor restore one. Both start centred instead (X11 honours it; on Wayland the request
+    // is ignored and the compositor places the window), and only a real saved position on
+    // a desktop that supports them is given back below.
     #[cfg(target_os = "linux")]
-    // Nothing to restore: with no position of its own the window manager placed the
-    // window wherever it liked - on the Debian test VM that was sometimes the bottom-right
-    // corner and sometimes the middle. Ask for the centre of the primary screen so every
-    // start agrees. (Wayland ignores a position request; its compositor places a new
-    // toplevel itself.)
-    let builder = if geometry.is_none() {
+    let restored_position = geometry
+        .as_ref()
+        .filter(|saved| (saved.x, saved.y) != (0, 0))
+        .filter(|_| crate::platform::positions_available())
+        .map(|saved| (saved.x, saved.y));
+    #[cfg(target_os = "linux")]
+    let builder = if restored_position.is_none() {
         builder.center()
     } else {
         builder
     };
     let win = builder.build()?;
 
+    #[cfg(target_os = "linux")]
+    {
+        if label == PRIMARY {
+            crate::logging::info(&format!(
+                "linux display: {} ({})",
+                crate::platform::display_backend(),
+                if crate::platform::positions_available() {
+                    "window positions available"
+                } else {
+                    "the compositor places windows"
+                }
+            ));
+        }
+    }
+
     crate::platform::install_resize_borders(&win);
 
     if let Some(geometry) = geometry {
+        #[cfg(target_os = "linux")]
+        let wanted = restored_position;
+        #[cfg(not(target_os = "linux"))]
+        let wanted = Some((geometry.x, geometry.y));
         // A session remembers where the window was, and nothing checked whether that place
         // still exists. Undock a laptop, unplug the second monitor, start on a different
         // machine with the same profile, and the window was placed at coordinates no monitor
         // covers - off screen, with no way to bring it back and no hint about why. Position
         // is only restored when the saved rectangle still overlaps a monitor.
-        let (x, y) = place_on_screen(
-            &win,
-            geometry.x,
-            geometry.y,
-            geometry.width,
-            geometry.height,
-        );
-        let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+        let mut placed = None;
+        if let Some((saved_x, saved_y)) = wanted {
+            let (x, y) = place_on_screen(&win, saved_x, saved_y, geometry.width, geometry.height);
+            let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+            placed = Some((x, y));
+        }
         let _ = win.set_size(tauri::PhysicalSize::new(
             geometry.width.max(400),
             geometry.height.max(300),
@@ -431,18 +457,30 @@ pub fn open_window(
         if geometry.maximized {
             let _ = win.maximize();
         }
-        crate::logging::info(&format!(
-            "restored window {}x{} at {x},{y}{}",
-            geometry.width,
-            geometry.height,
-            if (x, y) == (geometry.x, geometry.y) {
-                String::new()
-            } else {
-                format!(
-                    " (moved inward from {},{}: no monitor there)",
-                    geometry.x, geometry.y
-                )
+        let where_ = match placed {
+            Some((x, y)) if (x, y) == (geometry.x, geometry.y) => format!(" at {x},{y}"),
+            Some((x, y)) => format!(
+                " at {x},{y} (moved inward from {},{}: no monitor there)",
+                geometry.x, geometry.y
+            ),
+            None => {
+                #[cfg(target_os = "linux")]
+                {
+                    if crate::platform::positions_available() {
+                        " (centred: the saved position was 0,0)".to_string()
+                    } else {
+                        " (the compositor places windows; position not restored)".to_string()
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    String::new()
+                }
             }
+        };
+        crate::logging::info(&format!(
+            "restored window {}x{}{where_}",
+            geometry.width, geometry.height
         ));
     }
 

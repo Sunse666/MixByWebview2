@@ -56,7 +56,7 @@ pub fn cycle(app: &AppHandle, direction: Direction) -> Result<(), String> {
         snap.last_at = Some(Instant::now());
 
         if snap.last.is_none() || was_maximized {
-            snap.restore = bounds(&win);
+            snap.restore = bounds(app, &win);
         }
 
         let next = next_cell(snap.last, direction);
@@ -116,10 +116,15 @@ pub fn cycle(app: &AppHandle, direction: Direction) -> Result<(), String> {
 }
 
 /// Position is the outer corner, size is the inner one.
-fn bounds(win: &tauri::Window) -> Option<(i32, i32, u32, u32)> {
-    let position = win.outer_position().ok()?;
+///
+/// The position comes from `platform::window_position`: on Linux tao reports the frame
+/// extent's origin instead of the window's, which made a restore put the window at the
+/// top-left corner; on Wayland there is no position to read and snapping back is skipped.
+fn bounds(app: &AppHandle, win: &tauri::Window) -> Option<(i32, i32, u32, u32)> {
+    let chrome = app.get_webview(&format!("{}-chrome", win.label()));
+    let (x, y) = crate::platform::window_position(chrome.as_ref(), win)?;
     let size = win.inner_size().ok()?;
-    Some((position.x, position.y, size.width, size.height))
+    Some((x, y, size.width, size.height))
 }
 
 fn next_cell(current: Option<Cell>, direction: Direction) -> Option<Cell> {
