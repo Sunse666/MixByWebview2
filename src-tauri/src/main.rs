@@ -121,31 +121,57 @@ fn configure_webkit_renderer() {
 /// a second choice for a DISPLAY that cannot be opened; without a DISPLAY (pure Wayland
 /// without XWayland) GTK's own choice is left alone.
 ///
-/// Must run before GTK is initialised: GDK reads GDK_BACKEND when it opens the display.
+/// On that X11 backend GTK 3 reads wheel input through XI2 smooth-scroll valuators, which
+/// lose the first notch whenever the pointer enters the window or a child webview, and
+/// after a right click, Alt+Tab or a key press (GTK issues 558, 3287 and 750994): page
+/// wheel scrolling then works on every other try, the "sometimes it scrolls, sometimes it
+/// does not" report. `GDK_CORE_DEVICE_EVENTS=1` routes the pointer through core X events,
+/// where every notch is a discrete button 4/5 press and none is swallowed. It is only set
+/// when X11 is among the chosen backends and the reader has not set it (setting
+/// `GDK_BACKEND=wayland` opts back into Wayland and its smooth valuators).
+///
+/// Must run before GTK is initialised: GDK reads GDK_BACKEND, and on X11 these input
+/// variables, when it opens the display.
 #[cfg(target_os = "linux")]
 fn configure_gdk_backend() {
     if std::env::var_os("GDK_BACKEND").is_some_and(|value| !value.is_empty()) {
         logging::info("gdk backend: keeping the environment's GDK_BACKEND setting");
-        return;
-    }
-    let has_display = std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty());
-    if !has_display {
-        logging::info("gdk backend: no DISPLAY; leaving GTK's own choice to the session");
-        return;
-    }
-    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty());
-    // A comma-separated list is tried in order: x11 first, Wayland only if x11 cannot
-    // open the display.
-    let order = if wayland { "x11,wayland" } else { "x11" };
-    std::env::set_var("GDK_BACKEND", order);
-    logging::info(&format!(
-        "gdk backend: {order}{}",
-        if wayland {
-            " (x11 through XWayland first: window positions and centring work there)"
-        } else {
-            ""
+    } else {
+        let has_display = std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty());
+        if !has_display {
+            logging::info("gdk backend: no DISPLAY; leaving GTK's own choice to the session");
+            return;
         }
-    ));
+        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty());
+        // A comma-separated list is tried in order: x11 first, Wayland only if x11 cannot
+        // open the display.
+        let order = if wayland { "x11,wayland" } else { "x11" };
+        std::env::set_var("GDK_BACKEND", order);
+        logging::info(&format!(
+            "gdk backend: {order}{}",
+            if wayland {
+                " (x11 through XWayland first: window positions and centring work there)"
+            } else {
+                ""
+            }
+        ));
+    }
+
+    let backend = std::env::var("GDK_BACKEND").unwrap_or_default();
+    let uses_x11 = backend
+        .split(',')
+        .any(|name| name.trim().eq_ignore_ascii_case("x11"));
+    if !uses_x11 {
+        return;
+    }
+    if std::env::var_os("GDK_CORE_DEVICE_EVENTS").is_some() {
+        logging::info("gdk input: keeping the environment's GDK_CORE_DEVICE_EVENTS setting");
+        return;
+    }
+    std::env::set_var("GDK_CORE_DEVICE_EVENTS", "1");
+    logging::info(
+        "gdk input: core device events (GTK3 X11 XI2 drops the first wheel notch after a right click, Alt+Tab or entering the window)",
+    );
 }
 
 fn main() {

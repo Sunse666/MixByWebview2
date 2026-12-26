@@ -460,18 +460,28 @@
   var RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
   var bar = null;
+  var pipButton = null;
   var rateButton = null;
   var current = null;
   var placeTimer = null;
   var hideTimer = null;
   var shown = false;
   var hovering = false;
+  // The video currently pinned to the bottom-right corner when the engine cannot open a
+  // real picture-in-picture window (see `enterFloating`).
+  var floating = null;
 
   var say = function (message) {
     tauri.invoke("ui_log", { message: message }).catch(function () {});
   };
 
-  var canPip = typeof HTMLVideoElement.prototype.requestPictureInPicture === "function";
+  // WebKitGTK does not enable the Picture-in-Picture API (the CMake option is off for the
+  // GTK port), so its build either lacks `requestPictureInPicture` or rejects it with
+  // NotSupportedError. Anything a page can test is checked here; a call that still fails
+  // falls back to the same in-page mini window.
+  var canPip =
+    typeof HTMLVideoElement.prototype.requestPictureInPicture === "function" &&
+    document.pictureInPictureEnabled !== false;
 
   /// The site's own icon, as a url the media session will accept.
   ///
@@ -552,7 +562,10 @@
       },
       true,
     );
-    if (!canPip) pip.style.display = "none";
+    // Never hidden: on an engine without the Picture-in-Picture API this button opens the
+    // in-page floating player instead.
+    pipButton = pip;
+    if (floating) pip.textContent = "\u2715";
 
     rateButton = label("1x", word("speed", "Speed"));
     rateButton.style.minWidth = "34px";
@@ -616,19 +629,144 @@
     return bar;
   };
 
+  // The inline properties a floating video overrides, saved so leaving the mini window
+  // puts the page's own layout back exactly.
+  var FLOAT_PROPS = [
+    "position",
+    "inset",
+    "top",
+    "right",
+    "bottom",
+    "left",
+    "width",
+    "height",
+    "min-width",
+    "min-height",
+    "max-width",
+    "max-height",
+    "margin",
+    "transform",
+    "z-index",
+    "border-radius",
+    "box-shadow",
+    "background",
+    "object-fit",
+  ];
+
+  var setImportant = function (node, name, value) {
+    node.style.setProperty(name, value, "important");
+  };
+
+  /// Pins the video in a small floating frame at the bottom-right of the page.
+  ///
+  /// This is the fallback for engines that advertise no picture-in-picture window. The same
+  /// video element is moved visually with fixed positioning, native controls are turned on
+  /// so it can still be played and muted, and the page keeps scrolling behind it. Pressing
+  /// the button again restores every inline property that was overridden.
+  var enterFloating = function (video) {
+    if (!video || !video.isConnected) return;
+    exitFloating();
+    var box = video.getBoundingClientRect();
+    var ratio = box.width > 0 && box.height > 0 ? box.height / box.width : 9 / 16;
+    var width = Math.round(Math.min(360, Math.max(200, window.innerWidth * 0.4)));
+    var height = Math.round(width * ratio);
+    var saved = [];
+    for (var i = 0; i < FLOAT_PROPS.length; i += 1) {
+      var name = FLOAT_PROPS[i];
+      saved.push({
+        name: name,
+        value: video.style.getPropertyValue(name),
+        priority: video.style.getPropertyPriority(name),
+      });
+    }
+    floating = { video: video, saved: saved, controls: video.controls };
+    setImportant(video, "position", "fixed");
+    setImportant(video, "inset", "auto");
+    setImportant(video, "top", "auto");
+    setImportant(video, "left", "auto");
+    setImportant(video, "right", "16px");
+    setImportant(video, "bottom", "16px");
+    setImportant(video, "width", width + "px");
+    setImportant(video, "height", height + "px");
+    setImportant(video, "min-width", "0");
+    setImportant(video, "min-height", "0");
+    setImportant(video, "max-width", "none");
+    setImportant(video, "max-height", "none");
+    setImportant(video, "margin", "0");
+    setImportant(video, "transform", "none");
+    setImportant(video, "z-index", "2147483646");
+    setImportant(video, "border-radius", "10px");
+    setImportant(video, "box-shadow", "0 8px 28px rgba(0,0,0,.55)");
+    setImportant(video, "background", "#000");
+    setImportant(video, "object-fit", "contain");
+    try {
+      video.controls = true;
+    } catch (error) {
+      /* native controls are a convenience; playback still works without them */
+    }
+    if (pipButton) pipButton.textContent = "\u2715";
+    say("pip: showing the video in the page's floating corner (no picture-in-picture API)");
+    soon();
+  };
+
+  /// Takes the video out of the floating corner and restores its inline styles.
+  var exitFloating = function () {
+    if (!floating) return;
+    var video = floating.video;
+    var saved = floating.saved;
+    if (video && video.isConnected) {
+      for (var i = 0; i < saved.length; i += 1) {
+        var prop = saved[i];
+        if (prop.value) video.style.setProperty(prop.name, prop.value, prop.priority);
+        else video.style.removeProperty(prop.name);
+      }
+      try {
+        video.controls = floating.controls;
+      } catch (error) {
+        /* ignore */
+      }
+    }
+    floating = null;
+    if (pipButton) pipButton.textContent = "\u25f1";
+    soon();
+  };
+
   var togglePip = function () {
     if (!current) return;
+    if (floating) {
+      exitFloating();
+      return;
+    }
     if (document.pictureInPictureElement) {
       document.exitPictureInPicture().catch(function () {});
       return;
     }
+    if (!canPip) {
+      enterFloating(current);
+      return;
+    }
     dressMetadata();
-    // Called from inside the click, which is what the engine requires.
-    var started = current.requestPictureInPicture();
-    if (started && started.catch) {
-      started.catch(function (error) {
-        say("pip refused: " + ((error && error.name) || "") + " " + ((error && error.message) || ""));
-      });
+    var fallback = function (error) {
+      say(
+        "pip refused: " +
+          ((error && error.name) || "") +
+          " " +
+          ((error && error.message) || ""),
+      );
+      if (current && current.isConnected) enterFloating(current);
+    };
+    var started = null;
+    try {
+      // Called from inside the click, which is what the engine requires.
+      started = current.requestPictureInPicture();
+    } catch (error) {
+      fallback(error);
+      return;
+    }
+    if (started && typeof started.then === "function") {
+      started.then(undefined, fallback);
+    } else if (!started) {
+      fallback(null);
     }
   };
 
@@ -741,6 +879,12 @@
   /// page leaves those in the document as placeholders, and they are the ones that would make
   /// the bar point at nothing.
   var pick = function () {
+    // While a video sits in the floating corner it stays the one the bar belongs to, so
+    // another larger video on the page cannot take the button away from it.
+    if (floating) {
+      if (floating.video && floating.video.isConnected) return floating.video;
+      exitFloating();
+    }
     var best = null;
     var bestArea = 0;
     var videos = document.querySelectorAll("video");
@@ -853,6 +997,9 @@
       name,
       function (event) {
         if (!event.target || event.target.tagName !== "VIDEO") return;
+        if (floating && event.target === floating.video && (name === "ended" || name === "emptied")) {
+          exitFloating();
+        }
         if (name !== "ended" && name !== "emptied") current = null;
         if (name === "play" || name === "pause" || name === "loadedmetadata") dressMetadata();
         soon();
