@@ -51,7 +51,17 @@ node scripts/gen-commands.js
   not. Platform differences stay behind `cfg(windows)` / `cfg(not(windows))` (see
   `platform/mod.rs` and the stubs in `audio`, `mem`, `screenshot`, `thumbs`, `freeze`,
   `ext_live`, `fonts`, `downloads`); Linux-only crate features belong in
-  `[target.'cfg(target_os = "linux")'.dependencies]` (for example `rfd`'s `gtk3`).
+  `[target.'cfg(target_os = "linux")'.dependencies]` (for example `rfd`'s `gtk3`
+  and `gtk = "0.18"`).
+- Tauri 2 serves bundled pages from `http://tauri.localhost` on Windows and from
+  `tauri://localhost` everywhere else. Build internal page URLs with `internalPage()`
+  (JS, `src/address.js`) or `ipc::app_page()` (Rust), never with a literal origin.
+- Child webviews never call `Window::add_child` or `Webview::set_bounds` directly.
+  Use `platform::add_child()` and `platform::set_bounds()`: on Linux Tauri packs
+  child webviews into the window's GtkBox, where bounds do nothing, so
+  `platform/linux.rs` moves each webview into a `gtk::Fixed` and applies bounds with
+  GTK placement and allocation; `platform::place_below()` restacks their GdkWindows
+  for live thumbnail capture.
 - When dependencies are cached or the network is off, use
   `cargo +1.97.1 build --release --offline`.
 - `node --check` alone is not enough for internal pages: `scripts/check-pages.js`
