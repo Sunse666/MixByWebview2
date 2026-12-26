@@ -807,7 +807,7 @@ pub(crate) fn insertion_point(
 mod tests {
     use super::{
         foreign_scheme, insertion_point, page_words, proxy_label, scheme_allowed,
-        shortcut_forwarder, Tab,
+        shortcut_forwarder, Tab, SHORTCUT_FORWARDER,
     };
     use crate::ipc::TabGroup;
 
@@ -1029,5 +1029,30 @@ mod tests {
         // through the one helper that attaches the token.
         assert_eq!(script.matches("\"shortcut\"").count(), 1);
         assert!(!script.contains("invoke(\"shortcut\", { action: action })"));
+    }
+
+    #[test]
+    fn the_forwarder_keeps_no_wheel_listener_attached_until_a_zoom_modifier_is_held() {
+        // A permanently attached non-passive wheel listener makes WebKitGTK handle wheel
+        // events synchronously; there a root `overscroll-behavior: none` drops the scroll
+        // before it starts, leaving pages like bilibili.com's home page unscrollable. The
+        // only wheel listener is the zoom one, attached on keydown and removed on keyup.
+        assert_eq!(
+            SHORTCUT_FORWARDER
+                .matches("addEventListener(\"wheel\"")
+                .count(),
+            1
+        );
+        assert_eq!(
+            SHORTCUT_FORWARDER
+                .matches("removeEventListener(\"wheel\"")
+                .count(),
+            2
+        );
+        assert!(SHORTCUT_FORWARDER.contains(
+            "if (held) window.addEventListener(\"wheel\", zoomWheel, { passive: false, capture: true });"
+        ));
+        assert!(SHORTCUT_FORWARDER
+            .contains("else window.removeEventListener(\"wheel\", zoomWheel, { capture: true });"));
     }
 }

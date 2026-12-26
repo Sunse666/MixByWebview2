@@ -1522,15 +1522,38 @@
   // Ctrl and the wheel zoom natively otherwise, which leaves the app with a stale zoom:
   // the panel shows 100% and the per site level is never recorded. The scroll is
   // collected until it is worth one step, so a pinch does not run away.
+  //
+  // The listener may only be non-passive while Control or Meta is held. A permanently
+  // attached non-passive wheel listener pushes WebKitGTK onto its synchronous wheel path,
+  // where a root `overscroll-behavior: none` makes it drop the wheel event before the
+  // default scroll runs: pages such as bilibili.com's home page then do not scroll at all.
+  // Without a non-passive listener the page scrolls on the scrolling thread as usual.
   var wheelAccum = 0;
-  window.addEventListener("wheel", function (event) {
+  var zoomWheel = function (event) {
     if (!event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
     wheelAccum += event.deltaY;
     if (Math.abs(wheelAccum) < 50) return;
     send(wheelAccum < 0 ? "zoom_in" : "zoom_out");
     wheelAccum = 0;
-  }, { passive: false, capture: true });
+  };
+  var zoomWheelOn = false;
+  var watchZoomModifier = function (event) {
+    var held = Boolean(event.ctrlKey || event.metaKey);
+    if (held === zoomWheelOn) return;
+    zoomWheelOn = held;
+    wheelAccum = 0;
+    if (held) window.addEventListener("wheel", zoomWheel, { passive: false, capture: true });
+    else window.removeEventListener("wheel", zoomWheel, { capture: true });
+  };
+  window.addEventListener("keydown", watchZoomModifier, true);
+  window.addEventListener("keyup", watchZoomModifier, true);
+  window.addEventListener("blur", function () {
+    if (!zoomWheelOn) return;
+    zoomWheelOn = false;
+    wheelAccum = 0;
+    window.removeEventListener("wheel", zoomWheel, { capture: true });
+  });
 })();
 
 (function () {

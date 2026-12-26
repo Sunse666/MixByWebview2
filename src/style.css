@@ -112,7 +112,14 @@ button {
   display: flex;
   align-items: center;
   gap: 6px;
+  /* A definite width next to the basis of the same size: with only the flex-basis, a long
+     title raises the tab's max-content contribution, so the strip's shrink-to-fit width
+     grows past the tabs it holds and the last tab drifts away from the "+" button until
+     the title shortens or a tab is closed. The definite width pins that contribution to
+     180px whatever the title says; flex-shrink still narrows tabs down to --tab-min. */
   flex: 0 1 180px;
+  width: 180px;
+  max-width: 180px;
   /* Both come from the settings: the narrowest a tab may get, and whether its corners are
      rounded. `--tab-min` falls back to the number this rule used to hard-code. */
   min-width: var(--tab-min, 84px);
