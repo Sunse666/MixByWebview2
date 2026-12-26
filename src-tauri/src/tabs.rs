@@ -1034,13 +1034,14 @@ mod tests {
     #[test]
     fn the_forwarder_keeps_no_wheel_listener_attached_until_a_zoom_modifier_is_held() {
         // Ordinary wheel scrolling should not pass through a permanent non-passive wheel
-        // listener the page never asked for. The only wheel listener is the zoom one,
-        // attached on keydown and removed on keyup or blur.
+        // listener the page never asked for. The zoom listener is attached on keydown and
+        // removed on keyup or blur; the wheel-drop rescue added for WebKit is passive and
+        // cannot cancel a native scroll.
         assert_eq!(
             SHORTCUT_FORWARDER
                 .matches("addEventListener(\"wheel\"")
                 .count(),
-            1
+            2
         );
         assert_eq!(
             SHORTCUT_FORWARDER
@@ -1048,6 +1049,7 @@ mod tests {
                 .count(),
             2
         );
+        assert_eq!(SHORTCUT_FORWARDER.matches("passive: false").count(), 1);
         assert!(SHORTCUT_FORWARDER.contains(
             "if (held) window.addEventListener(\"wheel\", zoomWheel, { passive: false, capture: true });"
         ));
@@ -1060,15 +1062,46 @@ mod tests {
         // WebKitGTK through at least 2.52 returns from handleWheelEventInternal() before
         // scrolling when the root element's overscroll-behavior is none or contain (WebKit
         // bug 281300); bilibili.com's home page sets it on html/body and could not scroll.
-        // The page forwarder forces both back to auto on WebKit engines only, leaving
-        // WebView2 (whose UA carries Chrome/) alone.
+        // The page forwarder forces both longhands back to auto on WebKit engines only,
+        // leaving WebView2 (whose UA carries Chrome/) alone, and puts them back when the
+        // page rewrites the style attribute or drops the stylesheet node.
         assert!(SHORTCUT_FORWARDER.contains(
             "if (ua.indexOf(\"AppleWebKit\") < 0 || ua.indexOf(\"Chrome/\") >= 0) return;"
         ));
         assert!(SHORTCUT_FORWARDER
-            .contains("root.style.setProperty(\"overscroll-behavior\", \"auto\", \"important\");"));
+            .contains("var names = [\"overscroll-behavior-x\", \"overscroll-behavior-y\"];"));
+        assert!(
+            SHORTCUT_FORWARDER.contains("el.style.setProperty(names[i], \"auto\", \"important\");")
+        );
         assert!(SHORTCUT_FORWARDER.contains(
-            "style.textContent = \"html, body { overscroll-behavior: auto !important; }\";"
+            "observer.observe(root, { attributes: true, attributeFilter: [\"style\"], childList: true });"
         ));
+        assert!(SHORTCUT_FORWARDER.contains(
+            "observer.observe(watchedBody, { attributes: true, attributeFilter: [\"style\"] });"
+        ));
+        assert!(SHORTCUT_FORWARDER.contains(
+            "\"html, body { overscroll-behavior: auto !important; overscroll-behavior-x: auto !important; overscroll-behavior-y: auto !important; }\";"
+        ));
+    }
+
+    #[test]
+    fn the_forwarder_scrolls_a_dropped_wheel_tick_and_reports_it_once() {
+        // The 8b23eff build still left bilibili.com's home page unable to scroll on the
+        // Debian 13 WebKitGTK 2.52.6, so the forwarder applies a dropped tick itself and
+        // writes one diagnosis line (root/body overscroll, inline style, position, target)
+        // through ui_log so the next mix.log says why the native path dropped it.
+        assert!(SHORTCUT_FORWARDER.contains("if (window.top !== window) return;"));
+        assert!(
+            SHORTCUT_FORWARDER.contains("window.addEventListener(\"wheel\", function (event) {")
+        );
+        assert!(SHORTCUT_FORWARDER.contains("}, { passive: true, capture: true });"));
+        assert!(SHORTCUT_FORWARDER.contains("if (moved(boxes)) return;"));
+        assert!(SHORTCUT_FORWARDER.contains("window.scrollTo(window.scrollX || 0, y);"));
+        assert!(SHORTCUT_FORWARDER.contains("if (blocksPropagation(box.el)) return null;"));
+        assert!(SHORTCUT_FORWARDER.contains(
+            "window.__TAURI_INTERNALS__.invoke(\"ui_log\", { message: text.slice(0, 800) }).catch(function () {});"
+        ));
+        assert!(SHORTCUT_FORWARDER.contains("\"wheel drop\","));
+        assert!(SHORTCUT_FORWARDER.contains("if (!reported) {"));
     }
 }

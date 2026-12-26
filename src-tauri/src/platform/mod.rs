@@ -91,6 +91,13 @@ pub fn display_backend() -> &'static str {
     linux::display_backend()
 }
 
+/// Probes the desktop's display backend on the GTK main thread, so [`display_backend`]
+/// and [`positions_available`] can answer later from worker threads without touching GDK.
+#[cfg(target_os = "linux")]
+pub fn probe_display() {
+    linux::probe_backend();
+}
+
 /// Whether this desktop lets a window know and choose its screen position.
 ///
 /// Wayland does not: the compositor places every new toplevel, ignores move requests and

@@ -237,6 +237,12 @@ fn install_owner_ui(app: &tauri::AppHandle) -> tauri::Result<()> {
 }
 
 pub fn bootstrap(app: &mut tauri::App) -> tauri::Result<()> {
+    // GDK's own accessors refuse to run off the main thread, and the session writer runs
+    // on a command thread. Probe once here, where the main thread is, so every later
+    // caller answers from the cache.
+    #[cfg(target_os = "linux")]
+    crate::platform::probe_display();
+
     let (start_url, restore, session_file, user_data) = {
         let state = app.state::<AppState>();
         let settings = state.settings.read();

@@ -11,6 +11,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use gtk::glib::WeakRef;
 use gtk::prelude::*;
@@ -251,15 +252,37 @@ pub fn window_state(webview: &Webview) -> Option<(bool, bool)> {
     })
 }
 
-/// The GDK backend in use, as `"wayland"`, `"x11"` or another GDK type name.
-pub fn display_backend() -> &'static str {
-    match gtk::gdk::Display::default() {
+/// The GDK backend last probed on the main thread: 0 not probed yet, 1 x11, 2 wayland,
+/// 3 another GDK backend, 4 no display.
+static BACKEND: AtomicU8 = AtomicU8::new(0);
+
+/// Probes the GDK backend in use and caches it.
+///
+/// This must run on the GTK main thread: `gdk::Display::default()` asserts that, and the
+/// session writer runs on a command thread - every tab change there panicked with "GDK
+/// may only be used from the main thread" before the answer was cached. Everything else
+/// reads the cache instead of asking GDK again.
+pub fn probe_backend() {
+    let code = match gtk::gdk::Display::default() {
         Some(display) => match display.type_().name() {
-            "GdkWaylandDisplay" => "wayland",
-            "GdkX11Display" => "x11",
-            _ => "other",
+            "GdkX11Display" => 1,
+            "GdkWaylandDisplay" => 2,
+            _ => 3,
         },
-        None => "none",
+        None => 4,
+    };
+    BACKEND.store(code, Ordering::Release);
+}
+
+/// The GDK backend in use, as `"wayland"`, `"x11"`, `"other"`, `"none"` or `"unknown"`
+/// before [`probe_backend`] has run.
+pub fn display_backend() -> &'static str {
+    match BACKEND.load(Ordering::Acquire) {
+        1 => "x11",
+        2 => "wayland",
+        3 => "other",
+        4 => "none",
+        _ => "unknown",
     }
 }
 

@@ -27,7 +27,7 @@
 // Root overscroll-behavior workaround for WebKitGTK.
 //
 // WebKit (through at least 2.52) checks the root scroller's overscroll-behavior before it
-// scrolls a wheel event: EventHandler::handleWheelEventInternal() quantises the delta for
+// scrolls a wheel event: EventHandler::handleWheelEventInternal() filters the delta for
 // propagation and returns true when the root view claims it blocks propagation (WebKit bug
 // 281300, fixed after 2.52). A page whose html/body sets `overscroll-behavior: none` or
 // `contain` - bilibili.com's home page does - therefore ignores every wheel tick completely,
@@ -36,22 +36,204 @@
 (function () {
   var ua = navigator.userAgent || "";
   if (ua.indexOf("AppleWebKit") < 0 || ua.indexOf("Chrome/") >= 0) return;
+
   var style = null;
+  var observer = null;
+  var watchedHead = null;
+  var watchedBody = null;
+
+  // LocalFrameView::horizontal/verticalOverscrollBehavior() read these two longhands from
+  // the root element's computed style. Setting them inline with priority keeps a page rule
+  // (with or without !important) and an inline reset by the page from winning them back.
+  var force = function (el) {
+    if (!el || !el.style) return;
+    var names = ["overscroll-behavior-x", "overscroll-behavior-y"];
+    for (var i = 0; i < names.length; i++) {
+      if (
+        el.style.getPropertyValue(names[i]) !== "auto" ||
+        el.style.getPropertyPriority(names[i]) !== "important"
+      ) {
+        el.style.setProperty(names[i], "auto", "important");
+      }
+    }
+  };
+
+  // Frameworks rewrite html/body style after load (theme switches do); put the override
+  // back when that happens instead of trusting the one write at document start.
+  var syncObservers = function () {
+    var root = document.documentElement;
+    if (!root || typeof MutationObserver !== "function") return;
+    if (!observer) {
+      observer = new MutationObserver(apply);
+      observer.observe(root, { attributes: true, attributeFilter: ["style"], childList: true });
+    }
+    if (document.head && document.head !== watchedHead) {
+      watchedHead = document.head;
+      observer.observe(watchedHead, { childList: true });
+    }
+    if (document.body && document.body !== watchedBody) {
+      watchedBody = document.body;
+      observer.observe(watchedBody, { attributes: true, attributeFilter: ["style"] });
+    }
+  };
+
   var apply = function () {
     var root = document.documentElement;
     if (!root) return;
-    root.style.setProperty("overscroll-behavior", "auto", "important");
-    if (document.body) {
-      document.body.style.setProperty("overscroll-behavior", "auto", "important");
+    force(root);
+    if (document.body) force(document.body);
+    if (!style) {
+      style = document.createElement("style");
+      style.textContent =
+        "html, body { overscroll-behavior: auto !important; overscroll-behavior-x: auto !important; overscroll-behavior-y: auto !important; }";
     }
-    if (style && style.isConnected) return;
-    style = document.createElement("style");
-    style.textContent = "html, body { overscroll-behavior: auto !important; }";
-    (document.head || root).appendChild(style);
+    var host = document.head || root;
+    if (style.parentNode !== host) host.appendChild(style);
+    syncObservers();
   };
+
   apply();
   document.addEventListener("DOMContentLoaded", apply);
   window.addEventListener("load", apply);
+})();
+
+// Last resort for a wheel tick WebKit still drops after the root override above.
+//
+// A passive listener records where the wheel would scroll; on the next task, if nothing
+// moved and the box under the pointer could still scroll, the tick is applied here and
+// one diagnosis line goes to mix.log so the log shows what the page looked like. Pages
+// that scroll natively never take the fallback: their scroll positions have already
+// moved by then. The listener is passive, so it never changes how the engine handles
+// the event.
+(function () {
+  var ua = navigator.userAgent || "";
+  if (ua.indexOf("AppleWebKit") < 0 || ua.indexOf("Chrome/") >= 0) return;
+  if (window.top !== window) return;
+
+  var reported = false;
+
+  var rootBox = function () {
+    return document.scrollingElement || document.documentElement;
+  };
+
+  var isScroller = function (el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.scrollHeight <= el.clientHeight + 1) return false;
+    var overflow = getComputedStyle(el).overflowY;
+    return overflow === "auto" || overflow === "scroll" || overflow === "overlay";
+  };
+
+  // Scrollable boxes between the wheel target and the root, innermost first; the root
+  // is the last entry so the same checks serve both.
+  var snapshot = function (target) {
+    var boxes = [];
+    var el = target && target.nodeType === 1 ? target : null;
+    while (el && el !== document.documentElement && el !== document.body) {
+      if (isScroller(el)) boxes.push({ el: el, top: el.scrollTop });
+      el = el.parentElement;
+    }
+    boxes.push({ root: true, el: rootBox(), top: window.scrollY || 0 });
+    return boxes;
+  };
+
+  var moved = function (boxes) {
+    for (var i = 0; i < boxes.length; i++) {
+      var box = boxes[i];
+      var top = box.root ? window.scrollY || 0 : box.el.scrollTop;
+      if (top !== box.top) return true;
+    }
+    return false;
+  };
+
+  var canScroll = function (box, down) {
+    var max = box.el.scrollHeight - (box.root ? window.innerHeight : box.el.clientHeight);
+    if (max <= 1) return false;
+    return down ? box.top < max - 1 : box.top > 1;
+  };
+
+  var blocksPropagation = function (el) {
+    var cs = getComputedStyle(el);
+    var value = cs.overscrollBehaviorY || cs.getPropertyValue("overscroll-behavior-y");
+    return !!value && value !== "auto";
+  };
+
+  // The box the native handler would have scrolled: the first one that can still move
+  // in that direction, unless one that cannot stops propagation by its own choice.
+  var pick = function (boxes, down) {
+    for (var i = 0; i < boxes.length; i++) {
+      var box = boxes[i];
+      if (box.root) return canScroll(box, down) ? box : null;
+      if (!box.el.isConnected) continue;
+      if (canScroll(box, down)) return box;
+      if (blocksPropagation(box.el)) return null;
+    }
+    return null;
+  };
+
+  var scrollBox = function (box, amount) {
+    if (box.root) {
+      var max = Math.max(0, box.el.scrollHeight - window.innerHeight);
+      var y = Math.max(0, Math.min(max, (window.scrollY || 0) + amount));
+      window.scrollTo(window.scrollX || 0, y);
+      return (window.scrollY || 0) !== box.top;
+    }
+    var limit = box.el.scrollHeight - box.el.clientHeight;
+    box.el.scrollTop = Math.max(0, Math.min(limit, box.el.scrollTop + amount));
+    return box.el.scrollTop !== box.top;
+  };
+
+  var report = function (event, target, boxes, delta, scrolled) {
+    try {
+      var root = document.documentElement;
+      var rootCs = getComputedStyle(root);
+      var bodyCs = document.body ? getComputedStyle(document.body) : null;
+      var value = function (cs) {
+        if (!cs) return "-";
+        return cs.overscrollBehaviorY || cs.getPropertyValue("overscroll-behavior-y") || "-";
+      };
+      var tag = target && target.nodeType === 1 ? target.tagName.toLowerCase() : "-";
+      if (target && target.id) tag += "#" + target.id;
+      var text = [
+        "wheel drop",
+        "html-ob=" + value(rootCs),
+        "body-ob=" + value(bodyCs),
+        "inline=" + ((root.getAttribute("style") || "").slice(0, 96) || "-"),
+        "y=" + Math.round(boxes[boxes.length - 1].top),
+        "max=" + Math.max(0, rootBox().scrollHeight - window.innerHeight),
+        "delta=" + Math.round(delta) + "/" + event.deltaMode,
+        "rescued=" + (scrolled ? 1 : 0),
+        "target=" + tag,
+        "ua=" + ua.slice(0, 120),
+      ].join(" ");
+      window.__TAURI_INTERNALS__.invoke("ui_log", { message: text.slice(0, 800) }).catch(function () {});
+    } catch (error) {
+      /* the report is diagnostic only */
+    }
+  };
+
+  window.addEventListener("wheel", function (event) {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey) return;
+    if (event.deltaMode === 2) return;
+    var delta = event.deltaY;
+    if (!delta) return;
+    if (event.deltaMode === 1) delta *= 40;
+    var target = event.target;
+    var boxes = snapshot(target);
+    var down = delta > 0;
+    if (!pick(boxes, down)) return;
+    setTimeout(function () {
+      if (moved(boxes)) return;
+      var box = pick(boxes, down);
+      if (!box) return;
+      var amount = Math.round(delta) || (down ? 1 : -1);
+      var scrolled = scrollBox(box, amount);
+      if (!scrolled) return;
+      if (!reported) {
+        reported = true;
+        report(event, target, boxes, delta, scrolled);
+      }
+    }, 0);
+  }, { passive: true, capture: true });
 })();
 
 // In-place page translation.
