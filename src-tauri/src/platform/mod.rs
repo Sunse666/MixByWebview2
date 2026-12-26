@@ -52,6 +52,39 @@ pub fn install_resize_borders(window: &tauri::Window) {
     let _ = window;
 }
 
+/// Whether the window is maximized right now.
+///
+/// On Linux tao's cached value can lag or disagree with the compositor; GDK holds the
+/// state the window actually has, so ask it while a webview inside the window can carry
+/// the question to the GTK main thread. Every other platform, and a window whose state
+/// cannot be read, keeps tao's answer.
+pub fn is_maximized(webview: &tauri::Webview, window: &tauri::Window) -> tauri::Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some((maximized, _)) = linux::window_state(webview) {
+            return Ok(maximized);
+        }
+    }
+    let _ = webview;
+    window.is_maximized()
+}
+
+/// Whether the window is fullscreen right now, read the same way as [`is_maximized`].
+///
+/// tao's `is_fullscreen` is only the last value Mix asked for, not what the compositor
+/// did, so a refused request or leaving fullscreen through the window manager made the
+/// next F11 need two presses. GDK knows the real fullscreen flag.
+pub fn is_fullscreen(webview: &tauri::Webview, window: &tauri::Window) -> tauri::Result<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some((_, fullscreen)) = linux::window_state(webview) {
+            return Ok(fullscreen);
+        }
+    }
+    let _ = webview;
+    window.is_fullscreen()
+}
+
 /// Puts one child webview directly underneath another.
 pub fn place_below(webview: &tauri::Webview, above: &tauri::Webview) {
     #[cfg(target_os = "linux")]

@@ -155,7 +155,15 @@ pub async fn shortcut(
         }
         "fullscreen" => {
             if let Some(win) = app.get_window(window.label()) {
-                let next = !win.is_fullscreen().unwrap_or(false);
+                // F11 toggles what the window actually is; on Linux tao's value is only
+                // the last request, so a refused one or a window manager escape would
+                // make the next press repeat it.
+                let next = !crate::platform::is_fullscreen(&webview, &win).unwrap_or(false);
+                crate::logging::info(&format!(
+                    "window {} fullscreen {}",
+                    win.label(),
+                    if next { "on" } else { "off" }
+                ));
                 let _ = win.set_fullscreen(next);
             }
         }
@@ -235,11 +243,17 @@ pub async fn shortcut(
         "minimize" => window_of(&window).minimize()?,
         "maximize" => {
             let win = window_of(&window);
-            if win.is_maximized()? {
+            let was = crate::platform::is_maximized(&webview, &win)?;
+            if was {
                 win.unmaximize()?;
             } else {
                 win.maximize()?;
             }
+            crate::logging::info(&format!(
+                "window {} maximize {}",
+                win.label(),
+                if was { "off" } else { "on" }
+            ));
         }
         "close_window" => window_of(&window).close()?,
         "open_home" | "open_history" | "open_bookmarks" | "open_settings" | "open_extensions"

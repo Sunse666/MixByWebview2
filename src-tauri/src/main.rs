@@ -69,6 +69,46 @@ fn apply_dpi_preference(settings_file: &std::path::Path) {
     }
 }
 
+/// Makes WebKitGTK send rendered frames through shared memory instead of DMA-BUF.
+///
+/// WebKitGTK 2.44+ shares frames with the window as DMA-BUF/GBM buffers by default. On
+/// the virtual GPUs of a VM (vmwgfx on VirtualBox's VMSVGA, virtio-gpu under QEMU) a
+/// mapped GBM buffer stops the next frame from being drawn (WebKit bug 333696): the page
+/// paints one or two frames and then freezes. A transparent window never shows a picture
+/// at all, and an opaque one freezes, so scrolling leaves white areas and a window that
+/// was maximized or put in fullscreen keeps painting the old, smaller page although the
+/// compositor did resize it - the drag lock that says the window really is maximized.
+///
+/// `WEBKIT_DMABUF_RENDERER_FORCE_SHM` keeps accelerated compositing and the alpha
+/// channel (the overlays need it for their rounded corners and the gap beside the app
+/// menu) while avoiding that buffer path. `WEBKIT_DISABLE_DMABUF_RENDERER` is the wrong
+/// knob: newer WebKitGTK leaves its transport list empty and crashes on some pages
+/// (WebKit bug 324730). Anything the reader set for the WebKit renderer is kept.
+///
+/// Must run before GTK and the first webview exist: WebKit reads these when the web
+/// process starts.
+#[cfg(target_os = "linux")]
+fn configure_webkit_renderer() {
+    let knobs = [
+        "WEBKIT_DMABUF_RENDERER_FORCE_SHM",
+        "WEBKIT_DISABLE_DMABUF_RENDERER",
+        "WEBKIT_DISABLE_COMPOSITING_MODE",
+    ];
+    if let Some(name) = knobs
+        .iter()
+        .find(|name| std::env::var_os(*name).is_some_and(|value| !value.is_empty()))
+    {
+        logging::info(&format!(
+            "webkit renderer: keeping the environment's {name} setting"
+        ));
+        return;
+    }
+    std::env::set_var("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1");
+    logging::info(
+        "webkit renderer: frames through shared memory (WEBKIT_DMABUF_RENDERER_FORCE_SHM=1)",
+    );
+}
+
 fn main() {
     let dirs = paths::AppDirs::resolve().ensure();
     logging::init(&dirs.logs);
@@ -84,6 +124,10 @@ fn main() {
     // through `AppState` because the state is built inside `setup`, and `setup` runs after
     // the first window would have been created.
     apply_dpi_preference(&dirs.settings_file);
+
+    // Before GTK or any webview exists: the renderer reads these at process start.
+    #[cfg(target_os = "linux")]
+    configure_webkit_renderer();
 
     let secondary = paths::instance_mode();
     let builder = tauri::Builder::default();

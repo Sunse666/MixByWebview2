@@ -39,7 +39,10 @@ pub fn cycle(app: &AppHandle, direction: Direction) -> Result<(), String> {
         return Err("no main window".into());
     };
 
-    let was_maximized = win.is_maximized().unwrap_or(false);
+    let was_maximized = app
+        .get_webview(&format!("{}-chrome", win.label()))
+        .and_then(|chrome| crate::platform::is_maximized(&chrome, &win).ok())
+        .unwrap_or_else(|| win.is_maximized().unwrap_or(false));
 
     let (next, restore) = {
         let state = app.state::<crate::ipc::AppState>();

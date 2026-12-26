@@ -387,15 +387,26 @@ pub fn open_window(
     let opts = state.opts.clone();
     let window_color = crate::overlay::parse_color(&state.theme.read().colors.bg);
 
-    let win = Window::builder(app, label)
+    let builder = Window::builder(app, label)
         .title("Mix")
         .background_color(window_color)
         .inner_size(1100.0, 760.0)
         .min_inner_size(500.0, 600.0)
         .decorations(false)
         .transparent(cfg!(any(target_os = "macos", target_os = "linux")))
-        .visible(false)
-        .build()?;
+        .visible(false);
+    #[cfg(target_os = "linux")]
+    // Nothing to restore: with no position of its own the window manager placed the
+    // window wherever it liked - on the Debian test VM that was sometimes the bottom-right
+    // corner and sometimes the middle. Ask for the centre of the primary screen so every
+    // start agrees. (Wayland ignores a position request; its compositor places a new
+    // toplevel itself.)
+    let builder = if geometry.is_none() {
+        builder.center()
+    } else {
+        builder
+    };
+    let win = builder.build()?;
 
     crate::platform::install_resize_borders(&win);
 

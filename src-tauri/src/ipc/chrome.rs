@@ -14,11 +14,21 @@ pub async fn window_control(
     match action.as_str() {
         "min" => win.minimize()?,
         "max" => {
-            if win.is_maximized()? {
+            // Ask GDK what the window manager really did rather than trusting tao's
+            // cached answer; on Linux the two can disagree after a request the
+            // compositor refused or a state changed from outside, and a toggle based on
+            // the stale value then flips nothing visible on screen.
+            let was = crate::platform::is_maximized(&webview, &win)?;
+            if was {
                 win.unmaximize()?;
             } else {
                 win.maximize()?;
             }
+            crate::logging::info(&format!(
+                "window {} maximize {}",
+                win.label(),
+                if was { "off" } else { "on" }
+            ));
         }
         "close" => win.close()?,
         other => {
@@ -372,8 +382,17 @@ pub async fn window_fullscreen(
 ) -> Result<bool, AppError> {
     require_trusted(&webview)?;
     let win = window_of(&window);
-    let next = enabled.unwrap_or(!win.is_fullscreen()?);
+    // Toggle from the state the window actually has, not from tao's cached request.
+    let next = match enabled {
+        Some(next) => next,
+        None => !crate::platform::is_fullscreen(&webview, &win)?,
+    };
     win.set_fullscreen(next)?;
+    crate::logging::info(&format!(
+        "window {} fullscreen {}",
+        win.label(),
+        if next { "on" } else { "off" }
+    ));
     Ok(next)
 }
 

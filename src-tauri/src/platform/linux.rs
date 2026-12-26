@@ -137,21 +137,61 @@ fn ensure_fixed<W: IsA<gtk::Widget>>(view: &W) -> Option<gtk::Fixed> {
     // the theme's background (white in the default light theme) first, so an overlay that
     // asked for a transparent background showed it as white in its rounded corners and
     // gaps. The RGBA visual lets the alpha that WebKit does paint survive compositing; the
-    // window's transparent flag does not reach this child window.
+    // window's transparent flag does not reach this child window. Both only take effect on
+    // GDK's realise, and GTK keeps the visual a widget was realised with, so a widget that
+    // was already on screen (an overlay opened over a shown window) is unrealised first and
+    // re-realises with the alpha visual when it goes back into the fixed.
     let visual = view.screen().and_then(|screen| screen.rgba_visual());
     vbox.remove(view);
     let widget: &gtk::Widget = view.upcast_ref();
-    widget.set_app_paintable(true);
-    if !widget.is_realized() {
-        if let Some(visual) = visual.as_ref() {
-            widget.set_visual(Some(visual));
+    if let Some(visual) = visual.as_ref() {
+        if widget.is_realized() {
+            widget.unrealize();
         }
+        widget.set_app_paintable(true);
+        widget.set_visual(Some(visual));
     }
     fixed.put(view, 0, 0);
     if visible {
         view.show_all();
     }
     Some(fixed)
+}
+
+/// The window-manager state GDK holds for the toplevel this webview sits in, as
+/// `(maximized, fullscreen)`.
+///
+/// tao's own answers are cached requests: `is_fullscreen` repeats the last value passed
+/// to `set_fullscreen` even when the compositor never applied it or the window left
+/// fullscreen some other way, so a toggle based on it flips a value nobody can see and
+/// the next press is needed just to ask again. GDK records the state the toplevel
+/// actually has on the toplevel's GdkWindow, and the webview is a widget inside it.
+///
+/// The answer comes back through a channel because `with_webview` runs on the GTK main
+/// thread: called from a command thread it is queued, and only the main thread runs it
+/// synchronously. The timeout keeps a stalled main loop from hanging a click; callers
+/// fall back to tao's cached answer when this returns `None`.
+pub fn window_state(webview: &Webview) -> Option<(bool, bool)> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    webview
+        .with_webview(move |platform| {
+            let state = platform
+                .inner()
+                .toplevel()
+                .and_then(|toplevel| toplevel.window())
+                .map(|window| {
+                    let flags = window.state();
+                    (
+                        flags.contains(gtk::gdk::WindowState::MAXIMIZED),
+                        flags.contains(gtk::gdk::WindowState::FULLSCREEN),
+                    )
+                });
+            let _ = tx.send(state);
+        })
+        .ok()?;
+    rx.recv_timeout(std::time::Duration::from_millis(500))
+        .ok()
+        .flatten()
 }
 
 fn apply<W: IsA<gtk::Widget>>(fixed: &gtk::Fixed, view: &W, rect: Rect) {
