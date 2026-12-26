@@ -24,6 +24,36 @@
   setTimeout(sendIcon, 1500);
 })();
 
+// Root overscroll-behavior workaround for WebKitGTK.
+//
+// WebKit (through at least 2.52) checks the root scroller's overscroll-behavior before it
+// scrolls a wheel event: EventHandler::handleWheelEventInternal() quantises the delta for
+// propagation and returns true when the root view claims it blocks propagation (WebKit bug
+// 281300, fixed after 2.52). A page whose html/body sets `overscroll-behavior: none` or
+// `contain` - bilibili.com's home page does - therefore ignores every wheel tick completely,
+// even though nothing is listening for wheel events. WebView2 handles the same rule
+// correctly, so the override is limited to WebKit engines (their UA lacks Chrome/).
+(function () {
+  var ua = navigator.userAgent || "";
+  if (ua.indexOf("AppleWebKit") < 0 || ua.indexOf("Chrome/") >= 0) return;
+  var style = null;
+  var apply = function () {
+    var root = document.documentElement;
+    if (!root) return;
+    root.style.setProperty("overscroll-behavior", "auto", "important");
+    if (document.body) {
+      document.body.style.setProperty("overscroll-behavior", "auto", "important");
+    }
+    if (style && style.isConnected) return;
+    style = document.createElement("style");
+    style.textContent = "html, body { overscroll-behavior: auto !important; }";
+    (document.head || root).appendChild(style);
+  };
+  apply();
+  document.addEventListener("DOMContentLoaded", apply);
+  window.addEventListener("load", apply);
+})();
+
 // In-place page translation.
 (function () {
   var nodes = [];
@@ -1523,11 +1553,9 @@
   // the panel shows 100% and the per site level is never recorded. The scroll is
   // collected until it is worth one step, so a pinch does not run away.
   //
-  // The listener may only be non-passive while Control or Meta is held. A permanently
-  // attached non-passive wheel listener pushes WebKitGTK onto its synchronous wheel path,
-  // where a root `overscroll-behavior: none` makes it drop the wheel event before the
-  // default scroll runs: pages such as bilibili.com's home page then do not scroll at all.
-  // Without a non-passive listener the page scrolls on the scrolling thread as usual.
+  // The listener may only be non-passive while Control or Meta is held: ordinary wheel
+  // scrolling should stay on the passive path instead of passing through a listener that
+  // can cancel it (and zooming has nothing to do with a wheel without the modifier).
   var wheelAccum = 0;
   var zoomWheel = function (event) {
     if (!event.ctrlKey && !event.metaKey) return;

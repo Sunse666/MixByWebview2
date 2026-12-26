@@ -1033,10 +1033,9 @@ mod tests {
 
     #[test]
     fn the_forwarder_keeps_no_wheel_listener_attached_until_a_zoom_modifier_is_held() {
-        // A permanently attached non-passive wheel listener makes WebKitGTK handle wheel
-        // events synchronously; there a root `overscroll-behavior: none` drops the scroll
-        // before it starts, leaving pages like bilibili.com's home page unscrollable. The
-        // only wheel listener is the zoom one, attached on keydown and removed on keyup.
+        // Ordinary wheel scrolling should not pass through a permanent non-passive wheel
+        // listener the page never asked for. The only wheel listener is the zoom one,
+        // attached on keydown and removed on keyup or blur.
         assert_eq!(
             SHORTCUT_FORWARDER
                 .matches("addEventListener(\"wheel\"")
@@ -1054,5 +1053,22 @@ mod tests {
         ));
         assert!(SHORTCUT_FORWARDER
             .contains("else window.removeEventListener(\"wheel\", zoomWheel, { capture: true });"));
+    }
+
+    #[test]
+    fn the_forwarder_resets_the_root_overscroll_behavior_that_swallows_wheel_events() {
+        // WebKitGTK through at least 2.52 returns from handleWheelEventInternal() before
+        // scrolling when the root element's overscroll-behavior is none or contain (WebKit
+        // bug 281300); bilibili.com's home page sets it on html/body and could not scroll.
+        // The page forwarder forces both back to auto on WebKit engines only, leaving
+        // WebView2 (whose UA carries Chrome/) alone.
+        assert!(SHORTCUT_FORWARDER.contains(
+            "if (ua.indexOf(\"AppleWebKit\") < 0 || ua.indexOf(\"Chrome/\") >= 0) return;"
+        ));
+        assert!(SHORTCUT_FORWARDER
+            .contains("root.style.setProperty(\"overscroll-behavior\", \"auto\", \"important\");"));
+        assert!(SHORTCUT_FORWARDER.contains(
+            "style.textContent = \"html, body { overscroll-behavior: auto !important; }\";"
+        ));
     }
 }
