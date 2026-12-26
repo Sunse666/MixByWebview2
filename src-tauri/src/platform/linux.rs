@@ -9,8 +9,20 @@
 //!
 //! All of this runs on the GTK main thread inside `with_webview`.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use gtk::glib::clone::{Downgrade, Upgrade};
+use gtk::glib::WeakRef;
 use gtk::prelude::*;
 use tauri::{Position, Rect, Size, Webview, WebviewBuilder, Window, Wry};
+
+thread_local! {
+    /// The GTK widget behind each webview, by webview label, so one webview can be
+    /// restacked against another without a round trip through the event loop. Weak,
+    /// because a closed webview's widget is destroyed when Tauri drops its handle.
+    static VIEWS: RefCell<HashMap<String, WeakRef<gtk::Widget>>> = RefCell::new(HashMap::new());
+}
 
 /// Adds a child webview and moves it into the window's GtkFixed.
 pub fn add_child(
@@ -30,10 +42,14 @@ pub fn add_child(
             .parent()
             .is_some_and(|parent| parent.dynamic_cast_ref::<gtk::Fixed>().is_some())
         {
+            remember(&label, &view);
             return;
         }
         match ensure_fixed(&view) {
-            Some(fixed) => apply(&fixed, &view, rect),
+            Some(fixed) => {
+                apply(&fixed, &view, rect);
+                remember(&label, &view);
+            }
             None => crate::logging::warn(&format!(
                 "child webview {label} is not inside the window box"
             )),
@@ -46,13 +62,52 @@ pub fn add_child(
 
 /// Moves and resizes a child webview.
 pub fn set_bounds(webview: &Webview, rect: Rect) -> tauri::Result<()> {
+    let label = webview.label().to_string();
     webview.with_webview(move |platform| {
         let view = platform.inner();
         match ensure_fixed(&view) {
-            Some(fixed) => apply(&fixed, &view, rect),
+            Some(fixed) => {
+                apply(&fixed, &view, rect);
+                remember(&label, &view);
+            }
             None => crate::logging::warn("a webview has no box or fixed container to sit in"),
         }
     })
+}
+
+/// Puts one child webview directly underneath another, for the picture-in-picture style
+/// live thumbnail capture.
+///
+/// Both webviews own a GdkWindow inside the toplevel, so their stacking order is a GDK
+/// window restack. On a GtkFixed the child list order alone would not move an already
+/// realised window.
+pub fn place_below(webview: &Webview, above: &Webview) {
+    let above_label = above.label().to_string();
+    if let Err(err) = webview.with_webview(move |platform| {
+        let view = platform.inner();
+        let Some(above_widget) = widget_for(&above_label) else {
+            return;
+        };
+        let (Some(window), Some(above_window)) = (view.window(), above_widget.window()) else {
+            return;
+        };
+        window.restack(Some(&above_window), false);
+    }) {
+        crate::logging::warn(&format!("linux: restacking a webview failed: {err}"));
+    }
+}
+
+fn remember<W: IsA<gtk::Widget>>(label: &str, view: &W) {
+    let widget: gtk::Widget = view.clone().upcast();
+    VIEWS.with(|views| {
+        views
+            .borrow_mut()
+            .insert(label.to_string(), widget.downgrade());
+    });
+}
+
+fn widget_for(label: &str) -> Option<gtk::Widget> {
+    VIEWS.with(|views| views.borrow().get(label).and_then(|weak| weak.upgrade()))
 }
 
 /// The GtkFixed for this window: the webview's current parent, the one already added to

@@ -54,10 +54,15 @@ pub fn install_resize_borders(window: &tauri::Window) {
 
 /// Puts one child webview directly underneath another.
 pub fn place_below(webview: &tauri::Webview, above: &tauri::Webview) {
+    #[cfg(target_os = "linux")]
+    {
+        linux::place_below(webview, above);
+    }
+
     #[cfg(windows)]
     windows::place_below(webview, above);
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = webview;
         let _ = above;
