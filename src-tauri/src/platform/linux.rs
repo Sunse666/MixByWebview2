@@ -27,6 +27,12 @@ use tauri::{Position, Rect, Size, Webview, WebviewBuilder, Window, Wry};
 /// This subclass reports no preferred size of its own; the fixed still fills the box
 /// (packed to expand) and still allocates its children from their own requests and
 /// positions, so only the minimum-size propagation goes away.
+///
+/// All four measurement entry points have to be overridden. GtkBox asks a vertical child
+/// for its height-at-a-given-width (`get_preferred_height_for_width`), and the default
+/// gtk-rs implementation of that vfunc delegates to the parent class - GtkFixed - which
+/// walks the children again and brings the whole lock straight back. Overriding only
+/// `preferred_width`/`preferred_height` left the window minimum exactly where it was.
 mod panel {
     use gtk::glib;
     use gtk::subclass::prelude::*;
@@ -62,6 +68,14 @@ mod panel {
             }
 
             fn preferred_height(&self) -> (i32, i32) {
+                (0, 0)
+            }
+
+            fn preferred_width_for_height(&self, _height: i32) -> (i32, i32) {
+                (0, 0)
+            }
+
+            fn preferred_height_for_width(&self, _width: i32) -> (i32, i32) {
                 (0, 0)
             }
         }

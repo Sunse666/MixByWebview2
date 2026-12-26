@@ -109,6 +109,45 @@ fn configure_webkit_renderer() {
     );
 }
 
+/// Makes GTK use the X11 backend (through XWayland on a Wayland session) when one is
+/// reachable, unless the reader chose a backend themselves.
+///
+/// On the native Wayland backend a client can neither read nor choose where a window
+/// sits: every start is placed by the compositor (which is why the window showed up
+/// sometimes in the corner and sometimes in the middle), `gtk_window_move` and
+/// `center()` are ignored, and GDK reports (0, 0) for the origin. The X11 backend under
+/// the same compositor lets Mix centre a new window, remember and restore its place, and
+/// gives every child webview a real X window. Under a Wayland session Wayland is kept as
+/// a second choice for a DISPLAY that cannot be opened; without a DISPLAY (pure Wayland
+/// without XWayland) GTK's own choice is left alone.
+///
+/// Must run before GTK is initialised: GDK reads GDK_BACKEND when it opens the display.
+#[cfg(target_os = "linux")]
+fn configure_gdk_backend() {
+    if std::env::var_os("GDK_BACKEND").is_some_and(|value| !value.is_empty()) {
+        logging::info("gdk backend: keeping the environment's GDK_BACKEND setting");
+        return;
+    }
+    let has_display = std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty());
+    if !has_display {
+        logging::info("gdk backend: no DISPLAY; leaving GTK's own choice to the session");
+        return;
+    }
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty());
+    // A comma-separated list is tried in order: x11 first, Wayland only if x11 cannot
+    // open the display.
+    let order = if wayland { "x11,wayland" } else { "x11" };
+    std::env::set_var("GDK_BACKEND", order);
+    logging::info(&format!(
+        "gdk backend: {order}{}",
+        if wayland {
+            " (x11 through XWayland first: window positions and centring work there)"
+        } else {
+            ""
+        }
+    ));
+}
+
 fn main() {
     let dirs = paths::AppDirs::resolve().ensure();
     logging::init(&dirs.logs);
@@ -124,6 +163,10 @@ fn main() {
     // through `AppState` because the state is built inside `setup`, and `setup` runs after
     // the first window would have been created.
     apply_dpi_preference(&dirs.settings_file);
+
+    // Before GTK opens a display: GDK reads this at initialisation.
+    #[cfg(target_os = "linux")]
+    configure_gdk_backend();
 
     // Before GTK or any webview exists: the renderer reads these at process start.
     #[cfg(target_os = "linux")]

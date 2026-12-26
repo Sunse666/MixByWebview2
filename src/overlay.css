@@ -133,14 +133,20 @@ footer { margin-top: auto; display: flex; justify-content: flex-end; gap: 8px; }
 
    A submenu has to appear beside the menu, and a child webview clips everything outside its
    own box - so the only way to draw a column next to the menu is to own the room it will be
-   drawn in beforehand. The webview is opened at the width of both columns, and this rule
-   parks the menu against its right edge, which is the edge the window anchored it to. The
-   strip to the left of it is transparent until a column is asked for.
+   drawn in. On Windows and macOS the webview is opened at the width of both columns, and
+   this rule parks the menu against its right edge, which is the edge the window anchored it
+   to. The strip to the left of it is transparent until a column is asked for.
 
-   Sizing the webview on hover was tried and is what made the panel flash: the column's DOM
-   appeared at once but the webview only widened a frame or two later, so for that moment
-   the menu sat at `left: 308px` inside a 320 px viewport - off screen - and the next frame
-   brought it back. Nothing moves now, because nothing is resized. */
+   Sizing the webview on hover was tried there and is what made the panel flash: the
+   column's DOM appeared at once but the webview only widened a frame or two later, so for
+   that moment the menu sat at `left: 308px` inside a 320 px viewport - off screen - and the
+   next frame brought it back. Windows and macOS keep the opening box wide so nothing is
+   resized.
+
+   On Linux the panels are opaque, so an opening box that wide would cover the page beside
+   the menu: there the page widens the webview to 628 px when a column opens and back to
+   320 px when it closes (overlay.rs keeps the right edge), accepting that same one-frame
+   transition. The rules below work unchanged at both widths. */
 body:not(.has-sub) #app-menu {
   position: fixed;
   top: 0;

@@ -78,6 +78,17 @@ async function bootAppMenu() {
   const close = () => invoke("overlay_close").catch(() => {});
   const info = (await invoke("app_info").catch(() => null)) || {};
 
+  // Linux draws overlay panels opaque (see `overlay_builder` in overlay.rs), so an opaque
+  // panel must not open with room for a column it is not showing: there the menu opens at
+  // its own 320 px and is widened to 628 only while a submenu stands beside it, keeping
+  // the right edge the window anchored it to. Windows and macOS keep transparent webviews
+  // and the wide opening box, so they never send a width.
+  const OPAQUE = info.os === "linux";
+  const MENU_ONLY_W = 320;
+  const MENU_WITH_COLUMN_W = 628;
+  const panelWidth = (withColumn) =>
+    OPAQUE ? { width: withColumn ? MENU_WITH_COLUMN_W : MENU_ONLY_W } : {};
+
   const clear = () => {
     while (appMenu.firstChild) appMenu.removeChild(appMenu.firstChild);
   };
@@ -178,9 +189,11 @@ async function bootAppMenu() {
   //
   // A child webview cannot be placed next to its parent, and opening a second overlay
   // closes the first, so the only way two menus can stand side by side is for one panel to
-  // draw both. That panel is opened wide enough for both from the start - see `MENU_W`,
-  // `GAP_W` and `SUBMENU_W` in overlay.rs - so the column appears in room that is already
-  // there and nothing about the panel's width changes when it does.
+  // draw both. On Windows and macOS that panel is opened wide enough for both from the
+  // start - see `MENU_W`, `GAP_W` and `SUBMENU_W` in overlay.rs - so the column appears in
+  // room that is already there and nothing about the panel's width changes when it does.
+  // On Linux the opaque panel opens at the menu's own width and is widened only while a
+  // column is up (see `panelWidth`).
   /// Never shorter than this, even when the panel is nearly out of room.
   const MIN_ROW = 48;
   let openSub = null;
@@ -200,10 +213,12 @@ async function bootAppMenu() {
 
   /// Takes the column away.
   ///
-  /// The width never changes: the panel was opened wide enough for both boxes and the
-  /// column is drawn into room that was already there, so there is no resize on the way out
-  /// and therefore no `narrow` flag. Only the height goes back, because the panel had to be
-  /// as tall as the window while a full-height column was standing in it.
+  /// On Windows and macOS the width never changes: the panel was opened wide enough for
+  /// both boxes and the column is drawn into room that was already there, so there is no
+  /// resize on the way out and therefore no `narrow` flag. On Linux the panel is opaque and
+  /// was only widened while the column stood there, so the width goes back to the menu's
+  /// own at the same time. Only the height goes back on every platform, because the panel
+  /// had to be as tall as the window while a full-height column was standing in it.
   const closeSub = (replacing) => {
     if (!openSub) return;
     openSub.remove();
@@ -225,20 +240,22 @@ async function bootAppMenu() {
     // Held as long as the previous resize takes to land, then released: this one takes the
     // focus away as well, and the blur that follows is the page's own doing.
     window.__mixSizing(400);
-    invoke("overlay_resize", { height: openedHeight || 566 }).catch(() => {});
+    invoke("overlay_resize", { height: openedHeight || 566, ...panelWidth(false) }).catch(() => {});
   };
 
-  // A column beside the menu is drawn into room the panel already had, so nothing here
-  // resizes anything. What the menu does need is one height: the column runs the full
-  // height of the window, and the webview clips whatever is below its box, so the panel has
-  // to be as tall as the window while the column is up. Asking for more than any window has
-  // is how that number is obtained - `overlay_resize` clamps it to the room there is, which
-  // is the one number the page cannot know.
+  // A column beside the menu is drawn into room the panel already had on Windows and
+  // macOS, so nothing else resizes anything there. On Linux the panel is opaque and opens
+  // at the menu's own width, so the same call widens it while the column is up (see
+  // `panelWidth`). What the menu needs on every platform is one height: the column runs the
+  // full height of the window, and the webview clips whatever is below its box, so the
+  // panel has to be as tall as the window while the column is up. Asking for more than any
+  // window has is how that number is obtained - `overlay_resize` clamps it to the room
+  // there is, which is the one number the page cannot know.
   const openColumnHeight = () => {
     // Held open: the resize takes the focus away from the page for a moment, and the blur
     // handler would read that as the pointer leaving and close the column it just opened.
     window.__mixSizing(60000);
-    invoke("overlay_resize", { height: 100000 }).catch(() => {});
+    invoke("overlay_resize", { height: 100000, ...panelWidth(true) }).catch(() => {});
   };
 
   const showSub = (host, build) => {

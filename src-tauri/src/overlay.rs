@@ -22,8 +22,10 @@ const MARGIN: f64 = 8.0;
 /// Width of the app menu itself, in the css pixels its page draws in.
 const MENU_W: f64 = 320.0;
 /// The column a menu row can open beside it.
+#[cfg(not(target_os = "linux"))]
 const SUBMENU_W: f64 = 300.0;
 /// The space between the two, which is what reads them as two boxes and not one split.
+#[cfg(not(target_os = "linux"))]
 const GAP_W: f64 = 8.0;
 
 /// Which point of a panel stays where it was when the content changes its size.
@@ -37,7 +39,8 @@ pub enum Anchor {
     Right,
 }
 
-/// The geometry a panel was opened with. Only the height ever changes afterwards.
+/// The geometry a panel was opened with. Only its height changes afterwards, and on
+/// Linux the app menu's width while a submenu stands beside it.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
     pub anchor: Anchor,
@@ -74,13 +77,30 @@ pub fn initial_size(kind: &str) -> (f64, f64) {
     match base(kind) {
         // The menu and the column it can open beside itself, which the page parks against
         // this box's right edge. `MENU_W` is what the menu draws in; the rest is the room a
-        // submenu is drawn into, transparent until one is asked for.
+        // submenu is drawn into.
         //
-        // Opening at the wide size is what keeps the panel from flashing on hover: a child
-        // webview clips what is outside it, so the column cannot be drawn beside the menu
-        // unless the box already covers both - and growing the box on hover meant a frame
-        // where the column was up and the menu was pushed outside a 320 px viewport.
-        "app_menu" => (MENU_W + GAP_W + SUBMENU_W, 566.0),
+        // On Windows and macOS that room is part of the opening box and stays transparent
+        // until a submenu is asked for. Opening at the wide size is what keeps the panel
+        // from flashing on hover: a child webview clips what is outside it, so the column
+        // cannot be drawn beside the menu unless the box already covers both - and growing
+        // the box on hover meant a frame where the column was up and the menu was pushed
+        // outside a 320 px viewport. There the webviews are transparent, so the unused
+        // room shows the page behind it.
+        //
+        // Linux draws its panels opaque (see `overlay_builder`), so a wide opening box
+        // would cover that part of the page with a solid rectangle. The menu opens at its
+        // own width and the page widens it to 628 px for as long as a submenu is open,
+        // anchored to the right edge; a brief transition is the price.
+        "app_menu" => {
+            #[cfg(target_os = "linux")]
+            {
+                (MENU_W, 566.0)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                (MENU_W + GAP_W + SUBMENU_W, 566.0)
+            }
+        }
         "ext_info" => (MENU_W, 566.0),
         "context_menu" => (250.0, 184.0),
         "url_menu" => (190.0, 150.0),
@@ -162,6 +182,15 @@ fn overlay_builder(app: &AppHandle, label: &str, page: &str) -> WebviewBuilder<t
     //
     // Each panel paints its own background in css now, so nothing depends on this being
     // the same colour as the theme.
+    //
+    // Linux draws its panels opaque instead. WebKitGTK clears a child webview's window to
+    // the theme background unless an RGBA visual and `app-paintable` survive GDK's
+    // realise, and on WebKitGTK 2.48 the rounded corners and gaps still came out white. So
+    // the webview keeps the theme colour given to `background_color` above, and the page's
+    // rounded corners show that colour instead of the page behind it. That is also why the
+    // app menu opens at its own width there and only widens while a submenu stands beside
+    // it (see `initial_size`): a permanently 628 px wide opaque panel would cover the page.
+    #[cfg(not(target_os = "linux"))]
     let builder = builder.transparent(true);
 
     let _ = &builder;
@@ -620,6 +649,20 @@ mod panel_geometry_tests {
         assert_eq!(initial_size("thumb&id=w1-tab-2"), (372.0, 236.0));
         assert_eq!(initial_size("group_menu&id=g1"), (214.0, 138.0));
         assert_eq!(initial_size("zoom"), (136.0, 40.0));
+    }
+
+    #[test]
+    fn the_app_menu_opens_at_its_own_width_where_panels_are_opaque() {
+        // Windows and macOS reserve the submenu's room in the transparent opening box;
+        // Linux draws opaque, so its menu opens at the menu's own width and the page
+        // widens it only while a submenu stands beside it.
+        #[cfg(target_os = "linux")]
+        assert_eq!(initial_size("app_menu"), (MENU_W, 566.0));
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(
+            initial_size("app_menu"),
+            (MENU_W + GAP_W + SUBMENU_W, 566.0)
+        );
     }
 
     #[test]
