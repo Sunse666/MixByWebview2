@@ -132,7 +132,21 @@ fn ensure_fixed<W: IsA<gtk::Widget>>(view: &W) -> Option<gtk::Fixed> {
         }
     };
     let visible = view.is_visible();
+    // WebKitGTK gives every webview its own GdkWindow and paints the page onto it, leaving
+    // transparent page areas untouched. Without app-paintable GTK clears that window with
+    // the theme's background (white in the default light theme) first, so an overlay that
+    // asked for a transparent background showed it as white in its rounded corners and
+    // gaps. The RGBA visual lets the alpha that WebKit does paint survive compositing; the
+    // window's transparent flag does not reach this child window.
+    let visual = view.screen().and_then(|screen| screen.rgba_visual());
     vbox.remove(view);
+    let widget: &gtk::Widget = view.upcast_ref();
+    widget.set_app_paintable(true);
+    if !widget.is_realized() {
+        if let Some(visual) = visual.as_ref() {
+            widget.set_visual(Some(visual));
+        }
+    }
     fixed.put(view, 0, 0);
     if visible {
         view.show_all();
