@@ -12,7 +12,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use gtk::glib::clone::{Downgrade, Upgrade};
 use gtk::glib::WeakRef;
 use gtk::prelude::*;
 use tauri::{Position, Rect, Size, Webview, WebviewBuilder, Window, Wry};
@@ -102,7 +101,7 @@ fn remember<W: IsA<gtk::Widget>>(label: &str, view: &W) {
     VIEWS.with(|views| {
         views
             .borrow_mut()
-            .insert(label.to_string(), widget.downgrade());
+            .insert(label.to_string(), gtk::glib::ObjectExt::downgrade(&widget));
     });
 }
 
