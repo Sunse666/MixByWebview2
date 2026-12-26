@@ -16,6 +16,62 @@ use gtk::glib::WeakRef;
 use gtk::prelude::*;
 use tauri::{Position, Rect, Size, Webview, WebviewBuilder, Window, Wry};
 
+/// The GtkFixed the child webviews sit in.
+///
+/// GtkFixed reports its preferred size as the bounding box of its children, and every
+/// child carries a size request equal to the space the layout just gave it. The GtkBox
+/// around it then passes that up as the toplevel's minimum size, so the window's minimum
+/// size became whatever size it last had: it could grow but never shrink again, and after
+/// a maximize the compositor could not restore the smaller size (a toggle flipped the
+/// window state - dragging stopped and resumed - while the picture stayed the same size).
+/// This subclass reports no preferred size of its own; the fixed still fills the box
+/// (packed to expand) and still allocates its children from their own requests and
+/// positions, so only the minimum-size propagation goes away.
+mod panel {
+    use gtk::glib;
+    use gtk::subclass::prelude::*;
+
+    glib::wrapper! {
+        pub struct Panel(ObjectSubclass<imp::Panel>) @extends gtk::Fixed, gtk::Container, gtk::Widget, @implements gtk::Buildable;
+    }
+
+    impl Panel {
+        pub fn new() -> Self {
+            glib::Object::new()
+        }
+    }
+
+    mod imp {
+        use super::*;
+
+        #[derive(Default)]
+        pub struct Panel;
+
+        #[glib::object_subclass]
+        impl ObjectSubclass for Panel {
+            const NAME: &'static str = "MixPanel";
+            type Type = super::Panel;
+            type ParentType = gtk::Fixed;
+        }
+
+        impl ObjectImpl for Panel {}
+
+        impl WidgetImpl for Panel {
+            fn preferred_width(&self) -> (i32, i32) {
+                (0, 0)
+            }
+
+            fn preferred_height(&self) -> (i32, i32) {
+                (0, 0)
+            }
+        }
+
+        impl ContainerImpl for Panel {}
+
+        impl FixedImpl for Panel {}
+    }
+}
+
 thread_local! {
     /// The GTK widget behind each webview, by webview label, so one webview can be
     /// restacked against another without a round trip through the event loop. Weak,
@@ -125,7 +181,7 @@ fn ensure_fixed<W: IsA<gtk::Widget>>(view: &W) -> Option<gtk::Fixed> {
     let fixed = match existing {
         Some(fixed) => fixed,
         None => {
-            let fixed = gtk::Fixed::new();
+            let fixed: gtk::Fixed = panel::Panel::new().upcast();
             vbox.pack_start(&fixed, true, true, 0);
             fixed.show();
             fixed
