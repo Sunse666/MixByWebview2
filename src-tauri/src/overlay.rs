@@ -498,8 +498,7 @@ fn place_at(
         (width * scale).round() as u32,
         (height * scale).round() as u32,
     );
-    win.add_child(builder, position, size)
-        .map_err(|e| e.to_string())
+    crate::platform::add_child(win, builder, position, size).map_err(|e| e.to_string())
 }
 
 /// Tells the page it is covered, so a click there closes the overlay. The overlay is a

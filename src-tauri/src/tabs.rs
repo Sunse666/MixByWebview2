@@ -749,7 +749,8 @@ pub fn create(
         })
         .map(|full| (full - height).max(0.0))
         .unwrap_or(0.0);
-    let webview = win.add_child(
+    let webview = crate::platform::add_child(
+        win,
         builder,
         LogicalPosition::new(0.0, top),
         LogicalSize::new(width.max(1.0), height.max(1.0)),

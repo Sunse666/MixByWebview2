@@ -92,10 +92,13 @@ fn place_on_screen(win: &Window, x: i32, y: i32, width: u32, height: u32) -> (i3
 }
 
 pub fn set_bounds(webview: &Webview, x: f64, y: f64, w: f64, h: f64) -> tauri::Result<()> {
-    webview.set_bounds(tauri::Rect {
-        position: LogicalPosition::new(x, y).into(),
-        size: LogicalSize::new(w.max(1.0), h.max(1.0)).into(),
-    })
+    crate::platform::set_bounds(
+        webview,
+        tauri::Rect {
+            position: LogicalPosition::new(x, y).into(),
+            size: LogicalSize::new(w.max(1.0), h.max(1.0)).into(),
+        },
+    )
 }
 
 pub const PRIMARY: &str = "w1";
@@ -500,7 +503,8 @@ pub fn open_window(
     } else {
         chrome_height_px(app)
     };
-    let built = win.add_child(
+    let built = crate::platform::add_child(
+        &win,
         chrome_builder(&opts.ui_data_dir, true),
         LogicalPosition::new(0.0, 0.0),
         LogicalSize::new(width, chrome_h),
@@ -509,7 +513,8 @@ pub fn open_window(
         crate::logging::warn(&format!(
             "chrome webview refused the shared profile ({err}); using the ui profile"
         ));
-        win.add_child(
+        crate::platform::add_child(
+            &win,
             chrome_builder(&opts.ui_fallback_dir, false),
             LogicalPosition::new(0.0, 0.0),
             LogicalSize::new(width, chrome_h),

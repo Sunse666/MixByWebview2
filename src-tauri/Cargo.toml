@@ -29,6 +29,9 @@ qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 # build never fetches the xdg-portal/wayland crates. gtk3 reuses the GTK libraries tauri
 # already links against, so the lockfile gains no new packages.
 rfd = { version = "0.17.2", default-features = false, features = ["gtk3"] }
+# Child webviews need GTK placement on Linux (see platform/linux.rs). gtk 0.18 is the
+# same version wry uses and is already in the lockfile.
+gtk = "0.18"
 
 [target.'cfg(windows)'.dependencies]
 # winreg refuses to compile off Windows, so it only exists for the Windows target.

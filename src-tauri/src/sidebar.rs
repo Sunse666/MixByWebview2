@@ -96,7 +96,8 @@ pub fn ensure(app: &AppHandle, label: &str) {
     .devtools(true);
     let builder = crate::tabs::apply_profile(builder, &opts.ui_data_dir);
     let builder = crate::tabs::apply_extensions(builder, &opts);
-    match win.add_child(
+    match crate::platform::add_child(
+        &win,
         builder,
         LogicalPosition::new(plan.panel_x(width_px), chrome_h),
         LogicalSize::new(plan.reserve.max(1.0), (height - chrome_h).max(1.0)),
