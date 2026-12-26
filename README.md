@@ -230,8 +230,6 @@ Linux 包由 GitHub Actions 生成：`.github/workflows/linux.yml` 在 Ubuntu 22
 `mix-linux-x64.tar.gz`。推送后在 Actions 运行页的 Artifacts 里下载；基线选 Ubuntu 22.04
 是为了让二进制在 Debian 12（glibc 2.36）上能直接运行。Linux 的内部页地址来自
 `tauri://localhost`（Windows 才是 `http://tauri.localhost`），子 webview 由
-`platform/linux.rs` 放入每个窗口的 GtkFixed 绝对定位，不依赖 Tauri 默认的 GtkBox 堆叠。Linux 的内部页地址来自
-`tauri://localhost`（Windows 才是 `http://tauri.localhost`），子 webview 由
 `platform/linux.rs` 放入每个窗口的 GtkFixed 绝对定位，不依赖 Tauri 默认的 GtkBox 堆叠。
 
 ## 许可证
