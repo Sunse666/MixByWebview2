@@ -39,8 +39,10 @@
 
   var style = null;
   var observer = null;
+  var watchedRoot = null;
   var watchedHead = null;
   var watchedBody = null;
+  var reinstalled = false;
 
   // LocalFrameView::horizontal/verticalOverscrollBehavior() read these two longhands from
   // the root element's computed style. Setting them inline with priority keeps a page rule
@@ -65,6 +67,11 @@
     if (!root || typeof MutationObserver !== "function") return;
     if (!observer) {
       observer = new MutationObserver(apply);
+    }
+    // A reopened document has a new root element; the observer has to follow it or the
+    // page's next style write on html goes unseen.
+    if (root !== watchedRoot) {
+      watchedRoot = root;
       observer.observe(root, { attributes: true, attributeFilter: ["style"], childList: true });
     }
     if (document.head && document.head !== watchedHead) {
@@ -95,6 +102,33 @@
   apply();
   document.addEventListener("DOMContentLoaded", apply);
   window.addEventListener("load", apply);
+
+  // bilibili.com's home page reopens its document shortly after load (document.open), which
+  // replaces every node and drops every listener registered at document start: the
+  // injected stylesheet, the inline override and the wheel listener below all vanish while
+  // window properties and timers survive. A timer is the only thing that outlives that
+  // reset, so a slow tick puts the override back when it goes missing.
+  setInterval(function () {
+    var root = document.documentElement;
+    if (!root) return;
+    if (
+      root.style.getPropertyPriority("overscroll-behavior-y") !== "important" ||
+      !style ||
+      !style.isConnected
+    ) {
+      apply();
+      if (!reinstalled) {
+        reinstalled = true;
+        try {
+          window.__TAURI_INTERNALS__.invoke("ui_log", {
+            message: "forwarder reinstalled after document reset",
+          }).catch(function () {});
+        } catch (error) {
+          /* the note is diagnostic only */
+        }
+      }
+    }
+  }, 1000);
 })();
 
 // Wheel diagnosis and last-resort rescue for WebKit.
@@ -229,7 +263,7 @@
     }
   };
 
-  window.addEventListener("wheel", function (event) {
+  var onWheel = function (event) {
     if (event.ctrlKey || event.metaKey) return;
     if (event.deltaMode === 2) return;
     var delta = event.deltaY;
@@ -268,7 +302,29 @@
       );
       if (!movedNow && !prevented) reported = true;
     }, 0);
-  }, { passive: true, capture: true });
+  };
+
+  var attach = function () {
+    window.addEventListener("wheel", onWheel, { passive: true, capture: true });
+  };
+
+  attach();
+
+  // A reopened document (document.open, as bilibili.com's home page does) drops the window
+  // listener with every other listener registered at document start; a timer survives, and
+  // registering the same function again is a no-op while the listener is still attached.
+  // The root element changes identity on a reopen, which resets the once-per-document
+  // report flags so the rebuilt page logs its own first tick.
+  var lastRoot = document.documentElement;
+  setInterval(function () {
+    var root = document.documentElement;
+    if (root && root !== lastRoot) {
+      lastRoot = root;
+      seen = false;
+      reported = false;
+    }
+    attach();
+  }, 1000);
 })();
 
 // In-place page translation.

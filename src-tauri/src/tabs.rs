@@ -1082,6 +1082,21 @@ mod tests {
         assert!(SHORTCUT_FORWARDER.contains(
             "\"html, body { overscroll-behavior: auto !important; overscroll-behavior-x: auto !important; overscroll-behavior-y: auto !important; }\";"
         ));
+        // bilibili's home page reopens its document after load (document.open), which
+        // throws away the injected stylesheet, the inline override and every listener
+        // registered at document start; a timer outlives it and puts the override back,
+        // and the observer has to follow the new root element.
+        assert!(SHORTCUT_FORWARDER.contains(
+            "root.style.getPropertyPriority(\"overscroll-behavior-y\") !== \"important\""
+        ));
+        assert!(SHORTCUT_FORWARDER.contains("!style.isConnected"));
+        assert!(SHORTCUT_FORWARDER.contains("if (root !== watchedRoot) {"));
+        assert!(
+            SHORTCUT_FORWARDER.contains("message: \"forwarder reinstalled after document reset\",")
+        );
+        assert!(SHORTCUT_FORWARDER.contains(
+            "observer.observe(root, { attributes: true, attributeFilter: [\"style\"], childList: true });"
+        ));
     }
 
     #[test]
@@ -1095,10 +1110,16 @@ mod tests {
         // capture phase, so it never cancels a tick and still sees one the page stops
         // from propagating.
         assert!(SHORTCUT_FORWARDER.contains("if (window.top !== window) return;"));
-        assert!(
-            SHORTCUT_FORWARDER.contains("window.addEventListener(\"wheel\", function (event) {")
-        );
-        assert!(SHORTCUT_FORWARDER.contains("}, { passive: true, capture: true });"));
+        assert!(SHORTCUT_FORWARDER.contains("var onWheel = function (event) {"));
+        assert!(SHORTCUT_FORWARDER.contains(
+            "window.addEventListener(\"wheel\", onWheel, { passive: true, capture: true });"
+        ));
+        // The reopen that drops the listener also replaces the root element; the slow tick
+        // re-attaches the listener and clears the report flags for the rebuilt document.
+        assert!(SHORTCUT_FORWARDER.contains("if (root && root !== lastRoot) {"));
+        assert!(SHORTCUT_FORWARDER.contains("      seen = false;"));
+        assert!(SHORTCUT_FORWARDER.contains("      reported = false;"));
+        assert!(SHORTCUT_FORWARDER.contains("    attach();"));
         assert!(SHORTCUT_FORWARDER.contains("if (!movedNow && !prevented) {"));
         assert!(SHORTCUT_FORWARDER.contains("window.scrollTo(window.scrollX || 0, y);"));
         assert!(SHORTCUT_FORWARDER.contains("if (blocksPropagation(box.el)) return null;"));
