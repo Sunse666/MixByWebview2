@@ -100,8 +100,9 @@
 // Last resort for a wheel tick WebKit still drops after the root override above.
 //
 // A passive listener records where the wheel would scroll; on the next task, if nothing
-// moved and the box under the pointer could still scroll, the tick is applied here and
-// one diagnosis line goes to mix.log so the log shows what the page looked like. Pages
+// moved, the tick is applied when the box under the pointer can still scroll and one
+// diagnosis line goes to mix.log - even when nothing could be scrolled - so the log shows
+// whether DOM wheel events arrive at all and what the root scroller looked like. Pages
 // that scroll natively never take the fallback: their scroll positions have already
 // moved by then. The listener is passive, so it never changes how the engine handles
 // the event.
@@ -182,25 +183,36 @@
     return box.el.scrollTop !== box.top;
   };
 
-  var report = function (event, target, boxes, delta, scrolled) {
+  var describe = function (box) {
+    if (!box) return "none";
+    if (box.root) return "root";
+    var el = box.el;
+    return el.tagName.toLowerCase() + (el.id ? "#" + el.id : "");
+  };
+
+  var report = function (event, target, boxes, delta, chosen, scrolled) {
     try {
       var root = document.documentElement;
       var rootCs = getComputedStyle(root);
       var bodyCs = document.body ? getComputedStyle(document.body) : null;
-      var value = function (cs) {
+      var value = function (cs, name) {
         if (!cs) return "-";
-        return cs.overscrollBehaviorY || cs.getPropertyValue("overscroll-behavior-y") || "-";
+        return cs.getPropertyValue(name) || "-";
       };
       var tag = target && target.nodeType === 1 ? target.tagName.toLowerCase() : "-";
       if (target && target.id) tag += "#" + target.id;
       var text = [
         "wheel drop",
-        "html-ob=" + value(rootCs),
-        "body-ob=" + value(bodyCs),
+        "html-ob=" + value(rootCs, "overscroll-behavior-y"),
+        "html-oy=" + value(rootCs, "overflow-y"),
+        "body-ob=" + value(bodyCs, "overscroll-behavior-y"),
         "inline=" + ((root.getAttribute("style") || "").slice(0, 96) || "-"),
         "y=" + Math.round(boxes[boxes.length - 1].top),
         "max=" + Math.max(0, rootBox().scrollHeight - window.innerHeight),
+        "sh=" + rootBox().scrollHeight + "/" + window.innerHeight,
         "delta=" + Math.round(delta) + "/" + event.deltaMode,
+        "pick=" + describe(chosen),
+        "boxes=" + boxes.length,
         "rescued=" + (scrolled ? 1 : 0),
         "target=" + tag,
         "ua=" + ua.slice(0, 120),
@@ -211,8 +223,10 @@
     }
   };
 
+  // Bubble phase rather than capture: the page's own wheel handlers have run by then, so
+  // `defaultPrevented` tells the truth about a page that scrolls itself.
   window.addEventListener("wheel", function (event) {
-    if (event.defaultPrevented || event.ctrlKey || event.metaKey) return;
+    if (event.ctrlKey || event.metaKey) return;
     if (event.deltaMode === 2) return;
     var delta = event.deltaY;
     if (!delta) return;
@@ -220,20 +234,16 @@
     var target = event.target;
     var boxes = snapshot(target);
     var down = delta > 0;
-    if (!pick(boxes, down)) return;
     setTimeout(function () {
-      if (moved(boxes)) return;
+      if (event.defaultPrevented || moved(boxes)) return;
       var box = pick(boxes, down);
-      if (!box) return;
       var amount = Math.round(delta) || (down ? 1 : -1);
-      var scrolled = scrollBox(box, amount);
-      if (!scrolled) return;
-      if (!reported) {
-        reported = true;
-        report(event, target, boxes, delta, scrolled);
-      }
+      var scrolled = box ? scrollBox(box, amount) : false;
+      if (reported) return;
+      reported = true;
+      report(event, target, boxes, delta, box, scrolled);
     }, 0);
-  }, { passive: true, capture: true });
+  }, { passive: true });
 })();
 
 // In-place page translation.

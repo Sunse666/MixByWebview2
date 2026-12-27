@@ -1088,20 +1088,23 @@ mod tests {
     fn the_forwarder_scrolls_a_dropped_wheel_tick_and_reports_it_once() {
         // The 8b23eff build still left bilibili.com's home page unable to scroll on the
         // Debian 13 WebKitGTK 2.52.6, so the forwarder applies a dropped tick itself and
-        // writes one diagnosis line (root/body overscroll, inline style, position, target)
-        // through ui_log so the next mix.log says why the native path dropped it.
+        // writes one diagnosis line (root/body overscroll and overflow, inline style,
+        // position, delta, picked box, target) through ui_log on the first tick that did
+        // not scroll natively - even when nothing could be picked, so the log also shows
+        // whether DOM wheel events reach the page at all.
         assert!(SHORTCUT_FORWARDER.contains("if (window.top !== window) return;"));
         assert!(
             SHORTCUT_FORWARDER.contains("window.addEventListener(\"wheel\", function (event) {")
         );
-        assert!(SHORTCUT_FORWARDER.contains("}, { passive: true, capture: true });"));
-        assert!(SHORTCUT_FORWARDER.contains("if (moved(boxes)) return;"));
+        assert!(SHORTCUT_FORWARDER.contains("}, { passive: true });"));
+        assert!(SHORTCUT_FORWARDER.contains("if (event.defaultPrevented || moved(boxes)) return;"));
         assert!(SHORTCUT_FORWARDER.contains("window.scrollTo(window.scrollX || 0, y);"));
         assert!(SHORTCUT_FORWARDER.contains("if (blocksPropagation(box.el)) return null;"));
         assert!(SHORTCUT_FORWARDER.contains(
             "window.__TAURI_INTERNALS__.invoke(\"ui_log\", { message: text.slice(0, 800) }).catch(function () {});"
         ));
         assert!(SHORTCUT_FORWARDER.contains("\"wheel drop\","));
-        assert!(SHORTCUT_FORWARDER.contains("if (!reported) {"));
+        assert!(SHORTCUT_FORWARDER.contains("\"pick=\" + describe(chosen),"));
+        assert!(SHORTCUT_FORWARDER.contains("if (reported) return;"));
     }
 }

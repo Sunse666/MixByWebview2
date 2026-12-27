@@ -182,6 +182,10 @@ fn main() {
         env!("CARGO_PKG_VERSION"),
         env!("MIX_GIT")
     ));
+    match tauri::webview_version() {
+        Ok(version) => logging::info(&format!("webview runtime: {version}")),
+        Err(err) => logging::warn(&format!("webview runtime version unavailable: {err}")),
+    }
 
     // Before any window exists. Windows fixes a process's dpi awareness when it starts and
     // never re-decides it, so this is the only moment the setting can be honoured - which
