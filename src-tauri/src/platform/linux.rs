@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use gtk::glib::WeakRef;
 use gtk::prelude::*;
 use tauri::{Position, Rect, Size, Webview, WebviewBuilder, Window, Wry};
-use webkit2gtk::{SettingsExt as _, WebViewExt as _};
+use webkit2gtk::SettingsExt as _;
 
 /// The GtkFixed the child webviews sit in.
 ///
