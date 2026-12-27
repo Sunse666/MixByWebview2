@@ -1034,6 +1034,32 @@ pub async fn custom_css_open(
     reveal_path(&path)?;
     Ok(path.display().to_string())
 }
+/// The folder an `open_dir` name refers to.
+///
+/// The pages and the app menu ask for `"extensions"`, the drop folder the README calls
+/// `crx/` (where extension sources go); that name used to fall through to `bad_dir`, so
+/// "Open extension folder" failed with `menu foot failed: extensions` in the log. Both
+/// spellings name the same folder; the copy cache under `UserData/extensions` is internal
+/// and never what a reader wants opened. `"downloads"` is passed in because the download
+/// folder can be overridden in the settings.
+fn open_dir_path(
+    dirs: &crate::paths::AppDirs,
+    downloads: &std::path::Path,
+    which: &str,
+) -> Result<std::path::PathBuf, AppError> {
+    let path = match which {
+        "userdata" => dirs.user_data.clone(),
+        "crx" | "extensions" => dirs.crx.clone(),
+        "scripts" => dirs.scripts.clone(),
+        "logs" => dirs.logs.clone(),
+        "downloads" => downloads.to_path_buf(),
+        "diag" => dirs.diag.clone(),
+        "root" => dirs.root.clone(),
+        other => return Err(AppError::new("bad_dir", other)),
+    };
+    Ok(path)
+}
+
 #[tauri::command]
 pub async fn open_dir(
     webview: tauri::Webview,
@@ -1041,17 +1067,8 @@ pub async fn open_dir(
     which: String,
 ) -> Result<(), AppError> {
     require_trusted(&webview)?;
-    let dirs = &state.dirs;
-    let path: std::path::PathBuf = match which.as_str() {
-        "userdata" => dirs.user_data.clone(),
-        "crx" => dirs.crx.clone(),
-        "scripts" => dirs.scripts.clone(),
-        "logs" => dirs.logs.clone(),
-        "downloads" => crate::downloads::dir(&state),
-        "diag" => dirs.diag.clone(),
-        "root" => dirs.root.clone(),
-        other => return Err(AppError::new("bad_dir", other)),
-    };
+    let downloads = crate::downloads::dir(&state);
+    let path = open_dir_path(&state.dirs, &downloads, &which)?;
     reveal(&path)?;
     Ok(())
 }
@@ -1842,6 +1859,27 @@ pub fn gm_abort(state: State<'_, AppState>, token: String, id: u64) -> Result<bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_dir_accepts_the_extension_folder_the_ui_asks_for() {
+        let dirs = crate::paths::AppDirs::for_test(std::env::temp_dir().join("mix-open-dir"));
+        let downloads = dirs.root.join("downloads");
+        assert_eq!(
+            open_dir_path(&dirs, &downloads, "extensions").unwrap(),
+            dirs.crx
+        );
+        assert_eq!(open_dir_path(&dirs, &downloads, "crx").unwrap(), dirs.crx);
+        assert_eq!(
+            open_dir_path(&dirs, &downloads, "downloads").unwrap(),
+            downloads
+        );
+        assert_eq!(
+            open_dir_path(&dirs, &downloads, "elsewhere")
+                .unwrap_err()
+                .code,
+            "bad_dir"
+        );
+    }
 
     #[test]
     fn gm_method_accepts_common_verbs_only() {

@@ -11,11 +11,12 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use gtk::glib::WeakRef;
 use gtk::prelude::*;
 use tauri::{Position, Rect, Size, Webview, WebviewBuilder, Window, Wry};
+use webkit2gtk::{SettingsExt as _, WebViewExt as _};
 
 /// The GtkFixed the child webviews sit in.
 ///
@@ -106,6 +107,7 @@ pub fn add_child(
     let rect = Rect { position, size };
     if let Err(err) = webview.with_webview(move |platform| {
         let view = platform.inner();
+        disable_smooth_scrolling(&view);
         // A bounds call can arrive before this message and have attached the webview
         // already, with newer bounds than the ones given at creation.
         if view
@@ -128,6 +130,38 @@ pub fn add_child(
         crate::logging::warn(&format!("linux: adopting a webview failed: {err}"));
     }
     Ok(webview)
+}
+
+/// Whether the one-time "smooth scrolling off" log line has been written.
+static SMOOTH_OFF_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Turns off WebKitGTK's animated wheel scrolling on one webview.
+///
+/// WebKitGTK enables `enable-smooth-scrolling` (`ScrollAnimatorEnabled`) by default, and
+/// with it every wheel tick goes through `ScrollingEffectsController::handleWheelEvent`
+/// into `startAnimatedScrollToDestination`: the scroll position only changes later, when
+/// a rendering update services the animation (`Document::runScrollSteps`), never while
+/// the wheel event is being handled. A page whose tick has not moved by the next task
+/// therefore looks as if the web engine dropped it, and anything that checks or corrects
+/// the scroll position right after the event races the animation. With the setting off
+/// the same function takes the `immediateScrollBy` branch and a notch is applied before
+/// the event handler returns, which is what WebView2 does on Windows.
+///
+/// Called from `with_webview`, i.e. on the GTK main thread, once per child webview;
+/// WebKitGTK hands each webview its own settings object, so the webviews already created
+/// keep whatever they had.
+fn disable_smooth_scrolling(view: &webkit2gtk::WebView) {
+    let Some(settings) = view.settings() else {
+        return;
+    };
+    if settings.enables_smooth_scrolling() {
+        settings.set_enable_smooth_scrolling(false);
+        if !SMOOTH_OFF_LOGGED.swap(true, Ordering::Relaxed) {
+            crate::logging::info(
+                "webkit input: smooth scrolling off (wheel ticks scroll immediately; WebKitGTK enables the scroll animator by default)",
+            );
+        }
+    }
 }
 
 /// Moves and resizes a child webview.

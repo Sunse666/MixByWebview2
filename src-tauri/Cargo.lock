@@ -2483,6 +2483,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
  "tauri-runtime",
+ "webkit2gtk",
  "webview2-com",
  "windows",
  "windows-core",

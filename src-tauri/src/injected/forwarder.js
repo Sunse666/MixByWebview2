@@ -97,20 +97,23 @@
   window.addEventListener("load", apply);
 })();
 
-// Last resort for a wheel tick WebKit still drops after the root override above.
+// Wheel diagnosis and last-resort rescue for WebKit.
 //
-// A passive listener records where the wheel would scroll; on the next task, if nothing
-// moved, the tick is applied when the box under the pointer can still scroll and one
-// diagnosis line goes to mix.log - even when nothing could be scrolled - so the log shows
-// whether DOM wheel events arrive at all and what the root scroller looked like. Pages
-// that scroll natively never take the fallback: their scroll positions have already
-// moved by then. The listener is passive, so it never changes how the engine handles
-// the event.
+// A passive capture listener records where the wheel would scroll; on the next task, if
+// nothing moved and the page did not call preventDefault(), the tick is applied when the
+// box under the pointer (or the root scroller) can still scroll. The first wheel tick of
+// each page is logged once through ui_log, as is the first later tick that had to be
+// rescued, so mix.log shows whether DOM wheel events arrive at all, whether the engine
+// moved the scroll position itself (moved=), whether the page cancelled the event
+// (prevented=) and what the root scroller looked like. The listener is passive, so it
+// never changes how the engine handles the event, and sits in the capture phase so a
+// page that stops propagation does not hide its ticks from the rescue.
 (function () {
   var ua = navigator.userAgent || "";
   if (ua.indexOf("AppleWebKit") < 0 || ua.indexOf("Chrome/") >= 0) return;
   if (window.top !== window) return;
 
+  var seen = false;
   var reported = false;
 
   var rootBox = function () {
@@ -190,7 +193,7 @@
     return el.tagName.toLowerCase() + (el.id ? "#" + el.id : "");
   };
 
-  var report = function (event, target, boxes, delta, chosen, scrolled) {
+  var report = function (kind, event, target, boxes, delta, chosen, scrolled, movedNow) {
     try {
       var root = document.documentElement;
       var rootCs = getComputedStyle(root);
@@ -202,20 +205,23 @@
       var tag = target && target.nodeType === 1 ? target.tagName.toLowerCase() : "-";
       if (target && target.id) tag += "#" + target.id;
       var text = [
-        "wheel drop",
+        kind,
         "html-ob=" + value(rootCs, "overscroll-behavior-y"),
         "html-oy=" + value(rootCs, "overflow-y"),
         "body-ob=" + value(bodyCs, "overscroll-behavior-y"),
-        "inline=" + ((root.getAttribute("style") || "").slice(0, 96) || "-"),
+        "inline=" + ((root.getAttribute("style") || "").slice(0, 64) || "-"),
         "y=" + Math.round(boxes[boxes.length - 1].top),
+        "now=" + Math.round(window.scrollY || 0),
         "max=" + Math.max(0, rootBox().scrollHeight - window.innerHeight),
         "sh=" + rootBox().scrollHeight + "/" + window.innerHeight,
         "delta=" + Math.round(delta) + "/" + event.deltaMode,
         "pick=" + describe(chosen),
         "boxes=" + boxes.length,
+        "moved=" + (movedNow ? 1 : 0),
+        "prevented=" + (event.defaultPrevented ? 1 : 0),
         "rescued=" + (scrolled ? 1 : 0),
         "target=" + tag,
-        "ua=" + ua.slice(0, 120),
+        "ua=" + ua.slice(0, 96),
       ].join(" ");
       window.__TAURI_INTERNALS__.invoke("ui_log", { message: text.slice(0, 800) }).catch(function () {});
     } catch (error) {
@@ -223,27 +229,46 @@
     }
   };
 
-  // Bubble phase rather than capture: the page's own wheel handlers have run by then, so
-  // `defaultPrevented` tells the truth about a page that scrolls itself.
   window.addEventListener("wheel", function (event) {
     if (event.ctrlKey || event.metaKey) return;
     if (event.deltaMode === 2) return;
     var delta = event.deltaY;
     if (!delta) return;
     if (event.deltaMode === 1) delta *= 40;
+    var first = !seen;
+    seen = true;
     var target = event.target;
     var boxes = snapshot(target);
     var down = delta > 0;
     setTimeout(function () {
-      if (event.defaultPrevented || moved(boxes)) return;
-      var box = pick(boxes, down);
-      var amount = Math.round(delta) || (down ? 1 : -1);
-      var scrolled = box ? scrollBox(box, amount) : false;
-      if (reported) return;
-      reported = true;
-      report(event, target, boxes, delta, box, scrolled);
+      var movedNow = moved(boxes);
+      var prevented = event.defaultPrevented;
+      var box = null;
+      var scrolled = false;
+      if (!movedNow && !prevented) {
+        box = pick(boxes, down);
+        if (box) {
+          var amount = Math.round(delta) || (down ? 1 : -1);
+          scrolled = scrollBox(box, amount);
+        }
+      }
+      if (!first) {
+        if (reported) return;
+        if (movedNow || prevented) return;
+      }
+      report(
+        first ? "wheel seen" : "wheel drop",
+        event,
+        target,
+        boxes,
+        delta,
+        box,
+        scrolled,
+        movedNow
+      );
+      if (!movedNow && !prevented) reported = true;
     }, 0);
-  }, { passive: true });
+  }, { passive: true, capture: true });
 })();
 
 // In-place page translation.

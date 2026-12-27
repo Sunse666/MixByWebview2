@@ -32,6 +32,10 @@ rfd = { version = "0.17.2", default-features = false, features = ["gtk3"] }
 # Child webviews need GTK placement on Linux (see platform/linux.rs). gtk 0.18 is the
 # same version wry uses and is already in the lockfile.
 gtk = "0.18"
+# Each child webview's WebKitGTK settings: platform/linux.rs turns off the smooth
+# scroll animation so a wheel tick moves the page before the event handler returns.
+# The same version and features wry pulls in, so the lockfile gains no new packages.
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
 
 [target.'cfg(windows)'.dependencies]
 # winreg refuses to compile off Windows, so it only exists for the Windows target.

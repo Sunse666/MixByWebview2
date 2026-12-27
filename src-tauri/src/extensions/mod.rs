@@ -326,30 +326,35 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
 
         match outcome {
             Ok((manifest, status, reason)) => {
-                crate::logging::info(&format!(
-                    "extension {label}: {} v{} ({status})",
-                    manifest.name, manifest.version
-                ));
                 let icon = resolve_icon(&target, &manifest);
-                crate::logging::info(&format!(
-                    "extension {label}: toolbar icon {} bytes, popup {:?}",
-                    icon.len(),
-                    manifest.action_popup
-                ));
-                found.push(ExtInfo {
+                let mut entry = ExtInfo {
                     key: slug(&label),
                     name: manifest.name,
                     version: manifest.version,
                     manifest_version: manifest.manifest_version,
                     dir: target.display().to_string(),
-                    source: label,
+                    source: label.clone(),
                     status,
                     reason,
                     description: manifest.description,
                     icon,
                     popup: manifest.action_popup,
                     permissions: manifest.permissions,
-                });
+                };
+                // The line has to report the status the engine will actually show; a copy
+                // logged as `loaded` right before apply_engine_support() turns it into
+                // `unsupported` claimed the WebKitGTK build runs an extension it cannot.
+                apply_engine_support(std::slice::from_mut(&mut entry), engine_loads_extensions());
+                crate::logging::info(&format!(
+                    "extension {label}: {} v{} ({})",
+                    entry.name, entry.version, entry.status
+                ));
+                crate::logging::info(&format!(
+                    "extension {label}: toolbar icon {} bytes, popup {:?}",
+                    entry.icon.len(),
+                    entry.popup
+                ));
+                found.push(entry);
             }
             Err(err) => {
                 crate::logging::warn(&format!("extension {label} failed: {err}"));
