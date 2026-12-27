@@ -1092,8 +1092,14 @@ mod tests {
         assert!(SHORTCUT_FORWARDER.contains("!style.isConnected"));
         assert!(SHORTCUT_FORWARDER.contains("if (root !== watchedRoot) {"));
         assert!(
-            SHORTCUT_FORWARDER.contains("message: \"forwarder reinstalled after document reset\",")
+            SHORTCUT_FORWARDER.contains("\"forwarder reinstalled after document reset style=\"")
         );
+        // The top frame traces its own start and one slow ping, so a page that loses the
+        // injected state shows whether the script ran there and whether its timers lived.
+        assert!(SHORTCUT_FORWARDER.contains("\"forwarder boot ready=\" + document.readyState +"));
+        assert!(SHORTCUT_FORWARDER.contains("\"forwarder alive prio=\" +"));
+        assert!(SHORTCUT_FORWARDER.contains("__mixTrace(\"forwarder overscroll error: \""));
+        assert!(SHORTCUT_FORWARDER.contains("__mixTrace(\"forwarder wheel error: \""));
         assert!(SHORTCUT_FORWARDER.contains(
             "observer.observe(root, { attributes: true, attributeFilter: [\"style\"], childList: true });"
         ));

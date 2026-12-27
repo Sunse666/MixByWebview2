@@ -1,3 +1,33 @@
+  // Diagnostic trace: one ui_log line from the top frame, so a page whose injected state
+  // goes missing (bilibili.com's home page) leaves a record of whether this script ran in
+  // its current document at all, and whether the ticks below outlived whatever replaced it.
+  var __mixTrace = function (text) {
+    try {
+      if (!window.__TAURI_INTERNALS__ || !window.__TAURI_INTERNALS__.invoke) return false;
+      window.__TAURI_INTERNALS__.invoke("ui_log", { message: String(text).slice(0, 300) }).catch(function () {});
+      return true;
+    } catch (error) {
+      return false;
+    }
+  };
+  var __mixUrl = function () {
+    return (location.href || "").slice(0, 100);
+  };
+  var __mixBooted = false;
+  var __mixBoot = function () {
+    if (__mixBooted || window.top !== window) return;
+    __mixBooted = __mixTrace(
+      "forwarder boot ready=" + document.readyState +
+      " root=" + (document.documentElement ? 1 : 0) + " url=" + __mixUrl()
+    );
+  };
+  __mixBoot();
+  if (!__mixBooted) {
+    setTimeout(__mixBoot, 0);
+    document.addEventListener("DOMContentLoaded", __mixBoot);
+    window.addEventListener("load", __mixBoot);
+  }
+
   let __mixDismiss = false;
   window.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || __mixDismiss) return;
@@ -34,6 +64,7 @@
 // even though nothing is listening for wheel events. WebView2 handles the same rule
 // correctly, so the override is limited to WebKit engines (their UA lacks Chrome/).
 (function () {
+  try {
   var ua = navigator.userAgent || "";
   if (ua.indexOf("AppleWebKit") < 0 || ua.indexOf("Chrome/") >= 0) return;
 
@@ -119,16 +150,35 @@
       apply();
       if (!reinstalled) {
         reinstalled = true;
-        try {
-          window.__TAURI_INTERNALS__.invoke("ui_log", {
-            message: "forwarder reinstalled after document reset",
-          }).catch(function () {});
-        } catch (error) {
-          /* the note is diagnostic only */
-        }
+        __mixTrace(
+          "forwarder reinstalled after document reset style=" +
+          (style ? (style.isConnected ? "on" : "off") : "none") + " url=" + __mixUrl()
+        );
       }
     }
   }, 1000);
+
+  // Two slow pings: if a page loses this script's effects and the timer is gone too (no
+  // "reinstalled" line follows), these lines show the last known state.
+  var pings = 0;
+  var ping = setInterval(function () {
+    pings += 1;
+    if (pings > 1) {
+      clearInterval(ping);
+      return;
+    }
+    if (window.top !== window) return;
+    var root = document.documentElement;
+    __mixTrace(
+      "forwarder alive prio=" +
+      (root ? root.style.getPropertyPriority("overscroll-behavior-y") || "-" : "-") +
+      " style=" + (style ? (style.isConnected ? "on" : "off") : "none") +
+      " ready=" + document.readyState + " url=" + __mixUrl()
+    );
+  }, 4000);
+  } catch (error) {
+    __mixTrace("forwarder overscroll error: " + (error && error.name) + ": " + (error && error.message));
+  }
 })();
 
 // Wheel diagnosis and last-resort rescue for WebKit.
@@ -143,6 +193,7 @@
 // never changes how the engine handles the event, and sits in the capture phase so a
 // page that stops propagation does not hide its ticks from the rescue.
 (function () {
+  try {
   var ua = navigator.userAgent || "";
   if (ua.indexOf("AppleWebKit") < 0 || ua.indexOf("Chrome/") >= 0) return;
   if (window.top !== window) return;
@@ -325,6 +376,9 @@
     }
     attach();
   }, 1000);
+  } catch (error) {
+    __mixTrace("forwarder wheel error: " + (error && error.name) + ": " + (error && error.message));
+  }
 })();
 
 // In-place page translation.
