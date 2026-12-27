@@ -6,10 +6,11 @@ use std::path::Path;
 
 /// Where an extension stands, as a value rather than a string this side compares by hand.
 ///
-/// The page reads it as text - `status` is `"loaded"`, `"off"`, `"skipped"` or `"error"`, which
-/// is exactly what a string spelled by hand produced - so this changes nothing on the wire. It
-/// stops the inside from comparing string literals in three places, which is the kind of thing
-/// that goes wrong quietly: a typo in one of them is a comparison that is silently never true.
+/// The page reads it as text - `status` is `"loaded"`, `"off"`, `"skipped"`, `"unsupported"` or
+/// `"error"`, which is exactly what a string spelled by hand produced - so this changes nothing
+/// on the wire. It stops the inside from comparing string literals in three places, which is
+/// the kind of thing that goes wrong quietly: a typo in one of them is a comparison that is
+/// silently never true.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     /// The copy is in place and the browser can load it.
@@ -18,8 +19,23 @@ pub enum Status {
     Off,
     /// A manifest version WebView2 will not take.
     Skipped,
+    /// This build's engine cannot load Chrome extensions at all (WebKitGTK on Linux).
+    Unsupported,
     /// The install or the manifest check failed.
     Error,
+}
+
+/// Why extensions stay inert when the engine has no extension API.
+pub const UNSUPPORTED_REASON: &str =
+    "WebKitGTK cannot load Chrome extensions; they load only in the WebView2 build on Windows";
+
+/// Whether the web engine this build runs on can load Chrome extensions.
+///
+/// WebView2 exposes AddBrowserExtension; WebKitGTK has no extension API at all, so a copied
+/// extension is listed for the reader but never executes. Keeping the answer here means the
+/// list, the toggle and the page all agree on which of those two situations is in effect.
+pub const fn engine_loads_extensions() -> bool {
+    cfg!(windows)
 }
 
 impl Status {
@@ -28,6 +44,7 @@ impl Status {
             Status::Loaded => "loaded",
             Status::Off => "off",
             Status::Skipped => "skipped",
+            Status::Unsupported => "unsupported",
             Status::Error => "error",
         }
     }
@@ -354,7 +371,25 @@ pub fn scan(dirs: &AppDirs, disabled: &[String]) -> Vec<ExtInfo> {
         }
     }
     remove_orphans(&dirs.extensions, &wanted);
+    apply_engine_support(&mut found, engine_loads_extensions());
     found
+}
+
+/// Marks entries the engine would otherwise load as unsupported when it has no extension API.
+///
+/// The copy and the manifest check still run, so the reader can see the extension, its version
+/// and its folder on every platform. What changes is the status: a card that says `loaded`
+/// while WebKitGTK never runs a byte of it is the browser claiming something it did not do.
+fn apply_engine_support(found: &mut [ExtInfo], supported: bool) {
+    if supported {
+        return;
+    }
+    for entry in found.iter_mut() {
+        if matches!(entry.status, Status::Loaded | Status::Off) {
+            entry.status = Status::Unsupported;
+            entry.reason = UNSUPPORTED_REASON.to_string();
+        }
+    }
 }
 
 /// Puts one extension's copy back, for the switch that turns it on again.
@@ -1305,7 +1340,54 @@ mod tests {
         assert_eq!(as_json(Status::Loaded), "\"loaded\"");
         assert_eq!(as_json(Status::Off), "\"off\"");
         assert_eq!(as_json(Status::Skipped), "\"skipped\"");
+        assert_eq!(as_json(Status::Unsupported), "\"unsupported\"");
         assert_eq!(as_json(Status::Error), "\"error\"");
+    }
+
+    #[test]
+    fn an_engine_without_extension_support_marks_cards_unsupported() {
+        // WebKitGTK has no extension API, yet the page used to show a loaded card and an on
+        // switch for an extension it could never run. Loadable and switched-off entries become
+        // unsupported with the reason; manifest and install failures keep their own status so
+        // the reader is not told the engine is at fault for a broken package.
+        let mut entries = vec![
+            named("loaded", "loaded", "Loaded"),
+            ExtInfo {
+                status: Status::Off,
+                ..named("off", "off", "Off")
+            },
+            ExtInfo {
+                status: Status::Skipped,
+                ..named("skipped", "skipped", "Skipped")
+            },
+            ExtInfo {
+                status: Status::Error,
+                ..named("error", "error", "Error")
+            },
+        ];
+        super::apply_engine_support(&mut entries, false);
+        assert_eq!(entries[0].status, Status::Unsupported);
+        assert_eq!(entries[0].reason, super::UNSUPPORTED_REASON);
+        assert_eq!(entries[1].status, Status::Unsupported);
+        assert_eq!(entries[1].reason, super::UNSUPPORTED_REASON);
+        assert_eq!(entries[2].status, Status::Skipped);
+        assert!(entries[2].reason.is_empty());
+        assert_eq!(entries[3].status, Status::Error);
+        assert!(entries[3].reason.is_empty());
+    }
+
+    #[test]
+    fn a_supported_engine_keeps_loaded_and_off_states() {
+        let mut entries = vec![
+            named("loaded", "loaded", "Loaded"),
+            ExtInfo {
+                status: Status::Off,
+                ..named("off", "off", "Off")
+            },
+        ];
+        super::apply_engine_support(&mut entries, true);
+        assert_eq!(entries[0].status, Status::Loaded);
+        assert_eq!(entries[1].status, Status::Off);
     }
 
     #[test]

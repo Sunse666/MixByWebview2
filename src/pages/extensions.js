@@ -78,6 +78,21 @@ async function boot() {
   restartBar.append(restartHint, restart);
   main.append(restartBar);
 
+  // Shown when the engine has no extension API (WebKitGTK on Linux): the cards below still
+  // list what is installed, and this says plainly why nothing on them is running.
+  const engineBar = document.createElement("div");
+  engineBar.className = "card";
+  engineBar.hidden = true;
+  engineBar.style.maxWidth = "720px";
+  engineBar.style.marginBottom = "18px";
+  const engineNote = document.createElement("div");
+  engineNote.className = "card-note";
+  engineNote.textContent = t(
+    "Extensions load only in the WebView2 engine on Windows. This Linux build runs on WebKitGTK, which cannot load Chrome extensions, so extensions below are listed but not running.",
+  );
+  engineBar.append(engineNote);
+  main.append(engineBar);
+
   const liveHost = document.createElement("div");
   const grid = document.createElement("div");
   grid.className = "grid";
@@ -137,7 +152,11 @@ async function boot() {
     paintLive(live || []);
     grid.replaceChildren();
 
-    const loaded = (list || []).filter((ext) => ext.status === "loaded" || ext.status === "off");
+    const loaded = (list || []).filter(
+      (ext) =>
+        ext.status === "loaded" || ext.status === "off" || ext.status === "unsupported",
+    );
+    engineBar.hidden = !loaded.some((ext) => ext.status === "unsupported");
 
     if (!loaded.length) {
       const empty = document.createElement("div");
@@ -151,6 +170,7 @@ async function boot() {
     const disabledList = (settings && settings.disabled_extensions) || [];
 
     for (const ext of loaded) {
+      const unsupported = ext.status === "unsupported";
       const card = document.createElement("div");
       card.className = "card";
       const note2 = document.createElement("div");
@@ -186,6 +206,13 @@ async function boot() {
         perms.className = "card-note";
         perms.textContent = t("Permissions") + ": " + ext.permissions.slice(0, 6).join(", ");
         card.append(perms);
+      }
+
+      if (unsupported) {
+        const blocked = document.createElement("div");
+        blocked.className = "card-note";
+        blocked.textContent = t("Not supported by this engine");
+        card.append(blocked);
       }
 
       const actions = document.createElement("div");
@@ -224,7 +251,7 @@ async function boot() {
         for (const one of next) hidden.add(one);
         syncBar();
       });
-      actions.append(bar);
+      if (!unsupported) actions.append(bar);
 
       // The list stores the copy key for entries this build wrote and the display name for
       // older ones; matching only the name showed a switched-off extension as enabled.
@@ -233,30 +260,36 @@ async function boot() {
       toggle.className = "switch";
       toggle.setAttribute("role", "switch");
       toggle.setAttribute("aria-checked", String(enabledNow));
-      toggle.title = t("Enabled");
-      toggle.addEventListener("click", async () => {
-        const on = toggle.getAttribute("aria-checked") === "true";
+      toggle.title = unsupported ? t("Not supported by this engine") : t("Enabled");
+      if (unsupported) {
+        // No engine support means no switch: a click would only promise a reload on the next
+        // start for an extension WebKitGTK will never run.
         toggle.disabled = true;
-        // withFeedback turns a failed write into a resolved undefined, so a .catch here
-        // never ran: the switch flipped and claimed success while the toast said it failed.
-        // A successful extension_set answers null, which is not undefined.
-        const result = await invoke("extension_set", {
-          name: ext.name,
-          enabled: !on,
-          dir: ext.dir,
+      } else {
+        toggle.addEventListener("click", async () => {
+          const on = toggle.getAttribute("aria-checked") === "true";
+          toggle.disabled = true;
+          // withFeedback turns a failed write into a resolved undefined, so a .catch here
+          // never ran: the switch flipped and claimed success while the toast said it failed.
+          // A successful extension_set answers null, which is not undefined.
+          const result = await invoke("extension_set", {
+            name: ext.name,
+            enabled: !on,
+            dir: ext.dir,
+          });
+          const done = result !== undefined;
+          toggle.disabled = false;
+          if (!done) {
+            note2.textContent = t("Could not save:");
+            return;
+          }
+          toggle.setAttribute("aria-checked", String(!on));
+          note2.textContent = on ? t("Off after a restart") : t("On after a restart");
+          // The bar starts hidden and nothing else turned it on, so the button that restarts
+          // the browser to apply the switch was never reachable from this page.
+          restartBar.hidden = false;
         });
-        const done = result !== undefined;
-        toggle.disabled = false;
-        if (!done) {
-          note2.textContent = t("Could not save:");
-          return;
-        }
-        toggle.setAttribute("aria-checked", String(!on));
-        note2.textContent = on ? t("Off after a restart") : t("On after a restart");
-        // The bar starts hidden and nothing else turned it on, so the button that restarts
-        // the browser to apply the switch was never reachable from this page.
-        restartBar.hidden = false;
-      });
+      }
       actions.append(toggle);
 
       card.append(note2, actions);

@@ -456,6 +456,14 @@ pub async fn extension_set(
 ) -> Result<(), AppError> {
     let _ = dir;
     require_trusted(&webview)?;
+    // On WebKitGTK the switch would only move files and rewrite settings for an extension
+    // that can never run; refuse instead of reporting a state the browser does not have.
+    if !crate::extensions::engine_loads_extensions() {
+        return Err(AppError::new(
+            "extension",
+            crate::extensions::UNSUPPORTED_REASON,
+        ));
+    }
     // Resolved to the copy name first, because that is the only name that identifies one
     // extension. The page sends the manifest's display name, and two extensions may share one -
     // measured, switching one off removed both because the stored value could only be a string

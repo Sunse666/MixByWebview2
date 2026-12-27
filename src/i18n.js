@@ -411,7 +411,11 @@ const DICT = {
     Arabic: "阿拉伯语",
     "Follow system": "跟随系统",
     "No extensions loaded.": "没有加载的扩展。",
+    "Extensions load only in the WebView2 engine on Windows. This Linux build runs on WebKitGTK, which cannot load Chrome extensions, so extensions below are listed but not running.":
+      "扩展只在 Windows 的 WebView2 内核中加载。这个 Linux 版本使用 WebKitGTK 内核，无法加载 Chrome 扩展，因此下面只列出已安装的扩展，它们不会运行。",
+    "Not supported by this engine": "当前内核不支持",
     "loaded": "已加载",
+    "unsupported": "不支持",
     "skipped": "已跳过",
     "error": "错误",
     "Popup": "弹窗",

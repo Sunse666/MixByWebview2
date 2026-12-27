@@ -258,6 +258,13 @@ fn main() {
             crate::tabs::set_proxy_args(proxy_args);
             crate::net::set_proxy(&settings.proxy_mode, &settings.proxy_server);
             let ext_infos = extensions::scan(&dirs, &settings.disabled_extensions);
+            if !extensions::engine_loads_extensions() && !ext_infos.is_empty() {
+                logging::info(&format!(
+                    "extensions: {} listed but not loaded ({})",
+                    ext_infos.len(),
+                    extensions::UNSUPPORTED_REASON
+                ));
+            }
             let scripts = userscripts::scan(&dirs.scripts);
             crate::tabs::apply_settings(&dirs, &settings);
             app.manage(ipc::AppState::new(
