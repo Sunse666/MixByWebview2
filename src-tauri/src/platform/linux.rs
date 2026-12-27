@@ -151,7 +151,8 @@ static SMOOTH_OFF_LOGGED: AtomicBool = AtomicBool::new(false);
 /// WebKitGTK hands each webview its own settings object, so the webviews already created
 /// keep whatever they had.
 fn disable_smooth_scrolling(view: &webkit2gtk::WebView) {
-    let Some(settings) = view.settings() else {
+    // `gtk::prelude::WidgetExt` also has a `settings()` method, so name the WebKit trait.
+    let Some(settings) = webkit2gtk::WebViewExt::settings(view) else {
         return;
     };
     if settings.enables_smooth_scrolling() {
