@@ -38,8 +38,9 @@ impl Favicons {
         self.hosts.get(host).map(|value| value.as_str())
     }
 
-    /// Returns true when the map changed and should be written back.
-    pub fn set(&mut self, host: &str, icon: &str) -> bool {
+    /// Returns true when the map changed and should be written back. Hosts it had to push out
+    /// to stay within [`MAX_ENTRIES`] are appended to `evicted`.
+    pub fn set(&mut self, host: &str, icon: &str, evicted: &mut Vec<String>) -> bool {
         if host.is_empty() || icon.is_empty() {
             return false;
         }
@@ -49,19 +50,22 @@ impl Favicons {
         self.hosts.insert(host.to_string(), icon.to_string());
         self.order.retain(|entry| entry != host);
         self.order.push(host.to_string());
-        self.trim();
+        evicted.append(&mut self.trim());
         true
     }
 
-    /// Drops the least recently used hosts until the map fits again.
-    fn trim(&mut self) {
+    /// Drops the least recently used hosts until the map fits again, and hands them back.
+    fn trim(&mut self) -> Vec<String> {
+        let mut dropped = Vec::new();
         while self.hosts.len() > MAX_ENTRIES {
             let Some(oldest) = self.order.first().cloned() else {
                 break;
             };
             self.order.remove(0);
             self.hosts.remove(&oldest);
+            dropped.push(oldest);
         }
+        dropped
     }
 
     /// Writes the map for a process that shares the profile folder with another one.
@@ -91,7 +95,7 @@ impl Favicons {
                 hosts,
                 order,
             };
-            merged.trim();
+            let _ = merged.trim();
             merged
         })
     }
@@ -154,6 +158,18 @@ pub fn store_icon(
     Some(path)
 }
 
+/// Removes the cached icon of a host the map no longer holds.
+///
+/// The map keeps [`MAX_ENTRIES`] hosts and the folder only ever grew: every host that fell
+/// out of the map left its icon file behind for good, so a few months of browsing left
+/// hundreds of files nothing would ever read.
+pub fn forget_cached(dir: &Path, host: &str) {
+    let stem = file_stem(host);
+    for extension in ["png", "ico", "svg", "jpg", "webp"] {
+        let _ = std::fs::remove_file(dir.join(format!("{stem}.{extension}")));
+    }
+}
+
 /// Data url for a cached icon, so pages need no extra round trip.
 pub fn data_url(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
@@ -205,5 +221,40 @@ mod tests {
             Some("--1.png")
         );
         assert_eq!(cache_path(&dir, "[::1]").as_deref(), Some(path.as_path()));
+    }
+
+    #[test]
+    fn a_host_pushed_out_of_the_map_takes_its_cached_icon_with_it() {
+        let dir = std::env::temp_dir().join("mix-favicon-evict-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let first =
+            store_icon(&dir, "old.test", b"\x89PNG\r\n\x1a\n", "image/png").expect("stored");
+        let last = store_icon(&dir, "new.test", b"\x89PNG\r\n\x1a\n", "image/png").expect("stored");
+
+        let mut icons = Favicons::default();
+        let mut evicted = Vec::new();
+        for index in 0..=MAX_ENTRIES {
+            let host = if index == 0 {
+                "old.test".to_string()
+            } else if index == MAX_ENTRIES {
+                "new.test".to_string()
+            } else {
+                format!("site-{index}.test")
+            };
+            assert!(icons.set(&host, "https://example.test/icon.png", &mut evicted));
+        }
+        assert_eq!(
+            evicted,
+            vec!["old.test".to_string()],
+            "the oldest host went"
+        );
+        assert!(icons.get("old.test").is_none());
+        assert!(icons.get("new.test").is_some());
+
+        for host in &evicted {
+            forget_cached(&dir, host);
+        }
+        assert!(!first.exists(), "the evicted host's icon is gone");
+        assert!(last.exists(), "the host still in the map keeps its icon");
     }
 }

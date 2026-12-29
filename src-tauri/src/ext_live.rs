@@ -23,7 +23,10 @@ unsafe fn wide_to_string(value: windows_core::PWSTR) -> String {
         return String::new();
     }
     let text = value.to_string().unwrap_or_default();
-    windows_core::PWSTR::from_raw(value.as_ptr());
+    // `Id` and `Name` hand back memory the caller owns and has to give back with
+    // CoTaskMemFree. Building a second PWSTR over the same pointer does not free anything,
+    // so every listing leaked two strings per extension for as long as the browser ran.
+    windows::Win32::System::Com::CoTaskMemFree(Some(value.as_ptr() as *const _));
     text
 }
 

@@ -280,13 +280,16 @@ fn add_tree(
                 continue;
             };
             let name = relative.display().to_string().replace('\\', "/");
-            let Ok(bytes) = std::fs::read(&path) else {
+            // Copied through a buffer rather than read whole: a file in a drop folder can be
+            // as large as the reader's disk, and reading it into memory first to write it
+            // into the archive takes that much memory away from the browser.
+            let Ok(mut file) = std::fs::File::open(&path) else {
                 continue;
             };
             if zip.start_file(name, options).is_err() {
                 continue;
             }
-            let _ = std::io::Write::write_all(&mut *zip, &bytes);
+            let _ = std::io::copy(&mut file, &mut *zip);
             added += 1;
         }
     }
@@ -313,6 +316,8 @@ pub async fn backup_import(
         zip::ZipArchive::new(file).map_err(|err| AppError::new("backup", err.to_string()))?;
 
     let mut restored = 0;
+    let mut skipped = 0;
+    let mut written_total: u64 = 0;
     for index in 0..archive.len() {
         let Ok(mut entry) = archive.by_index(index) else {
             continue;
@@ -320,6 +325,17 @@ pub async fn backup_import(
         let Some(name) = entry.enclosed_name() else {
             continue;
         };
+        // The file is chosen by the reader, and a zip can hold far more than its size on disk
+        // says. Every entry used to be read into memory whole before it was written, so one
+        // large entry was enough to take the process down. Entries are copied through a
+        // buffer now and both a single entry and the whole restore are capped; what a real
+        // profile holds is json, css, extensions and scripts, a few megabytes at most.
+        const MAX_ENTRY: u64 = 64 * 1024 * 1024;
+        const MAX_TOTAL: u64 = 512 * 1024 * 1024;
+        if entry.size() > MAX_ENTRY {
+            skipped += 1;
+            continue;
+        }
         // Extension and userscript folders are stored under their own names, because they
         // live beside UserData rather than inside it. Everything else is profile data and
         // goes back where it came from. `enclosed_name` has already refused any path that
@@ -338,17 +354,30 @@ pub async fn backup_import(
         if let Some(parent) = target.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let mut buffer = Vec::new();
-        if std::io::Read::read_to_end(&mut entry, &mut buffer).is_err() {
+        let Ok(mut file) = std::fs::File::create(&target) else {
+            continue;
+        };
+        // One byte past the cap, so an entry that lies about its size is seen going over it.
+        let mut limited = std::io::Read::take(&mut entry, MAX_ENTRY + 1);
+        let copied = std::io::copy(&mut limited, &mut file).unwrap_or(0);
+        drop(file);
+        if copied > MAX_ENTRY || written_total + copied > MAX_TOTAL {
+            let _ = std::fs::remove_file(&target);
+            skipped += 1;
+            if written_total + copied > MAX_TOTAL {
+                crate::logging::warn(&format!(
+                    "backup restore stopped at {written_total} bytes: {source:?} is larger than a profile can be"
+                ));
+                break;
+            }
             continue;
         }
-        if std::fs::write(&target, buffer).is_ok() {
-            restored += 1;
-        }
+        written_total += copied;
+        restored += 1;
     }
 
     crate::logging::info(&format!(
-        "backup restored: {} ({restored} files)",
+        "backup restored: {} ({restored} files, {skipped} skipped as too large)",
         source.display()
     ));
     Ok(restored)

@@ -543,29 +543,44 @@ pub async fn thumb_card(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<ThumbCard, AppError> {
-    let core = state.read_core(window_of_tab(&id));
-    let tab = core
-        .tabs
-        .iter()
-        .find(|tab| tab.id == id)
-        .ok_or_else(|| AppError::new("no_tab", id.clone()))?;
+    // Everything the card needs is copied out and the lock is dropped before anything slow.
+    // Asking a webview for its audio state is a call into the browser process with a timeout
+    // of its own, and holding a window's cores across it froze the tab list, the shortcuts
+    // and every other reader of that window for as long as it took.
+    let (title, url, icon, loading, alive, pinned, incognito, live) = {
+        let core = state.read_core(window_of_tab(&id));
+        let tab = core
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .ok_or_else(|| AppError::new("no_tab", id.clone()))?;
+        (
+            tab.title.clone(),
+            tab.url.clone(),
+            tab.icon.clone(),
+            tab.loading,
+            tab.alive,
+            tab.pinned,
+            tab.incognito,
+            core.tabs.iter().filter(|tab| tab.alive).count().max(1) as u64,
+        )
+    };
     let audio = _app
         .get_webview(&id)
         .and_then(|webview| crate::audio::state(&webview));
-    let live = core.tabs.iter().filter(|tab| tab.alive).count().max(1) as u64;
     Ok(ThumbCard {
-        title: tab.title.clone(),
-        url: tab.url.clone(),
-        icon: tab.icon.clone(),
+        title,
+        url,
+        icon,
         image: crate::thumbs::get(&id)
             .map(|png| format!("data:image/jpeg;base64,{}", crate::extensions::base64(&png))),
         image_age_secs: crate::thumbs::age(&id),
-        loading: tab.loading,
+        loading,
         playing: audio.map(|state| state.playing).unwrap_or(false),
         muted: audio.map(|state| state.muted).unwrap_or(false),
-        suspended: !tab.alive,
-        pinned: tab.pinned,
-        incognito: tab.incognito,
+        suspended: !alive,
+        pinned,
+        incognito,
         memory_total: None,
         memory_average: None,
         memory_tab: None,
@@ -900,16 +915,23 @@ pub async fn tab_icon(
     if !page_url.is_empty() && !incognito {
         attach_icon(&app, &page_url, &icon);
         let host = crate::favicons::host_of(&page_url);
+        let mut evicted = Vec::new();
         let changed = {
             let state = app.try_state::<AppState>();
             match state {
-                Some(state) => state.favicons_mut().set(&host, &icon),
+                Some(state) => state.favicons_mut().set(&host, &icon, &mut evicted),
                 None => false,
             }
         };
         if changed {
             if let Some(state) = app.try_state::<AppState>() {
                 state.save_favicons();
+            }
+        }
+        // A host the map no longer holds leaves nothing behind in the cache folder.
+        if let Some(state) = app.try_state::<AppState>() {
+            for host in &evicted {
+                crate::favicons::forget_cached(&state.dirs.favicons_dir, host);
             }
         }
         cache_icon(&app, &host, &icon);
@@ -939,7 +961,10 @@ pub async fn tab_icon(
 fn take_closed(list: &mut Vec<(String, String)>, index: Option<usize>) -> Option<(String, String)> {
     match index {
         Some(index) => {
-            let at = list.len().checked_sub(1 + index)?;
+            // `index` is whatever the menu sent, and `1 + index` would wrap on the largest
+            // value there is: a wrapped index lands inside the list and reopens the wrong
+            // page, and in a debug build it panics instead.
+            let at = list.len().checked_sub(index)?.checked_sub(1)?;
             Some(list.remove(at))
         }
         None => list.pop(),
