@@ -5,7 +5,7 @@ import { applyStatic, setLanguage, t } from "./i18n.js";
 // What the address bar does with what was typed into it lives in `address.js`: the new tab
 // page asks the same question, and answering it differently is what made a search typed
 // there replace the tab with the "not a web address" page.
-import { APP_ORIGIN, addressFor, looksLikeAddress } from "./address.js";
+import { APP_ORIGIN, commitPlan } from "./address.js";
 const { listen } = window.__TAURI__.event;
 
 const root = document.documentElement;
@@ -1847,23 +1847,7 @@ async function boot() {
     act("tab_new", { url });
   });
   await listen("url:commit", () => {
-    const text = urlInput.value;
-    // A typed address and a typed search are two different rows in the settings, and the
-    // bar is the one place that knows which of them this is: an address navigates somewhere
-    // known, a search asks a question.
-    const asAddress = looksLikeAddress(text);
-    const kind = asAddress ? "open_address" : "open_search";
-    const url = addressFor(text, settings);
-    const where = settings[kind] || (asAddress ? "current" : "foreground");
-    if (where === "background") {
-      invoke("tab_new", { url, background: true }).catch(flagBadUrl);
-    } else if (where === "foreground" && asAddress) {
-      // A typed address that is meant to open in a new tab: a tab of its own is what the
-      // row asks for, not a navigation of the one in front.
-      invoke("tab_new", { url }).catch(flagBadUrl);
-    } else {
-      invoke("tab_navigate", { url }).catch(flagBadUrl);
-    }
+    commitAddress(urlInput.value);
     urlInput.blur();
   });
   await listen("url:cancel", () => {
@@ -2152,9 +2136,18 @@ async function boot() {
     }, 1600);
   };
 
+  // One answer for every way the bar's text is committed - Enter in the field and the key a
+  // page forwards - so "Search results open in" cannot be honoured on one and ignored on
+  // the other. The decision itself lives in `address.js`, which the overlay asks too when a
+  // suggestion is clicked.
+  const commitAddress = (text) => {
+    const plan = commitPlan(text, settings);
+    invoke(plan.command, plan.args).catch(flagBadUrl);
+  };
+
   urlInput.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
-      invoke("tab_navigate", { url: addressFor(urlInput.value, settings) }).catch(flagBadUrl);
+      commitAddress(urlInput.value);
       closeSuggest();
       urlInput.blur();
     }

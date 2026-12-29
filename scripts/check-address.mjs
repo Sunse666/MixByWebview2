@@ -1,7 +1,7 @@
 // Guards the address bar's decision about what was typed: a question goes to the search
 // engine, an address is opened, and a backslash from a mis-flipped keyboard is read the
 // way the web's url parser reads it instead of being handed to the webview verbatim.
-import { looksLikeAddress, addressFor, internalPage, isAppUrl } from "../src/address.js";
+import { looksLikeAddress, addressFor, commitPlan, internalPage, isAppUrl } from "../src/address.js";
 
 const cases = [
   ["github.com", "https://github.com"],
@@ -52,6 +52,29 @@ for (const [url, expected] of appUrls) {
   if (got !== expected) {
     failures += 1;
     console.error("FAIL app url: " + JSON.stringify(url) + " -> " + JSON.stringify(got));
+  }
+}
+
+// Committing the bar's text follows the row that covers it: an address "open_address", a
+// search "open_search". Enter in the field, the key a page forwards and a suggestion clicked
+// in the overlay all ask this one function, so the default - search results open in a new
+// tab - holds wherever the reader commits from.
+const search = "https://www.baidu.com/s?wd=rust%20async";
+const commits = [
+  ["rust async", {}, "tab_new", { url: search }],
+  ["rust async", { open_search: "current" }, "tab_navigate", { url: search }],
+  ["rust async", { open_search: "background" }, "tab_new", { url: search, background: true }],
+  ["rust async", { open_address: "foreground" }, "tab_new", { url: search }],
+  ["github.com", {}, "tab_navigate", { url: "https://github.com" }],
+  ["github.com", { open_address: "foreground" }, "tab_new", { url: "https://github.com" }],
+  ["github.com", { open_address: "background" }, "tab_new", { url: "https://github.com", background: true }],
+  ["github.com", { open_search: "foreground" }, "tab_navigate", { url: "https://github.com" }],
+];
+for (const [typed, settings, command, args] of commits) {
+  const got = commitPlan(typed, settings);
+  if (got.command !== command || JSON.stringify(got.args) !== JSON.stringify(args)) {
+    failures += 1;
+    console.error("FAIL commit: " + JSON.stringify([typed, settings]) + " -> " + JSON.stringify(got) + ", expected " + command + " " + JSON.stringify(args));
   }
 }
 

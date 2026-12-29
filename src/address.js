@@ -130,3 +130,24 @@ export function addressFor(text, settings) {
   const base = SEARCH_ENGINES[engine] || SEARCH_ENGINES.baidu;
   return base + encodeURIComponent(query);
 }
+
+/**
+ * What committing `text` in the address bar does: the command to call and its arguments.
+ *
+ * A typed address and a typed search are two different rows in the settings, and "search
+ * results open in a new tab" is the one readers trip over: it is the default, and the bar
+ * ignored it - Enter navigated the tab in front whatever the row said, and the key a page
+ * forwards honoured it for addresses only. Every surface that commits the bar's text asks
+ * here, so the answer cannot drift between them again.
+ *
+ * A suggestion is an address, so it follows `open_address` like any other.
+ */
+export function commitPlan(text, settings) {
+  const asAddress = Boolean(looksLikeAddress(text));
+  const kind = asAddress ? "open_address" : "open_search";
+  const url = addressFor(text, settings);
+  const where = (settings && settings[kind]) || (asAddress ? "current" : "foreground");
+  if (where === "background") return { command: "tab_new", args: { url, background: true } };
+  if (where === "foreground") return { command: "tab_new", args: { url } };
+  return { command: "tab_navigate", args: { url } };
+}

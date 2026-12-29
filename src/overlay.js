@@ -17,7 +17,7 @@ window.addEventListener("blur", () => {
   invoke("overlay_close").catch(() => {});
 });
 import { applyStatic, setLanguage, t } from "./i18n.js";
-import { internalPage } from "./address.js";
+import { commitPlan, internalPage } from "./address.js";
 const { listen } = window.__TAURI__.event;
 
 const root = document.documentElement;
@@ -1095,9 +1095,13 @@ async function bootSuggest() {
       }
       row.append(icon, label, host);
       row.addEventListener("click", async () => {
-        // A suggestion is how the address bar commits, so a navigation that fails has to say
-        // why instead of leaving the panel open with the same list still showing.
-        const moved = await invoke("tab_navigate", { url: item.url }).catch((error) => {
+        // A suggestion is how the address bar commits, so it follows the same row of the
+        // settings as Enter in the field does - "an address opens in" - and a navigation
+        // that fails has to say why instead of leaving the panel open with the same list
+        // still showing.
+        const settings = (await invoke("settings_get").catch(() => ({}))) || {};
+        const plan = commitPlan(item.url, settings);
+        const moved = await invoke(plan.command, plan.args).catch((error) => {
           host.textContent = (error && error.message) || String(error);
           row.classList.add("failed");
           return false;
