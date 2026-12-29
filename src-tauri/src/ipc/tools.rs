@@ -115,11 +115,40 @@ pub async fn download_reveal(
 pub(crate) fn shell_open(path: &std::path::Path) -> Result<(), AppError> {
     #[cfg(windows)]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &path.to_string_lossy()])
-            .spawn()
-            .map(|_| ())
-            .map_err(|err| AppError::new("open", err.to_string()))
+        // This used to be `cmd /C start "" <path>`, which is a command line built out of a
+        // file name a site chose: `cmd` splits it at `&`, so a download called
+        // `a&calc.exe` ran `calc` when the reader pressed "Open". ShellExecute takes the
+        // path as a value of its own and resolves it through the registry, so there is
+        // nothing to quote and nothing to break out of.
+        use windows::core::{HSTRING, PCWSTR};
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide = HSTRING::from(path.as_os_str());
+        let operation = HSTRING::from("open");
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                &operation,
+                &wide,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        // ShellExecute answers with a value cast through a pointer; anything above 32 is a
+        // success, and what comes back below it is an error code, not a handle.
+        let code = result.0 as isize;
+        if code <= 32 {
+            crate::logging::warn(&format!(
+                "shell open failed with {code}: {}",
+                path.display()
+            ));
+            return Err(AppError::new(
+                "open",
+                format!("the system could not open this file (error {code})"),
+            ));
+        }
+        Ok(())
     }
     #[cfg(not(windows))]
     {
@@ -1859,6 +1888,30 @@ pub fn gm_abort(state: State<'_, AppState>, token: String, id: u64) -> Result<bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_a_download_never_builds_a_command_line() {
+        // The bug this guards: `cmd /C start "" <path>` turned a file name a site chose
+        // (`a&calc.exe`, kept as it is by `downloads::sanitize`) into a second command.
+        // ShellExecute takes the path as a value of its own, so nothing in a name can be
+        // read as a command; this fails if a command line ever comes back here.
+        let source = include_str!("tools.rs");
+        let body = source
+            .split_once("pub(crate) fn shell_open")
+            .expect("shell_open is in this file")
+            .1;
+        let body = body.split_once("\n}\n").expect("the function ends").0;
+        let windows = body
+            .split_once("#[cfg(not(windows))]")
+            .expect("the function has a branch for each platform")
+            .0;
+        assert!(windows.contains("ShellExecuteW"), "{windows}");
+        assert!(!windows.contains("Command::new"), "{windows}");
+        assert!(!windows.contains("\"/C\""), "{windows}");
+        assert!(!windows.contains("\"/c\""), "{windows}");
+        // The other platforms hand the path to the opener as an argument of its own.
+        assert!(body.contains(".arg(path)"), "{body}");
+    }
 
     #[test]
     fn open_dir_accepts_the_extension_folder_the_ui_asks_for() {
