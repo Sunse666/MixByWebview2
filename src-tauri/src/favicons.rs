@@ -28,12 +28,6 @@ impl Favicons {
         value
     }
 
-    pub fn save(&self, path: &Path) {
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = crate::paths::write_atomic(path, json.as_bytes());
-        }
-    }
-
     /// Drops every entry; used by the clear-data action.
     pub fn clear(&mut self) {
         self.hosts.clear();
@@ -55,6 +49,12 @@ impl Favicons {
         self.hosts.insert(host.to_string(), icon.to_string());
         self.order.retain(|entry| entry != host);
         self.order.push(host.to_string());
+        self.trim();
+        true
+    }
+
+    /// Drops the least recently used hosts until the map fits again.
+    fn trim(&mut self) {
         while self.hosts.len() > MAX_ENTRIES {
             let Some(oldest) = self.order.first().cloned() else {
                 break;
@@ -62,7 +62,38 @@ impl Favicons {
             self.order.remove(0);
             self.hosts.remove(&oldest);
         }
-        true
+    }
+
+    /// Writes the map for a process that shares the profile folder with another one.
+    ///
+    /// What changed here is folded into what is on disk (`paths::save_shared`): a window
+    /// dragged out of the browser is its own process, and writing memory over the file lost
+    /// every icon the other process had learned in between. `base` is what this process last
+    /// read or wrote; it is updated here.
+    pub fn save_shared(&self, path: &Path, base: &mut Favicons) -> std::io::Result<Favicons> {
+        crate::paths::save_shared(path, self, base, true, |mine, base, disk| {
+            let hosts = crate::paths::merge_map(&mine.hosts, &base.hosts, &disk.hosts);
+            // This process's order first, then the hosts only the other side has, so the
+            // least recently used ones are still the ones that go when the map is full.
+            let mut order: Vec<String> = mine
+                .order
+                .iter()
+                .filter(|host| hosts.contains_key(*host))
+                .cloned()
+                .collect();
+            for host in disk.order.iter().chain(base.order.iter()) {
+                if hosts.contains_key(host) && !order.contains(host) {
+                    order.push(host.clone());
+                }
+            }
+            let mut merged = Favicons {
+                schema_version: 1,
+                hosts,
+                order,
+            };
+            merged.trim();
+            merged
+        })
     }
 }
 

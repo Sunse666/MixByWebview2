@@ -170,8 +170,7 @@ pub(crate) fn flush_history(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
-    let snapshot = state.history().clone();
-    if let Err(err) = crate::library::save_visits(&state.dirs.history_file, &snapshot) {
+    if let Err(err) = state.save_history() {
         crate::logging::warn(&format!("history flush failed: {err}"));
     }
 }
@@ -258,8 +257,7 @@ pub async fn history_remove(
         }
         before - visits.len()
     };
-    let snapshot = state.history().clone();
-    crate::library::save_visits(&state.dirs.history_file, &snapshot)?;
+    state.save_history()?;
     history_changed(&app);
     crate::logging::info(&format!("history: removed {removed} entries"));
     Ok(removed)
@@ -278,14 +276,14 @@ pub async fn clear_data(
 
     if kinds.iter().any(|kind| kind == "history") {
         state.history_mut().clear();
-        crate::library::save_visits(&state.dirs.history_file, &[])?;
+        state.save_history()?;
         history_changed(&app);
         done.push("history".to_string());
     }
 
     if kinds.iter().any(|kind| kind == "bookmarks") {
         state.bookmarks_mut().clear();
-        crate::library::save_bookmarks(&state.dirs.bookmarks_file, &[])?;
+        state.save_bookmarks()?;
         let _ = app.emit("bookmarks:changed", false);
         done.push("bookmarks".to_string());
     }
@@ -293,8 +291,7 @@ pub async fn clear_data(
     if kinds.iter().any(|kind| kind == "favicons") {
         state.favicons_mut().clear();
         let _ = std::fs::remove_dir_all(&state.dirs.favicons_dir);
-        let empty = state.favicons().clone();
-        empty.save(&state.dirs.favicons_file);
+        state.save_favicons();
         done.push("favicons".to_string());
     }
 
@@ -304,9 +301,11 @@ pub async fn clear_data(
     }
 
     if kinds.iter().any(|kind| kind == "zoom") {
-        let mut zoom = state.zoom_mut();
-        zoom.forget_all();
-        let _ = zoom.save(&state.dirs.zoom_file);
+        {
+            let mut zoom = state.zoom_mut();
+            zoom.forget_all();
+        }
+        let _ = state.save_zoom();
         done.push("zoom".to_string());
     }
 
@@ -471,7 +470,7 @@ pub async fn history_clear(
         let mut visits = state.history_mut();
         visits.clear();
     }
-    crate::library::save_visits(&state.dirs.history_file, &[])?;
+    state.save_history()?;
     history_changed(&app);
     crate::logging::info("history cleared");
     Ok(())
@@ -519,17 +518,16 @@ pub(crate) async fn bookmark_tab(
         }
     };
 
-    let (added, snapshot) = {
+    let added = {
         let mut bookmarks = state.bookmarks_mut();
-        let added = crate::library::toggle_bookmark_at(
+        crate::library::toggle_bookmark_at(
             &mut bookmarks,
             &url,
             &title,
             state.settings.read().bookmark_newest_first,
-        );
-        (added, bookmarks.clone())
+        )
     };
-    crate::library::save_bookmarks(&state.dirs.bookmarks_file, &snapshot)?;
+    state.save_bookmarks()?;
     crate::logging::info(&format!("bookmark {url} -> {added}"));
     let _ = app.emit("bookmarks:changed", added);
     Ok(added)
@@ -548,7 +546,7 @@ pub async fn bookmark_add(
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Ok(());
     }
-    let snapshot = {
+    {
         let mut bookmarks = state.bookmarks_mut();
         if !bookmarks.iter().any(|bookmark| bookmark.url == url) {
             crate::library::toggle_bookmark_at(
@@ -558,9 +556,8 @@ pub async fn bookmark_add(
                 state.settings.read().bookmark_newest_first,
             );
         }
-        bookmarks.clone()
-    };
-    crate::library::save_bookmarks(&state.dirs.bookmarks_file, &snapshot)?;
+    }
+    state.save_bookmarks()?;
     let _ = app.emit("bookmarks:changed", true);
     Ok(())
 }
@@ -601,7 +598,7 @@ pub async fn bookmark_import(
             "no bookmarks found in that file",
         ));
     }
-    let (added, duplicates, snapshot) = {
+    let (added, duplicates) = {
         let mut bookmarks = state.bookmarks_mut();
         let mut seen: std::collections::HashSet<String> = bookmarks
             .iter()
@@ -617,10 +614,10 @@ pub async fn bookmark_import(
                 duplicates += 1;
             }
         }
-        (added, duplicates, bookmarks.clone())
+        (added, duplicates)
     };
     if added > 0 {
-        crate::library::save_bookmarks(&state.dirs.bookmarks_file, &snapshot)?;
+        state.save_bookmarks()?;
         let _ = app.emit("bookmarks:changed", true);
     }
     crate::logging::info(&format!(
@@ -643,10 +640,9 @@ pub async fn bookmark_move(
     to: usize,
 ) -> Result<bool, AppError> {
     require_trusted(&webview)?;
-    let (moved, snapshot) = {
+    let moved = {
         let mut bookmarks = state.bookmarks_mut();
-        let moved = move_bookmark(&mut bookmarks, &from, to);
-        (moved, bookmarks.clone())
+        move_bookmark(&mut bookmarks, &from, to)
     };
     if !moved {
         // Nothing was written, so nothing is saved and nothing is announced: a drag that ends
@@ -655,7 +651,7 @@ pub async fn bookmark_move(
         // "already there" from "no such bookmark" before, because both were a silent `()`.
         return Ok(false);
     }
-    crate::library::save_bookmarks(&state.dirs.bookmarks_file, &snapshot)?;
+    state.save_bookmarks()?;
     let _ = app.emit("bookmarks:changed", false);
     Ok(true)
 }
@@ -697,8 +693,7 @@ pub async fn bookmark_set_folder(
         }
     };
     if changed {
-        let snapshot = state.bookmarks().clone();
-        crate::library::save_bookmarks(&state.dirs.bookmarks_file, &snapshot)?;
+        state.save_bookmarks()?;
         let _ = app.emit("bookmarks:changed", false);
     }
     Ok(changed)
@@ -736,8 +731,7 @@ pub async fn bookmark_update(
     };
 
     if changed {
-        let snapshot = state.bookmarks().clone();
-        crate::library::save_bookmarks(&state.dirs.bookmarks_file, &snapshot)?;
+        state.save_bookmarks()?;
         let _ = app.emit("bookmarks:changed", false);
     }
     Ok(changed)
@@ -750,12 +744,8 @@ pub async fn bookmark_remove(
     url: String,
 ) -> Result<(), AppError> {
     require_trusted(&webview)?;
-    let snapshot = {
-        let mut bookmarks = state.bookmarks_mut();
-        bookmarks.retain(|bookmark| bookmark.url != url);
-        bookmarks.clone()
-    };
-    crate::library::save_bookmarks(&state.dirs.bookmarks_file, &snapshot)?;
+    state.bookmarks_mut().retain(|bookmark| bookmark.url != url);
+    state.save_bookmarks()?;
     let _ = app.emit("bookmarks:changed", false);
     Ok(())
 }

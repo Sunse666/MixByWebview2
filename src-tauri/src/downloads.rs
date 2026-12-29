@@ -136,6 +136,16 @@ pub struct DownloadTask {
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The id every download this process starts carries.
+///
+/// A window dragged out of the browser is its own process on the same profile: both read the
+/// same list and both used to start counting at the same place, so the first download of each
+/// window had the same id, and pausing it in one window paused the other window's row. The
+/// process id in the high bits keeps the two apart; the low bits are the counter.
+fn next_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed) | ((std::process::id() as u64) << 24)
+}
 /// The download operations this session has started, by url.
 #[cfg(windows)]
 #[allow(dead_code)]
@@ -410,11 +420,15 @@ fn legacy_history_file(dirs: &crate::paths::AppDirs) -> std::path::PathBuf {
 /// A download started from a private tab is left out: the row is on screen while the
 /// browser runs, and a file listing every private download on disk is the one thing
 /// private mode exists to prevent.
+///
+/// What changed here is folded into what is on disk (`paths::save_shared`): a window dragged
+/// out of the browser is its own process, and writing memory over the file lost whatever the
+/// other process had added, finished or removed in between.
 pub fn save_history(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
-    let tasks: Vec<DownloadTask> = state
+    let mine: Vec<DownloadTask> = state
         .downloads
         .read()
         .iter()
@@ -422,10 +436,24 @@ pub fn save_history(app: &tauri::AppHandle) {
         .cloned()
         .collect();
     let path = history_file(&state.dirs);
-    if let Ok(bytes) = serde_json::to_vec_pretty(&tasks) {
-        if let Err(err) = crate::paths::write_atomic(&path, &bytes) {
-            crate::logging::warn(&format!("cannot save downloads: {err}"));
+    let key = |task: &DownloadTask| task.id.to_string();
+    let mut synced = state.synced.lock();
+    let written = crate::paths::save_shared(
+        &path,
+        &mine,
+        &mut synced.downloads,
+        true,
+        |mine, base, disk| crate::paths::merge_list(mine, base, &disk, key, |_, _| true),
+    );
+    drop(synced);
+    match written {
+        Ok(merged) => {
+            // What the other process did to the list while this one was not looking goes
+            // into memory as well, so this window shows the list that is on disk.
+            let mut tasks = state.downloads.write();
+            *tasks = crate::paths::merge_list(&tasks, &mine, &merged, key, |_, _| true);
         }
+        Err(err) => crate::logging::warn(&format!("cannot save downloads: {err}")),
     }
 }
 
@@ -457,9 +485,18 @@ pub fn load_history(dirs: &crate::paths::AppDirs) -> Vec<DownloadTask> {
     // ids with the first download of this session. Every command that takes an id - pause,
     // resume, cancel, open, retry - then acts on whichever row it finds first, which is often
     // the historical one: pausing this session's transfer paused a file from last week.
-    // Measured once with eight rows on disk, all of them id 1.
+    // Measured once with eight rows on disk, all of them id 1. Ids this process minted
+    // before are reserved first, so a restart of the same process number cannot reuse them.
+    let mine = std::process::id() as u64;
+    reserve_ids(
+        tasks
+            .iter()
+            .filter(|task| task.id >> 24 == mine)
+            .map(|task| (task.id & 0xFF_FFFF) + 1)
+            .max()
+            .unwrap_or(1),
+    );
     let tasks = dedupe(tasks);
-    reserve_ids(tasks.iter().map(|task| task.id + 1).max().unwrap_or(1));
     let mut tasks = tasks;
     prune(&mut tasks);
     tasks
@@ -469,17 +506,14 @@ pub fn load_history(dirs: &crate::paths::AppDirs) -> Vec<DownloadTask> {
 ///
 /// A list written by a build without this already contains duplicates, and they would
 /// survive every later save. The first row keeps its id so a reader's existing rows stay
-/// recognisable; the rest are given fresh ones past the highest seen.
+/// recognisable; the rest are given fresh ones.
 fn dedupe(tasks: Vec<DownloadTask>) -> Vec<DownloadTask> {
-    let highest = tasks.iter().map(|task| task.id).max().unwrap_or(0);
-    let mut next = highest + 1;
     let mut seen = std::collections::HashSet::new();
     tasks
         .into_iter()
         .map(|mut task| {
             if !seen.insert(task.id) {
-                task.id = next;
-                next += 1;
+                task.id = next_id();
                 seen.insert(task.id);
             }
             task
@@ -691,7 +725,7 @@ pub fn start_with_engine_from(app: &tauri::AppHandle, url: &str, path: &Path, ta
             (id, held.to_path_buf())
         }
         _ => {
-            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let id = next_id();
             record_into(app, id, url, path, is_private(app, tab), tab);
             (id, path.to_path_buf())
         }
@@ -868,7 +902,7 @@ fn record_from(
             "started" => {
                 let target = path.map(Path::to_path_buf).unwrap_or_default();
                 tasks.push(DownloadTask {
-                    id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+                    id: next_id(),
                     url: url.unwrap_or_default().to_string(),
                     file_name: file_name(&target),
                     path: target.display().to_string(),

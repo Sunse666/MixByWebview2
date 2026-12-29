@@ -187,6 +187,24 @@ pub struct AppState {
     pub scripts: Vec<crate::userscripts::ScriptInfo>,
     /// Per-run secret embedded in the userscript loader and required by `gm_fetch`.
     pub gm_token: String,
+    /// What this process last read from, or wrote to, the shared json files.
+    pub synced: parking_lot::Mutex<Synced>,
+}
+
+/// What this process last read from, or wrote to, the shared json files.
+///
+/// A window dragged out of the browser is its own process on the same profile folder. A save
+/// applies the difference between this and what is on disk (`paths::save_shared`), so the two
+/// windows keep each other's history, bookmarks, downloads, icons, zoom and settings instead
+/// of overwriting them with whatever each one happens to hold.
+#[derive(Default)]
+pub struct Synced {
+    pub history: Vec<Visit>,
+    pub bookmarks: Vec<Bookmark>,
+    pub favicons: crate::favicons::Favicons,
+    pub zoom: crate::zoom::ZoomStore,
+    pub downloads: Vec<crate::downloads::DownloadTask>,
+    pub settings: Settings,
 }
 
 impl AppState {
@@ -205,18 +223,28 @@ impl AppState {
         let downloads = crate::downloads::load_history(&dirs);
         let history = crate::library::load_visits(&dirs.history_file);
         let bookmarks = crate::library::load_bookmarks(&dirs.bookmarks_file);
+        let favicons = crate::favicons::Favicons::load(&dirs.favicons_file);
+        let zoom = crate::zoom::ZoomStore::load(&dirs.zoom_file);
         let permissions = crate::permissions::PermissionStore::load(&dirs.permissions_file);
         let mut cores = std::collections::HashMap::new();
         cores.insert("w1".to_string(), Core::default());
+        let synced = Synced {
+            history: history.clone(),
+            bookmarks: bookmarks.clone(),
+            favicons: favicons.clone(),
+            zoom: zoom.clone(),
+            downloads: downloads.clone(),
+            settings: settings.clone(),
+        };
 
         Self {
             opts,
             extensions,
             library: parking_lot::RwLock::new(Library {
                 history,
-                favicons: crate::favicons::Favicons::load(&dirs.favicons_file),
+                favicons,
                 bookmarks,
-                zoom: crate::zoom::ZoomStore::load(&dirs.zoom_file),
+                zoom,
             }),
             ui: parking_lot::RwLock::new(Ui {
                 menu_context: MenuContext::default(),
@@ -239,6 +267,7 @@ impl AppState {
             }),
             scripts,
             gm_token,
+            synced: parking_lot::Mutex::new(synced),
             dirs,
             cores: parking_lot::RwLock::new(cores),
             settings: parking_lot::RwLock::new(settings),
@@ -257,6 +286,91 @@ impl AppState {
 
     pub fn history_mut(&self) -> parking_lot::MappedRwLockWriteGuard<'_, Vec<Visit>> {
         parking_lot::RwLockWriteGuard::map(self.library.write(), |library| &mut library.history)
+    }
+
+    /// Writes history.json without dropping what another process changed.
+    pub fn save_history(&self) -> std::io::Result<()> {
+        let mine = self.history().clone();
+        let mut synced = self.synced.lock();
+        let written =
+            crate::library::save_visits_shared(&self.dirs.history_file, &mine, &mut synced.history);
+        drop(synced);
+        let merged = written?;
+        // What the other process recorded while this one kept browsing goes into memory as
+        // well, so this window's list is the one on disk.
+        let mut visits = self.history_mut();
+        *visits = crate::paths::merge_list(
+            &visits,
+            &mine,
+            &merged,
+            |visit| visit.url.clone(),
+            |a, b| a.at >= b.at,
+        );
+        crate::library::order_visits(&mut visits);
+        Ok(())
+    }
+
+    /// Writes bookmarks.json without dropping what another process changed.
+    pub fn save_bookmarks(&self) -> std::io::Result<()> {
+        let mine = self.bookmarks().clone();
+        let mut synced = self.synced.lock();
+        let written = crate::library::save_bookmarks_shared(
+            &self.dirs.bookmarks_file,
+            &mine,
+            &mut synced.bookmarks,
+        );
+        drop(synced);
+        let merged = written?;
+        let mut bookmarks = self.bookmarks_mut();
+        *bookmarks = crate::paths::merge_list(
+            &bookmarks,
+            &mine,
+            &merged,
+            |bookmark| bookmark.url.clone(),
+            |a, b| a.at >= b.at,
+        );
+        Ok(())
+    }
+
+    /// Writes favicons.json without dropping what another process changed.
+    pub fn save_favicons(&self) {
+        let mine = self.favicons().clone();
+        let mut synced = self.synced.lock();
+        let written = mine.save_shared(&self.dirs.favicons_file, &mut synced.favicons);
+        drop(synced);
+        if let Ok(merged) = written {
+            let mut favicons = self.favicons_mut();
+            // Only if nothing was learned while the file was being written.
+            if serde_json::to_vec(&*favicons).ok() == serde_json::to_vec(&mine).ok() {
+                *favicons = merged;
+            }
+        }
+    }
+
+    /// Writes zoom.json without dropping what another process changed.
+    pub fn save_zoom(&self) -> std::io::Result<()> {
+        let mine = self.library.read().zoom.clone();
+        let mut synced = self.synced.lock();
+        let written = mine.save_shared(&self.dirs.zoom_file, &mut synced.zoom);
+        drop(synced);
+        let merged = written?;
+        let mut zoom = self.zoom_mut();
+        if zoom.same(&mine) {
+            *zoom = merged;
+        }
+        Ok(())
+    }
+
+    /// Writes settings.json without dropping what another process changed, and keeps what
+    /// the other process had changed in memory.
+    pub fn save_settings(&self) -> std::io::Result<Settings> {
+        let mine = self.settings.read().clone();
+        let mut synced = self.synced.lock();
+        let written = Settings::save_shared(&self.dirs.settings_file, &mine, &mut synced.settings);
+        drop(synced);
+        let merged = written?;
+        *self.settings.write() = merged.clone();
+        Ok(merged)
     }
 
     pub fn bookmarks(&self) -> parking_lot::MappedRwLockReadGuard<'_, Vec<Bookmark>> {
@@ -800,7 +914,7 @@ fn write_session(app: &AppHandle, closed_at: u64) {
         _ => (2, label.clone()),
     });
 
-    let windows: Vec<crate::session::WindowSession> = snapshots
+    let mut windows: Vec<crate::session::WindowSession> = snapshots
         .into_iter()
         .map(
             |(label, tabs, selected, groups)| crate::session::WindowSession {
@@ -811,6 +925,15 @@ fn write_session(app: &AppHandle, closed_at: u64) {
             },
         )
         .collect();
+    // A window dragged out of the browser is its own process, and the file it leaves behind
+    // is then the newest one: with only its own windows in it, the next launch restored the
+    // dragged-out window and dropped every window the main process still had. The main
+    // process's last saved session goes in front of it.
+    if closed_at > 0 && crate::paths::instance_mode() {
+        if let Some(main) = crate::session::Session::load(&state.dirs.session_file) {
+            windows.splice(0..0, main.windows);
+        }
+    }
 
     let session = crate::session::Session {
         schema_version: crate::session::SCHEMA,

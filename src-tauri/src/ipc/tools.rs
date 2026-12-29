@@ -444,22 +444,31 @@ fn reconcile(state: &AppState, listed: &[crate::ext_live::LiveExtension]) {
         "extensions the browser keeps off: {}; they load again on the next start",
         stuck.join(", ")
     ));
-    let mut settings = state.settings.write();
-    if !settings.reset_extensions {
-        settings.reset_extensions = true;
-        if let Err(err) = settings.save(&state.dirs.settings_file) {
+    let changed = {
+        let mut settings = state.settings.write();
+        if settings.reset_extensions {
+            false
+        } else {
+            settings.reset_extensions = true;
+            true
+        }
+    };
+    if changed {
+        if let Err(err) = state.save_settings() {
             crate::logging::warn(&format!("cannot save settings: {err}"));
         }
     }
 }
 /// Records that the profile's extension state has to be cleared on the next start.
 fn request_extension_reset(state: &AppState) {
-    let mut settings = state.settings.write();
-    if settings.reset_extensions {
-        return;
+    {
+        let mut settings = state.settings.write();
+        if settings.reset_extensions {
+            return;
+        }
+        settings.reset_extensions = true;
     }
-    settings.reset_extensions = true;
-    if let Err(err) = settings.save(&state.dirs.settings_file) {
+    if let Err(err) = state.save_settings() {
         crate::logging::warn(&format!("cannot save settings: {err}"));
     } else {
         crate::logging::info("extension state will be cleared on the next start");
@@ -517,10 +526,10 @@ pub async fn extension_set(
         if !enabled {
             settings.disabled_extensions.push(target.clone());
         }
-        settings
-            .save(&state.dirs.settings_file)
-            .map_err(|err| AppError::new("settings", err.to_string()))?;
     }
+    state
+        .save_settings()
+        .map_err(|err| AppError::new("settings", err.to_string()))?;
     crate::logging::info(&format!("extension {target} enabled={enabled}"));
     if enabled {
         request_extension_reset(&state);

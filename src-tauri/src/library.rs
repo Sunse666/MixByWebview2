@@ -37,13 +37,13 @@ pub struct Bookmark {
     pub folder: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct VisitsFile {
     schema_version: u32,
     visits: Vec<Visit>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct BookmarksFile {
     schema_version: u32,
     bookmarks: Vec<Bookmark>,
@@ -96,12 +96,50 @@ fn keep_unreadable(path: &Path, what: &str, reason: &str) {
     let _ = std::fs::rename(path, &backup);
 }
 
-pub fn save_visits(path: &Path, visits: &[Visit]) -> std::io::Result<()> {
-    let file = VisitsFile {
+/// Newest first, capped so the file stays small.
+pub fn order_visits(visits: &mut Vec<Visit>) {
+    visits.sort_by_key(|visit| std::cmp::Reverse(visit.at));
+    visits.truncate(MAX_VISITS);
+}
+
+/// Writes history.json for a process that shares the profile folder with another one.
+///
+/// What changed here is folded into what is on disk (`paths::save_shared`). A window dragged
+/// out of the browser is its own process: writing memory over the file lost whatever the
+/// other process had done in between - a visit it recorded, or a history the reader had just
+/// cleared. `base` is what this process last read or wrote; it is updated here.
+pub fn save_visits_shared(
+    path: &Path,
+    mine: &[Visit],
+    base: &mut Vec<Visit>,
+) -> std::io::Result<Vec<Visit>> {
+    let mut file = VisitsFile {
         schema_version: SCHEMA,
-        visits: visits.to_vec(),
+        visits: std::mem::take(base),
     };
-    crate::paths::write_atomic(path, serde_json::to_string(&file)?.as_bytes())
+    let result = crate::paths::save_shared(
+        path,
+        &VisitsFile {
+            schema_version: SCHEMA,
+            visits: mine.to_vec(),
+        },
+        &mut file,
+        false,
+        |mine, base, mut disk| {
+            disk.visits = crate::paths::merge_list(
+                &mine.visits,
+                &base.visits,
+                &disk.visits,
+                |visit| visit.url.clone(),
+                // Both processes visited the same page: the later visit is the truer one.
+                |a, b| a.at >= b.at,
+            );
+            order_visits(&mut disk.visits);
+            disk
+        },
+    );
+    *base = file.visits;
+    result.map(|file| file.visits)
 }
 
 /// Newest first, one entry per url, capped so the file stays small.
@@ -139,12 +177,38 @@ pub fn load_bookmarks(path: &Path) -> Vec<Bookmark> {
     }
 }
 
-pub fn save_bookmarks(path: &Path, bookmarks: &[Bookmark]) -> std::io::Result<()> {
-    let file = BookmarksFile {
+/// Writes bookmarks.json for a process that shares the profile folder with another one.
+/// See [`save_visits_shared`] for why a plain write is not enough.
+pub fn save_bookmarks_shared(
+    path: &Path,
+    mine: &[Bookmark],
+    base: &mut Vec<Bookmark>,
+) -> std::io::Result<Vec<Bookmark>> {
+    let mut file = BookmarksFile {
         schema_version: SCHEMA,
-        bookmarks: bookmarks.to_vec(),
+        bookmarks: std::mem::take(base),
     };
-    crate::paths::write_atomic(path, serde_json::to_string(&file)?.as_bytes())
+    let result = crate::paths::save_shared(
+        path,
+        &BookmarksFile {
+            schema_version: SCHEMA,
+            bookmarks: mine.to_vec(),
+        },
+        &mut file,
+        false,
+        |mine, base, mut disk| {
+            disk.bookmarks = crate::paths::merge_list(
+                &mine.bookmarks,
+                &base.bookmarks,
+                &disk.bookmarks,
+                |bookmark| bookmark.url.clone(),
+                |a, b| a.at >= b.at,
+            );
+            disk
+        },
+    );
+    *base = file.bookmarks;
+    result.map(|file| file.bookmarks)
 }
 
 /// Returns true when the page was added, false when it was removed.

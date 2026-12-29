@@ -6,7 +6,7 @@ const SCHEMA: u32 = 1;
 const MIN: f64 = 0.5;
 const MAX: f64 = 2.0;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct File {
     schema_version: u32,
@@ -39,12 +39,59 @@ impl ZoomStore {
         self.sites.clear();
     }
 
+    /// Whether two stores hold the same levels.
+    pub fn same(&self, other: &ZoomStore) -> bool {
+        self.sites == other.sites
+    }
+
+    /// A plain write, for the tests. The browser itself goes through [`ZoomStore::save_shared`].
+    #[cfg(test)]
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let file = File {
             schema_version: SCHEMA,
             sites: self.sites.clone(),
         };
         crate::paths::write_atomic(path, serde_json::to_string_pretty(&file)?.as_bytes())
+    }
+
+    /// Writes the map for a process that shares the profile folder with another one.
+    ///
+    /// What changed here is folded into what is on disk (`paths::save_shared`): a window
+    /// dragged out of the browser is its own process, and writing memory over the file put
+    /// back every level the other process had changed since this one read it. `base` is what
+    /// this process last read or wrote; it is updated here.
+    pub fn save_shared(&self, path: &Path, base: &mut ZoomStore) -> std::io::Result<ZoomStore> {
+        let sorted = |sites: &HashMap<String, f64>| -> std::collections::BTreeMap<String, f64> {
+            sites
+                .iter()
+                .map(|(host, level)| (host.clone(), *level))
+                .collect()
+        };
+        let mut file = File {
+            schema_version: SCHEMA,
+            sites: std::mem::take(&mut base.sites),
+        };
+        let result = crate::paths::save_shared(
+            path,
+            &File {
+                schema_version: SCHEMA,
+                sites: self.sites.clone(),
+            },
+            &mut file,
+            true,
+            |mine, base, mut disk| {
+                disk.sites = crate::paths::merge_map(
+                    &sorted(&mine.sites),
+                    &sorted(&base.sites),
+                    &sorted(&disk.sites),
+                )
+                .into_iter()
+                .collect();
+                disk
+            },
+        );
+        base.sites = file.sites;
+        result.map(|file| ZoomStore { sites: file.sites })
     }
 
     pub fn level_for(&self, url: &str) -> f64 {

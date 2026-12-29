@@ -906,7 +906,7 @@ pub async fn tab_icon(
         };
         if changed {
             if let Some(state) = app.try_state::<AppState>() {
-                state.favicons().save(&state.dirs.favicons_file);
+                state.save_favicons();
             }
         }
         cache_icon(&app, &host, &icon);
@@ -1136,8 +1136,7 @@ pub(crate) fn pin_group_to_bookmarks(app: &AppHandle, label: &str, group_id: &st
             });
         }
     }
-    let snapshot = state.bookmarks().clone();
-    if let Err(err) = crate::library::save_bookmarks(&state.dirs.bookmarks_file, &snapshot) {
+    if let Err(err) = state.save_bookmarks() {
         crate::logging::warn(&format!("cannot save the pinned group: {err}"));
     }
     let _ = app.emit("bookmarks:changed", ());

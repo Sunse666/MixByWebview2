@@ -805,6 +805,34 @@ impl Settings {
         crate::paths::write_atomic(path, json.as_bytes())
     }
 
+    /// Writes settings.json for a process that shares the profile folder with another one.
+    ///
+    /// Only the fields this process changed are applied to what is on disk
+    /// (`paths::save_shared`): a window dragged out of the browser is its own process, and
+    /// saving everything this one holds put back every setting the other window had changed
+    /// since. `base` is what this process last read or wrote; it is updated here, and what
+    /// comes back is what is on disk now.
+    pub fn save_shared(
+        path: &Path,
+        mine: &Settings,
+        base: &mut Settings,
+    ) -> std::io::Result<Settings> {
+        let value =
+            |settings: &Settings| serde_json::to_value(settings).unwrap_or(serde_json::Value::Null);
+        let mut file = value(base);
+        let written =
+            crate::paths::save_shared(path, &value(mine), &mut file, true, |mine, base, disk| {
+                crate::paths::merge_object(mine, base, &disk)
+            })?;
+        let merged: Settings = serde_json::from_value(written).map_err(std::io::Error::other)?;
+        let mut merged = merged.migrate();
+        merged.sanitize();
+        // Measured, never stored, the same way `load` treats it.
+        merged.chrome_height = 0.0;
+        *base = merged.clone();
+        Ok(merged)
+    }
+
     pub fn load(path: &Path) -> Self {
         let Some(raw) = crate::paths::read_json(path) else {
             return Self::default();

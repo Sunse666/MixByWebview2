@@ -101,12 +101,13 @@ pub(crate) fn set_zoom(
     if incognito {
         return Ok(());
     }
-    {
+    let remembered = {
         let mut store = state.zoom_mut();
-        if store.remember(&url, level) {
-            if let Err(err) = store.save(&state.dirs.zoom_file) {
-                crate::logging::warn(&format!("zoom save failed: {err}"));
-            }
+        store.remember(&url, level)
+    };
+    if remembered {
+        if let Err(err) = state.save_zoom() {
+            crate::logging::warn(&format!("zoom save failed: {err}"));
         }
     }
 

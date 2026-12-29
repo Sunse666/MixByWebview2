@@ -152,8 +152,7 @@ pub async fn sidebar_resize(
     let label = webview.window().label().to_string();
     let _ = crate::window::relayout(webview.app_handle(), &label);
     if persist {
-        let snapshot = state.settings.read().clone();
-        snapshot.save(&state.dirs.settings_file)?;
+        state.save_settings()?;
     }
     Ok(clamped)
 }
@@ -182,14 +181,15 @@ pub(crate) fn apply_settings_patch(
     state: &AppState,
     patch: serde_json::Value,
 ) -> Result<Settings, AppError> {
-    let settings = {
+    {
         let mut guard = state.settings.write();
         let next = merge_settings(&guard, &patch)?;
         *guard = next;
-        guard.clone()
-    };
+    }
 
-    settings.save(&state.dirs.settings_file)?;
+    // What comes back is what is on disk: another process may have changed a setting this
+    // patch did not touch, and the page has to be told what it is now.
+    let settings = state.save_settings()?;
     crate::logging::info(&format!(
         "settings saved: restore_session={} max_live_tabs={}",
         settings.restore_session, settings.max_live_tabs
@@ -361,12 +361,8 @@ pub async fn download_dir_choose(
         return Ok(None);
     };
     let chosen = folder.display().to_string();
-    let snapshot = {
-        let mut settings = state.settings.write();
-        settings.download_dir = Some(chosen.clone());
-        settings.clone()
-    };
-    snapshot.save(&state.dirs.settings_file)?;
+    state.settings.write().download_dir = Some(chosen.clone());
+    state.save_settings()?;
     crate::logging::info(&format!("downloads folder -> {chosen}"));
     Ok(Some(chosen))
 }
@@ -378,12 +374,8 @@ pub async fn download_dir_reset(
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
     require_trusted(&webview)?;
-    let snapshot = {
-        let mut settings = state.settings.write();
-        settings.download_dir = None;
-        settings.clone()
-    };
-    snapshot.save(&state.dirs.settings_file)?;
+    state.settings.write().download_dir = None;
+    state.save_settings()?;
     let dir = crate::downloads::dir(&state).display().to_string();
     crate::logging::info(&format!("downloads folder reset -> {dir}"));
     Ok(dir)

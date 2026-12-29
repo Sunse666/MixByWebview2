@@ -33,7 +33,7 @@ impl Pending {
 const SCHEMA: u32 = 1;
 
 /// What `permissions.json` holds.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct DecisionsFile {
     schema_version: u32,
@@ -56,6 +56,8 @@ pub struct PermissionStore {
     pub decisions: Mutex<HashMap<String, bool>>,
     /// Outstanding prompts, keyed by "origin|kind".
     pub pending: Mutex<HashMap<u64, Pending>>,
+    /// What this process last read from, or wrote to, `permissions.json`.
+    synced: Mutex<HashMap<String, bool>>,
 }
 
 impl PermissionStore {
@@ -79,22 +81,57 @@ impl PermissionStore {
             }
         }
         Self {
-            decisions: Mutex::new(decisions),
+            decisions: Mutex::new(decisions.clone()),
             pending: Mutex::new(HashMap::new()),
+            synced: Mutex::new(decisions),
         }
     }
 
     /// Writes the answers back. Small file, written whenever one changes.
+    ///
+    /// What changed here is folded into what is on disk: a window dragged out of the browser
+    /// is its own process, and a plain write put back every answer the other process had
+    /// given or forgotten since this one read the file.
     fn save(&self, path: &std::path::Path) {
-        let file = DecisionsFile {
+        let sorted = |decisions: &HashMap<String, bool>| {
+            decisions
+                .iter()
+                .map(|(key, allow)| (key.clone(), *allow))
+                .collect::<std::collections::BTreeMap<String, bool>>()
+        };
+        let mine = DecisionsFile {
             schema_version: SCHEMA,
             decisions: self.decisions.lock().clone(),
         };
-        let Ok(json) = serde_json::to_string_pretty(&file) else {
-            return;
+        let mut synced = self.synced.lock();
+        let mut base = DecisionsFile {
+            schema_version: SCHEMA,
+            decisions: std::mem::take(&mut *synced),
         };
-        if let Err(err) = crate::paths::write_atomic(path, json.as_bytes()) {
-            crate::logging::warn(&format!("permissions.json not written: {err}"));
+        let written =
+            crate::paths::save_shared(path, &mine, &mut base, true, |mine, base, mut disk| {
+                disk.decisions = crate::paths::merge_map(
+                    &sorted(&mine.decisions),
+                    &sorted(&base.decisions),
+                    &sorted(&disk.decisions),
+                )
+                .into_iter()
+                .collect();
+                disk
+            });
+        *synced = base.decisions;
+        drop(synced);
+        if let Ok(file) = written {
+            // Memory follows the file, without dropping an answer given while this was
+            // being written.
+            let mut decisions = self.decisions.lock();
+            *decisions = crate::paths::merge_map(
+                &sorted(&decisions),
+                &sorted(&mine.decisions),
+                &sorted(&file.decisions),
+            )
+            .into_iter()
+            .collect();
         }
     }
 }
