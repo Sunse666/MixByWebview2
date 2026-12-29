@@ -339,12 +339,20 @@ fn push_suggestions(app: &AppHandle, window_label: &str, state: &AppState) -> Ve
 pub async fn url_type(
     app: AppHandle,
     window: tauri::Window,
+    webview: tauri::Webview,
     state: State<'_, AppState>,
     text: String,
 ) -> Result<(), AppError> {
     if !state.windows.url_edit.read().contains_key(window.label()) {
         return Ok(());
     }
+    // Only the tab on screen. Every tab in the window is told to forward its keys while the
+    // address bar has the keyboard, so without this a page in a background tab could type
+    // into the field the reader is writing in.
+    if webview.label() != selected_label(&state, &window) {
+        return Ok(());
+    }
+    let text: String = text.chars().take(64).collect();
     let _ = app.emit_to(window.label(), "ui:url-insert", text);
     Ok(())
 }
@@ -353,6 +361,7 @@ pub async fn url_type(
 pub async fn url_key(
     app: AppHandle,
     window: tauri::Window,
+    webview: tauri::Webview,
     state: State<'_, AppState>,
     key: String,
 ) -> Result<(), AppError> {
@@ -361,6 +370,10 @@ pub async fn url_key(
     // - which is a navigation the user did not ask for. `url_type` next door already had
     // this test; this one had the state argument and never read it.
     if !state.windows.url_edit.read().contains_key(window.label()) {
+        return Ok(());
+    }
+    // And only from the tab on screen, for the same reason.
+    if webview.label() != selected_label(&state, &window) {
         return Ok(());
     }
     match key.as_str() {
@@ -373,7 +386,8 @@ pub async fn url_key(
             let _ = app.emit_to(window.label(), "url:cancel", ());
         }
         other => {
-            let _ = app.emit_to(window.label(), "ui:url-key", other.to_string());
+            let key: String = other.chars().take(32).collect();
+            let _ = app.emit_to(window.label(), "ui:url-key", key);
         }
     }
     Ok(())
@@ -464,7 +478,17 @@ pub async fn find_in_page(
 
 /// The page reports the outcome of a find, because eval cannot return a value.
 #[tauri::command]
-pub async fn find_result(state: State<'_, AppState>, hit: bool) -> Result<(), AppError> {
+pub async fn find_result(
+    window: tauri::Window,
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+    hit: bool,
+) -> Result<(), AppError> {
+    // The find bar asked the tab on screen. An answer from anywhere else would decide
+    // whether "no results" is shown for a page nobody searched.
+    if webview.label() != selected_label(&state, &window) {
+        return Ok(());
+    }
     state.ui.write().find_hit = hit;
     Ok(())
 }
@@ -704,18 +728,6 @@ fn bounded(mut article: Article) -> Result<Article, AppError> {
     clip(&mut article.byline, 1024);
     clip(&mut article.source, 2048);
     Ok(article)
-}
-
-/// Cuts a string to `max` bytes without splitting a character.
-fn clip(text: &mut String, max: usize) {
-    if text.len() <= max {
-        return;
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
 }
 
 /// The article the reader tab is meant to lay out.

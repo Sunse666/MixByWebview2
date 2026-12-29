@@ -403,6 +403,13 @@ pub async fn translate_done(
     error: Option<String>,
 ) -> Result<(), AppError> {
     let tab = webview.label().to_string();
+    // Both are a page's to say and the app's to keep: the count is shown in a hint and the
+    // error is written to the log and sent to the strip, so neither is taken unbounded.
+    let count = count.min(100_000);
+    let error = error.map(|mut error| {
+        clip(&mut error, 300);
+        error
+    });
     if let Some(state) = app.try_state::<AppState>() {
         let mut ui = state.ui.write();
         ui.translate_results

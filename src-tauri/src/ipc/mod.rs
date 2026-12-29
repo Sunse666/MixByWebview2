@@ -83,6 +83,11 @@ pub struct WindowMaps {
     pub url_edit: parking_lot::RwLock<std::collections::HashMap<String, String>>,
     /// Windows showing a fullscreen page.
     pub fullscreen: parking_lot::RwLock<std::collections::HashSet<String>>,
+    /// Which tab's page asked for that fullscreen, per window. The mark hides the strip for
+    /// the whole window, so it belongs to one tab: it is dropped when that tab is no longer
+    /// the one on screen, and the page that would have reported leaving fullscreen is gone
+    /// or hidden.
+    pub fullscreen_tab: parking_lot::RwLock<std::collections::HashMap<String, String>>,
     /// The window the user touched last. The session keeps that one, so reopening the
     /// app brings back the window that was in use rather than the one that started.
     pub focused: parking_lot::RwLock<Option<String>>,
@@ -510,6 +515,43 @@ pub(crate) fn require_trusted(webview: &tauri::Webview) -> Result<(), AppError> 
         ));
         Err(untrusted())
     }
+}
+
+/// Whether a caller proved that this command comes from the injected page script.
+///
+/// App pages are trusted as before. A page has to carry a proof signed for exactly this
+/// command and for the arguments the backend is about to act on (`gesture.rs`): only the
+/// injected script can make one, and only for input a person gave it. A page that calls the
+/// command itself, or that changes what a signed request asks for, gets this answer.
+pub(crate) fn proved(
+    webview: &tauri::Webview,
+    proof: Option<&crate::gesture::Proof>,
+    command: &str,
+    bind: &str,
+) -> bool {
+    trusted(webview)
+        || proof.is_some_and(|proof| crate::gesture::verify(proof, command, bind).is_ok())
+}
+
+/// What a page is told when it asks for something only a person's input may ask for.
+pub(crate) fn unproved(webview: &tauri::Webview, command: &str) -> AppError {
+    crate::logging::warn(&format!(
+        "{command} without a proof from {}",
+        webview.label()
+    ));
+    AppError::new("untrusted", "this command needs a gesture made by a person")
+}
+
+/// Cuts a string to `max` bytes without splitting a character.
+pub(crate) fn clip(text: &mut String, max: usize) {
+    if text.len() <= max {
+        return;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
 }
 
 /// The window the user is working in; falls back to the primary one.

@@ -10,13 +10,23 @@ const PROMPT_TTL: Duration = Duration::from_secs(300);
 
 /// One outstanding question, answered by polling.
 pub struct Pending {
-    /// Window whose page asked; the answer only belongs to it.
+    /// Window whose page asked; the prompt is drawn there.
     pub window: String,
+    /// The webview that asked. A prompt id is a number, so without this any page could
+    /// collect - and by collecting it, decide - the answer to another site's question.
+    pub caller: String,
     /// "origin|kind", remembered once the answer is collected.
     pub key: String,
     /// None until the user answers.
     pub answer: Option<bool>,
     pub at: Instant,
+}
+
+impl Pending {
+    /// Whether this webview may collect the answer.
+    pub fn belongs_to(&self, caller: &str) -> bool {
+        self.caller == caller
+    }
 }
 
 /// Bumped when the on-disk shape changes.
@@ -159,7 +169,7 @@ pub fn forget(app: &AppHandle, key: Option<&str>) {
     ));
 }
 
-pub fn open_prompt(app: &AppHandle, window: &str, key: &str) -> u64 {
+pub fn open_prompt(app: &AppHandle, window: &str, key: &str, caller: &str) -> u64 {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let state = app.state::<AppState>();
     let mut pending = state.permissions.pending.lock();
@@ -168,6 +178,7 @@ pub fn open_prompt(app: &AppHandle, window: &str, key: &str) -> u64 {
         id,
         Pending {
             window: window.to_string(),
+            caller: caller.to_string(),
             key: key.to_string(),
             answer: None,
             at: Instant::now(),
@@ -190,14 +201,21 @@ pub fn answer(app: &AppHandle, id: u64, allow: bool) -> bool {
 }
 
 /// The answer, once; None means the user has not decided yet.
-pub fn poll(app: &AppHandle, id: u64) -> Option<bool> {
+///
+/// Only the webview that asked may collect it; for anybody else this is "not yet", and the
+/// prompt stays open for the page that really has it on screen.
+pub fn poll(app: &AppHandle, id: u64, caller: &str) -> Option<bool> {
     let (answer, key) = {
         let state = app.state::<AppState>();
         let pending = state.permissions.pending.lock();
-        match pending.get(&id) {
-            None => return Some(false),
-            Some(prompt) => (prompt.answer?, prompt.key.clone()),
+        let prompt = pending.get(&id)?;
+        if !prompt.belongs_to(caller) {
+            crate::logging::warn(&format!(
+                "permission poll for prompt {id} from {caller}, which did not ask"
+            ));
+            return None;
         }
+        (prompt.answer?, prompt.key.clone())
     };
     remember(app, &key, answer);
     let state = app.state::<AppState>();
@@ -263,6 +281,20 @@ mod tests {
         ] {
             assert!(!super::is_known_kind(kind), "{kind:?} must be refused");
         }
+    }
+
+    #[test]
+    fn only_the_webview_that_asked_may_collect_the_answer() {
+        let prompt = super::Pending {
+            window: "w1".to_string(),
+            caller: "w1-tab-3".to_string(),
+            key: key("https://a.test", "camera"),
+            answer: Some(true),
+            at: std::time::Instant::now(),
+        };
+        assert!(prompt.belongs_to("w1-tab-3"));
+        assert!(!prompt.belongs_to("w1-tab-4"));
+        assert!(!prompt.belongs_to("w2-tab-3"));
     }
 
     #[test]

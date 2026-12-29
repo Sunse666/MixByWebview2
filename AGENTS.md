@@ -139,6 +139,15 @@ measurements, not preference:
   page can pick an action; the allowlist in `ipc/keys.rs` stays for what a page may ask
   for on its own, and a test guards it. An action the forwarder cannot get through simply
   does nothing when pressed.
+- **The other things a page's input asks for carry the same proof**: opening the context
+  menu, super drag, the video bar's save button, page fullscreen and the bookmarks bar
+  reveal are sent with `__mixSend(command, args, bind)` and checked with `ipc::proved`;
+  the `bind` has to be exactly what the backend acts on (the address, the direction and
+  the dragged values), so a page cannot sign one thing and have another acted on. Every
+  new signed call site needs an `event.isTrusted` check and a test in `tabs.rs` that the
+  command is still sent with a proof. A page is told nothing about the reader's disk,
+  network or the server's answer (`save_for_page`), and a fetch a page asks for is limited
+  to the public web or the page's own host (`fetchable_from`).
 - **Settings writes go through `settings_set`**: the backend's `Settings::sanitize()`
   normalises on write and on load (clamps numbers, fixes enums); the frontend must fill
   controls back from the returned saved settings and must not assume the typed value was

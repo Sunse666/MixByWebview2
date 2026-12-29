@@ -93,6 +93,26 @@ fn sign(key: &[u8], doc: &str, seq: u64, command: &str, bind: &str) -> Vec<u8> {
         .to_vec()
 }
 
+/// A proof for a call made by this process rather than by the injected script.
+///
+/// Only the debug hooks in `debug.rs` use this, to stand in for the click a person would
+/// make on a page. Nothing a page can reach ever gets one: it is minted here, in Rust, and
+/// no command takes a proof from anywhere but the caller it is verifying.
+pub fn minted(command: &str, bind: &str) -> Proof {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the operating system must provide randomness");
+    let doc = hex(&bytes);
+    let seq = 1;
+    let mac = mac(secret(), message(&doc, seq, command, bind).as_bytes())
+        .finalize()
+        .into_bytes();
+    Proof {
+        doc,
+        seq,
+        mac: hex(&mac),
+    }
+}
+
 /// Checks a proof and marks its counter as used.
 ///
 /// `bind` is the part of the request the backend acts on: a proof made for one combination

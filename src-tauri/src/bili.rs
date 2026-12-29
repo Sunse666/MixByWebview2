@@ -43,15 +43,31 @@ pub struct Playable {
 /// search result links to, and `video/av12345` is what an old link or the API's own
 /// `aid` points at. The `p` query parameter is the part, which is absent for a
 /// single-part video.
+///
+/// The host is read from the parsed address. A page asks for "the video this tab is
+/// showing", and the command then talks to bilibili with the reader's cookies for it: a
+/// check that only looks for `bilibili.com/video/` somewhere in the text would accept
+/// `https://evil.test/?x=bilibili.com/video/BV1` and `https://bilibili.com.evil.test/video/BV1`,
+/// neither of which is bilibili.
 pub fn parse(url: &str) -> Option<(String, Option<u64>, Option<u64>)> {
-    let lower = url.to_ascii_lowercase();
-    if !lower.contains("bilibili.com/video/") {
+    let parsed = tauri::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
         return None;
     }
-    let rest = &url[lower.find("/video/")? + "/video/".len()..];
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host != "bilibili.com" && !host.ends_with(".bilibili.com") {
+        return None;
+    }
+    let rest = parsed.path().strip_prefix("/video/")?;
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let id = &rest[..end];
-    let page = query_value(&rest[end..], "p").and_then(|value| value.parse::<u64>().ok());
+    if id.is_empty() || !id.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let page = parsed
+        .query_pairs()
+        .find(|(key, _)| key == "p")
+        .and_then(|(_, value)| value.parse::<u64>().ok());
 
     let id_lower = id.to_ascii_lowercase();
     if id_lower.starts_with("bv") {
@@ -67,15 +83,6 @@ pub fn parse(url: &str) -> Option<(String, Option<u64>, Option<u64>)> {
         return Some((String::new(), Some(aid), page));
     }
     None
-}
-
-/// One query parameter out of a `?a=b&c=d` tail.
-fn query_value(tail: &str, name: &str) -> Option<String> {
-    let query = tail.split_once('?')?.1.split('#').next().unwrap_or("");
-    query.split('&').find_map(|pair| {
-        let (key, value) = pair.split_once('=')?;
-        (key == name).then(|| value.to_string())
-    })
 }
 
 /// A file name that says what the video is called without saying it in path syntax.
@@ -244,9 +251,26 @@ mod tests {
             "https://www.bilibili.com/video/",
             "https://www.bilibili.com/video/xx123",
             "https://example.com/video/BV1GJ411x7h7",
+            // Not bilibili, whatever the text of the address says.
+            "https://evil.test/?x=bilibili.com/video/BV1GJ411x7h7",
+            "https://evil.test/video/BV1GJ411x7h7#bilibili.com/video/",
+            "https://bilibili.com.evil.test/video/BV1GJ411x7h7",
+            "https://notbilibili.com/video/BV1GJ411x7h7",
+            "https://bilibili.com@evil.test/video/BV1GJ411x7h7",
+            // Nor is it anything but a web address.
+            "ftp://www.bilibili.com/video/BV1GJ411x7h7",
+            "file:///video/BV1GJ411x7h7",
+            // An id is letters and digits; anything else is not one.
+            "https://www.bilibili.com/video/BV1GJ411x7h7%20",
+            "https://www.bilibili.com/video/..%2FBV1GJ411x7h7",
         ] {
             assert!(parse(url).is_none(), "should not parse: {url}");
         }
+        // The host itself, without a subdomain, is bilibili too.
+        assert_eq!(
+            parse("http://bilibili.com/video/BV1GJ411x7h7?p=2"),
+            Some(("BV1GJ411x7h7".to_string(), None, Some(2)))
+        );
     }
 
     #[test]

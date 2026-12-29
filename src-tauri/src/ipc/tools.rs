@@ -687,11 +687,75 @@ pub async fn proxy_state(
     }))
 }
 
+/// How many lines one page may add to the log in a second, and how long one may be.
+///
+/// The injected script reports through here and the command is reachable by anything a page
+/// runs, so without a limit a page could write megabytes an hour into `mix.log` and the
+/// console - and every line is flushed to disk as it is written.
+const LOG_LINES_PER_SECOND: u32 = 10;
+const LOG_LINE_CHARS: usize = 400;
+
+/// One page's share of the log for the current second.
+#[derive(Default)]
+struct LogShare {
+    second: u64,
+    used: u32,
+    dropped: u32,
+}
+
+impl LogShare {
+    /// Whether a line may be written now, and how many were dropped since the last one.
+    fn admit(&mut self, second: u64) -> (bool, u32) {
+        if second != self.second {
+            let dropped = std::mem::take(&mut self.dropped);
+            self.second = second;
+            // This line, and the summary of what was dropped if there is one.
+            self.used = 1 + u32::from(dropped > 0);
+            return (true, dropped);
+        }
+        if self.used >= LOG_LINES_PER_SECOND {
+            self.dropped += 1;
+            return (false, 0);
+        }
+        self.used += 1;
+        (true, 0)
+    }
+}
+
+static LOG_SHARES: OnceLock<Mutex<HashMap<String, LogShare>>> = OnceLock::new();
+
 /// Restarts Mix: this process leaves, and a detached command starts the next one.
 /// The chrome ui has no console we can read, so it reports through here.
 #[tauri::command]
-pub async fn ui_log(message: String) -> Result<(), AppError> {
-    crate::logging::info(&format!("ui: {message}"));
+pub async fn ui_log(webview: tauri::Webview, message: String) -> Result<(), AppError> {
+    let line: String = message.chars().take(LOG_LINE_CHARS).collect();
+    // The app's own pages report what the reader did and are taken at their word; a site
+    // gets a share of the log and nothing more.
+    if !trusted(&webview) {
+        let second = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_secs())
+            .unwrap_or(0);
+        let shares = LOG_SHARES.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut shares = shares.lock();
+        if shares.len() > 512 {
+            shares.retain(|_, share| share.second + 60 >= second);
+        }
+        let (allowed, dropped) = shares
+            .entry(webview.label().to_string())
+            .or_default()
+            .admit(second);
+        if !allowed {
+            return Ok(());
+        }
+        if dropped > 0 {
+            crate::logging::info(&format!(
+                "ui: {dropped} line(s) dropped from {}",
+                webview.label()
+            ));
+        }
+    }
+    crate::logging::info(&format!("ui: {line}"));
     Ok(())
 }
 
@@ -1144,69 +1208,222 @@ pub async fn clipboard_write(webview: tauri::Webview, text: String) -> Result<()
         .map_err(|err| AppError::new("clipboard", err.to_string()))
 }
 
-/// The page-side entry point for super drag and gestures.
+/// The address the backend has for a tab: where the page's own requests come from.
+fn tab_url(state: &AppState, label: &str) -> String {
+    state
+        .try_read_core(window_of_tab(label))
+        .and_then(|core| {
+            core.tabs
+                .iter()
+                .find(|tab| tab.id == label)
+                .map(|tab| tab.url.clone())
+        })
+        .unwrap_or_default()
+}
+
+/// Whether two addresses are on the same scheme, host and port.
+fn same_origin(a: &str, b: &str) -> bool {
+    match (tauri::Url::parse(a), tauri::Url::parse(b)) {
+        (Ok(a), Ok(b)) => {
+            a.scheme() == b.scheme()
+                && a.host_str().map(str::to_ascii_lowercase)
+                    == b.host_str().map(str::to_ascii_lowercase)
+                && a.port_or_known_default() == b.port_or_known_default()
+        }
+        _ => false,
+    }
+}
+
+/// Whether a page may have this address fetched for it.
+///
+/// The fetch comes from this process, which sits inside the reader's network, and carries the
+/// tab's cookies for the address. A public address is one the page could have asked for
+/// itself; anything else - a private address, or a public name that resolves to one - only
+/// when the tab is already on that host, where the page can read whatever it likes anyway.
+/// The lookup runs off the async worker because it is a name resolution.
+async fn fetchable_from(tab_url: &str, target: &str) -> bool {
+    if same_origin(tab_url, target) {
+        return true;
+    }
+    let target = target.to_string();
+    tauri::async_runtime::spawn_blocking(move || crate::net::is_public_web(&target))
+        .await
+        .unwrap_or(false)
+}
+
+/// `save_url` for a caller that is a page: nothing comes back that says where the reader's
+/// files are or what the server answered.
+async fn save_for_page(
+    app: AppHandle,
+    state: &AppState,
+    url: String,
+    file_name: Option<String>,
+    tab: String,
+) -> Result<String, AppError> {
+    match save_url(app, state, url, file_name, Some(tab.clone())).await {
+        Ok(path) => Ok(std::path::Path::new(&path)
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default()),
+        Err(error) => {
+            crate::logging::info(&format!("save for {tab} refused: {}", error.message));
+            Err(AppError::new("net", "the file could not be saved"))
+        }
+    }
+}
+
+/// What a page says a person dragged. What it means is not part of it.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Dragged {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    link_text: String,
+}
+
+/// The page-side entry point for super drag.
+///
+/// The page reports the direction a person dragged in and what was dragged - never an
+/// action: what that direction means is decided here, from the settings, so no map in the
+/// page picks it and a tab opened before the settings changed does not keep an old answer.
+/// The report carries a proof for exactly this direction and these values (`gesture.rs`),
+/// which only the injected script can make and only for a drag a person really made.
 #[tauri::command]
 pub async fn drag_action(
     app: AppHandle,
     webview: tauri::Webview,
     state: State<'_, AppState>,
-    kind: String,
-    url: Option<String>,
-    text: Option<String>,
-    background: Option<bool>,
+    direction: String,
+    dragged: Dragged,
+    proof: Option<crate::gesture::Proof>,
 ) -> Result<(), AppError> {
     let label = webview.label().to_string();
     let window_label = window_of_tab(&label).to_string();
     if window_label == label {
         return Err(AppError::new("untrusted", "super drag comes from a page"));
     }
+    let Dragged {
+        url,
+        text,
+        link_text,
+    } = dragged;
+    let bind = format!("{direction}\n{url}\n{text}\n{link_text}");
+    if !proved(&webview, proof.as_ref(), "drag_action", &bind) {
+        return Err(unproved(&webview, "drag_action"));
+    }
+    use crate::tabs::Drag;
+    let action = crate::tabs::resolve_drag(&state.settings.read().drag_map, &direction);
+    // What was dragged is a page's to say; how much of it the browser acts on is not. The
+    // proof covers the whole of it, so cutting it here does not change what was asked for.
+    let url: String = url.chars().take(8192).collect();
+    let text: String = text.chars().take(2000).collect();
+    let link_text: String = link_text.chars().take(2000).collect();
+    let page_url = tab_url(&state, &label);
     let web_url = |value: &str| value.starts_with("http://") || value.starts_with("https://");
-    match kind.as_str() {
-        "open" => {
-            let Some(url) = url.filter(|value| web_url(value)) else {
-                return Ok(());
-            };
-            let window = app
-                .get_window(&window_label)
-                .ok_or_else(|| AppError::new("no_window", window_label.clone()))?;
-            tab_new(
-                app,
-                window,
+    let first = |values: &[&str]| {
+        values
+            .iter()
+            .copied()
+            .find(|value| !value.is_empty())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let copy = |value: String| -> Result<(), AppError> {
+        if value.is_empty() {
+            return Ok(());
+        }
+        let mut board =
+            arboard::Clipboard::new().map_err(|err| AppError::new("clipboard", err.to_string()))?;
+        board
+            .set_text(value)
+            .map_err(|err| AppError::new("clipboard", err.to_string()))
+    };
+
+    async fn search(
+        app: &AppHandle,
+        window_label: &str,
+        state: State<'_, AppState>,
+        query: String,
+    ) -> Result<(), AppError> {
+        if query.trim().is_empty() {
+            return Ok(());
+        }
+        let window = app
+            .get_window(window_label)
+            .ok_or_else(|| AppError::new("no_window", window_label.to_string()))?;
+        search_new_tab(app.clone(), window, state, query).await
+    }
+
+    match action {
+        // Nothing to do, or a search in the page's own document, which the page does itself.
+        Drag::Nothing | Drag::FindNext | Drag::FindPrev => {}
+        Drag::Search => {
+            search(
+                &app,
+                &window_label,
                 state,
-                Some(url),
-                None,
-                Some(background.unwrap_or(false)),
+                first(&[&text, &link_text, &url]),
             )
             .await?;
         }
-        "search" => {
-            let text = text.unwrap_or_default();
-            if text.trim().is_empty() {
+        Drag::SearchInSite => {
+            let query = first(&[&text, &link_text]);
+            let host = tauri::Url::parse(&page_url)
+                .ok()
+                .and_then(|url| {
+                    url.host_str()
+                        .map(|host| host.trim_start_matches("www.").to_string())
+                })
+                .unwrap_or_default();
+            if host.is_empty() {
                 return Ok(());
             }
-            let window = app
-                .get_window(&window_label)
-                .ok_or_else(|| AppError::new("no_window", window_label.clone()))?;
-            search_new_tab(app, window, state, text).await?;
+            search(&app, &window_label, state, format!("{query} site:{host}")).await?;
         }
-        "copy" => {
-            let text = text.unwrap_or_default();
-            if text.is_empty() {
+        Drag::Copy => copy(first(&[&text, &url, &link_text]))?,
+        Drag::CopyLinkText => copy(link_text)?,
+        Drag::CopyLinkBoth => {
+            if !url.is_empty() {
+                copy(if link_text.is_empty() {
+                    url
+                } else {
+                    format!("{link_text}\n{url}")
+                })?;
+            }
+        }
+        Drag::CopySelAndUrl => {
+            let picked = first(&[&text, &link_text]);
+            copy(if picked.is_empty() {
+                page_url
+            } else {
+                format!("{picked}\n{page_url}")
+            })?;
+        }
+        Drag::Save => {
+            if !web_url(&url) {
                 return Ok(());
             }
-            let mut board = arboard::Clipboard::new()
-                .map_err(|err| AppError::new("clipboard", err.to_string()))?;
-            board
-                .set_text(text)
-                .map_err(|err| AppError::new("clipboard", err.to_string()))?;
+            if !fetchable_from(&page_url, &url).await {
+                return Err(AppError::new(
+                    "bad_url",
+                    "that address is not on the public web and is not this page's own",
+                ));
+            }
+            let _ = save_for_page(app, &state, url, None, label).await?;
         }
-        "save" => {
-            let Some(url) = url.filter(|value| web_url(value)) else {
-                return Ok(());
-            };
-            let _ = save_url(app, &state, url, None, Some(label)).await?;
+        Drag::Open { background } => {
+            if web_url(&url) {
+                let window = app
+                    .get_window(&window_label)
+                    .ok_or_else(|| AppError::new("no_window", window_label.clone()))?;
+                tab_new(app, window, state, Some(url), None, Some(background)).await?;
+            } else {
+                search(&app, &window_label, state, text).await?;
+            }
         }
-        other => return Err(AppError::new("bad_action", other)),
     }
     Ok(())
 }
@@ -1227,19 +1444,17 @@ pub async fn bili_download(
     app: AppHandle,
     webview: tauri::Webview,
     state: State<'_, AppState>,
+    proof: Option<crate::gesture::Proof>,
 ) -> Result<String, AppError> {
     let label = webview.label().to_string();
     // The page's own address, not one the caller names: a page must not be able to ask for
     // a download from a video it is not the one showing.
-    let page_url = state
-        .try_read_core(window_of_tab(&label))
-        .and_then(|core| {
-            core.tabs
-                .iter()
-                .find(|tab| tab.id == label)
-                .map(|tab| tab.url.clone())
-        })
-        .unwrap_or_default();
+    let page_url = tab_url(&state, &label);
+    // And only when a person pressed the save button: the injected script signs that click.
+    // Without it a page could start a download - and keep starting one - every time it loads.
+    if !proved(&webview, proof.as_ref(), "bili_download", "save") {
+        return Err(unproved(&webview, "bili_download"));
+    }
     let (bvid, aid, wanted_part) = crate::bili::parse(&page_url)
         .ok_or_else(|| AppError::new("bad_url", "this page is not a bilibili video"))?;
 
@@ -1345,6 +1560,19 @@ pub async fn bili_download(
     );
     let answer = ask(play).await?;
     let picked = crate::bili::pick(&answer).map_err(|err| AppError::new("bili", err))?;
+    // The download engine streams straight to disk and has no limit of its own, so the size
+    // the site declares is checked here. A page cannot name a file - the address comes from
+    // the site's own answer - but a long video is still a lot of disk for one click.
+    const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+    if picked.size > LIMIT {
+        return Err(AppError::new(
+            "too_big",
+            format!(
+                "this video is larger than {} GB",
+                LIMIT / (1024 * 1024 * 1024)
+            ),
+        ));
+    }
 
     // Built before the call so it can be borrowed: `file_name` takes a reference because it
     // only reads the title.
@@ -1366,7 +1594,11 @@ pub async fn bili_download(
         picked.size,
         target.display()
     ));
-    Ok(target.display().to_string())
+    // The page is told the file's name, not where the reader's downloads folder is.
+    Ok(target
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default())
 }
 
 /// Saves the file a video is playing from, at the address it is playing from.
@@ -1385,12 +1617,30 @@ pub async fn video_download(
     state: State<'_, AppState>,
     url: String,
     file_name: Option<String>,
+    proof: Option<crate::gesture::Proof>,
 ) -> Result<String, AppError> {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(AppError::new("bad_url", "only http(s) media can be saved"));
     }
     let label = webview.label().to_string();
-    save_url(app, &state, url, file_name, Some(label)).await
+    if trusted(&webview) {
+        return save_url(app, &state, url, file_name, Some(label)).await;
+    }
+    // The address is fetched by this process, with the tab's cookies for it, and the file
+    // lands on the reader's disk. Both follow a person pressing save on the video bar: the
+    // injected script signs that click for this address, and a page that calls this itself -
+    // or swaps the address in a signed request - gets nothing. What may be fetched is
+    // limited as well: the public web, or the page's own host.
+    if !proved(&webview, proof.as_ref(), "video_download", &url) {
+        return Err(unproved(&webview, "video_download"));
+    }
+    if !fetchable_from(&tab_url(&state, &label), &url).await {
+        return Err(AppError::new(
+            "bad_url",
+            "that address is not on the public web and is not this page's own",
+        ));
+    }
+    save_for_page(app, &state, url, file_name, label).await
 }
 #[tauri::command]
 pub async fn download_url(
@@ -1911,6 +2161,36 @@ mod tests {
         assert!(!windows.contains("\"/c\""), "{windows}");
         // The other platforms hand the path to the opener as an argument of its own.
         assert!(body.contains(".arg(path)"), "{body}");
+    }
+
+    #[test]
+    fn a_page_gets_a_share_of_the_log_and_no_more() {
+        let mut share = LogShare::default();
+        for _ in 0..LOG_LINES_PER_SECOND {
+            assert_eq!(share.admit(100), (true, 0));
+        }
+        assert_eq!(share.admit(100), (false, 0));
+        assert_eq!(share.admit(100), (false, 0));
+        // The next second starts over, and says how many lines were dropped.
+        assert_eq!(share.admit(101), (true, 2));
+        assert_eq!(share.admit(101), (true, 0));
+        // A second that was skipped counts as a fresh one, with nothing to report.
+        assert_eq!(share.admit(103), (true, 0));
+    }
+
+    #[test]
+    fn only_the_same_site_counts_as_a_pages_own() {
+        assert!(same_origin("https://a.test/x", "https://a.test/y"));
+        assert!(same_origin("https://A.test/x", "https://a.test/y"));
+        assert!(same_origin("https://a.test:443/x", "https://a.test/y"));
+        assert!(!same_origin("https://a.test/x", "http://a.test/y"));
+        assert!(!same_origin("https://a.test/x", "https://b.test/y"));
+        assert!(!same_origin("https://a.test/x", "https://a.test:8443/y"));
+        assert!(!same_origin(
+            "https://a.test.evil.test/x",
+            "https://a.test/y"
+        ));
+        assert!(!same_origin("not a url", "https://a.test/y"));
     }
 
     #[test]

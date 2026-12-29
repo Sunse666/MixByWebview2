@@ -436,6 +436,60 @@ pub fn default_drag() -> std::collections::BTreeMap<String, String> {
         .collect()
 }
 
+/// What a drag does, once the settings have had their say.
+///
+/// The names are the ones the settings page offers. `FindNext` and `FindPrev` are done by
+/// the page itself - they are a search in the page's own document - so the backend has
+/// nothing to do for them; they are here because the settings name them and the decision
+/// is made in one place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drag {
+    Nothing,
+    FindNext,
+    FindPrev,
+    Search,
+    SearchInSite,
+    Copy,
+    CopyLinkText,
+    CopyLinkBoth,
+    CopySelAndUrl,
+    Save,
+    Open { background: bool },
+}
+
+/// What dragging in `direction` does.
+///
+/// The page reports the direction a person dragged in and what was dragged, never an
+/// action: this is what turns the direction into one, so a map in the page cannot pick what
+/// a drag does, and a tab opened before the settings changed does not keep an old answer.
+pub fn resolve_drag(
+    drag_map: &std::collections::BTreeMap<String, String>,
+    direction: &str,
+) -> Drag {
+    let fallback;
+    let map = if drag_map.is_empty() {
+        fallback = default_drag();
+        &fallback
+    } else {
+        drag_map
+    };
+    match map.get(direction).map(String::as_str).unwrap_or("none") {
+        "search" => Drag::Search,
+        "search_in_site" => Drag::SearchInSite,
+        "copy" => Drag::Copy,
+        "copy_link_text" => Drag::CopyLinkText,
+        "copy_link_both" => Drag::CopyLinkBoth,
+        "copy_sel_and_url" => Drag::CopySelAndUrl,
+        "save" => Drag::Save,
+        "open" => Drag::Open { background: false },
+        "open_background" => Drag::Open { background: true },
+        "find_next" => Drag::FindNext,
+        "find_prev" => Drag::FindPrev,
+        // "none", a direction nobody mapped, and a name that is not an action.
+        _ => Drag::Nothing,
+    }
+}
+
 const SHORTCUT_FORWARDER: &str = include_str!("injected/forwarder.js");
 const PROOF_JS: &str = include_str!("injected/proof.js");
 
@@ -902,10 +956,104 @@ pub(crate) fn insertion_point(
 #[cfg(test)]
 mod tests {
     use super::{
-        bound_combos_json, foreign_scheme, insertion_point, page_words, proxy_label, resolve_input,
-        scheme_allowed, shortcut_forwarder, Tab, SHORTCUT_FORWARDER,
+        bound_combos_json, foreign_scheme, insertion_point, page_words, proxy_label, resolve_drag,
+        resolve_input, scheme_allowed, shortcut_forwarder, Drag, Tab, SHORTCUT_FORWARDER,
     };
     use crate::ipc::TabGroup;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn what_a_page_may_ask_for_is_signed_by_the_forwarder() {
+        // These act on the reader's window, clipboard or disk, so the injected script sends
+        // each of them with a proof and the backend refuses it otherwise. A call site that
+        // went back to a bare `invoke` would open the command to every page again.
+        let script = shortcut_forwarder();
+        // Whitespace is dropped so that a call written across lines still counts.
+        let tight: String = script.split_whitespace().collect();
+        for command in [
+            "video_download",
+            "bili_download",
+            "drag_action",
+            "context_menu",
+            "page_fullscreen",
+            "bar_reveal",
+        ] {
+            assert!(
+                tight.contains(&format!("__mixSend(\"{command}\""))
+                    || tight.contains(&format!("__mixSend('{command}'")),
+                "{command} must be sent with a proof"
+            );
+        }
+        for command in ["video_download", "bili_download", "drag_action"] {
+            assert!(
+                !tight.contains(&format!("invoke(\"{command}\""))
+                    && !tight.contains(&format!("invoke('{command}'")),
+                "{command} must not be sent without a proof"
+            );
+        }
+        // The fullscreen report reads the engine's own getter on the document this script
+        // started with; a property a page can redefine would let it hide the address bar.
+        let block = script
+            .split_once("// Fullscreen video.")
+            .and_then(|(_, rest)| rest.split_once("// Picture-in-picture."))
+            .expect("the fullscreen block is in the script")
+            .0;
+        assert!(block.contains("elementOf.call(realDocument)"), "{block}");
+        assert!(!block.contains("document.fullscreenElement"), "{block}");
+    }
+
+    #[test]
+    fn a_drag_direction_means_what_the_settings_say() {
+        let empty = BTreeMap::new();
+        assert_eq!(resolve_drag(&empty, "L"), Drag::Open { background: false });
+        assert_eq!(resolve_drag(&empty, "R"), Drag::Search);
+        assert_eq!(resolve_drag(&empty, "U"), Drag::Copy);
+        assert_eq!(resolve_drag(&empty, "D"), Drag::Save);
+        // A direction nobody mapped does nothing.
+        assert_eq!(resolve_drag(&empty, "X"), Drag::Nothing);
+
+        let custom = BTreeMap::from([
+            ("L".to_string(), "open_background".to_string()),
+            ("R".to_string(), "search_in_site".to_string()),
+            ("U".to_string(), "copy_link_both".to_string()),
+            ("D".to_string(), "find_next".to_string()),
+        ]);
+        assert_eq!(resolve_drag(&custom, "L"), Drag::Open { background: true });
+        assert_eq!(resolve_drag(&custom, "R"), Drag::SearchInSite);
+        assert_eq!(resolve_drag(&custom, "U"), Drag::CopyLinkBoth);
+        // Finding text is the page's own business; the backend has nothing to do for it.
+        assert_eq!(resolve_drag(&custom, "D"), Drag::FindNext);
+
+        // Every name the settings page offers is known here, and none of them is a name
+        // this function does not recognise.
+        for action in [
+            "open",
+            "open_background",
+            "copy",
+            "copy_link_text",
+            "copy_link_both",
+            "search",
+            "search_in_site",
+            "copy_sel_and_url",
+            "find_next",
+            "find_prev",
+            "save",
+        ] {
+            assert_ne!(
+                resolve_drag(&map_of(action), "L"),
+                Drag::Nothing,
+                "{action} must not be nothing"
+            );
+        }
+        assert_eq!(resolve_drag(&map_of("none"), "L"), Drag::Nothing);
+
+        // A name that is not an action does nothing either.
+        assert_eq!(resolve_drag(&map_of("quit"), "L"), Drag::Nothing);
+    }
+
+    fn map_of(action: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([("L".to_string(), action.to_string())])
+    }
 
     /// A tab with nothing but an id: the only field the placement question looks at.
     fn tab(id: &str) -> Tab {

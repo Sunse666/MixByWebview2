@@ -989,7 +989,10 @@ fn bili_test(app: &tauri::AppHandle) {
                 return;
             };
             let state = target.state::<AppState>();
-            let call = crate::ipc::bili_download(target.clone(), webview, state);
+            // The proof stands in for the click on the video bar's save button, which is
+            // what the injected script signs before it sends this.
+            let proof = crate::gesture::minted("bili_download", "save");
+            let call = crate::ipc::bili_download(target.clone(), webview, state, Some(proof));
             match tauri::async_runtime::block_on(call) {
                 Ok(path) => crate::logging::info(&format!("debug bili: {path}")),
                 Err(err) => crate::logging::warn(&format!("debug bili failed: {}", err.message)),

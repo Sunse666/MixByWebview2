@@ -766,17 +766,42 @@
 
 // Fullscreen video.
 (function () {
-  var report = function (on) {
-    window.__TAURI_INTERNALS__.invoke("page_fullscreen", { on: on }).catch(function () {});
+  // The engine's own answer, read through the getter it was defined with and on the document
+  // this script started with. A page that redefines the `fullscreenElement` property - or
+  // `document` itself - cannot make this report a fullscreen that is not there, which is what
+  // the browser relies on when it hides its own strip for one.
+  var realDocument = document;
+  var getter = function (name) {
+    var descriptor = Object.getOwnPropertyDescriptor(Document.prototype, name);
+    return descriptor && descriptor.get ? descriptor.get : null;
+  };
+  var elementOf = getter("fullscreenElement") || getter("webkitFullscreenElement");
+  var visible = getter("visibilityState");
+
+  var report = function () {
+    var on = Boolean(elementOf && elementOf.call(realDocument));
+    // Taking the strip away needs a signature; giving it back needs nothing.
+    if (on) {
+      __mixSend("page_fullscreen", { on: true }, "on");
+    } else {
+      window.__TAURI_INTERNALS__.invoke("page_fullscreen", { on: false }).catch(function () {});
+    }
   };
 
-  document.addEventListener("fullscreenchange", function () {
-    report(Boolean(document.fullscreenElement));
+  // Only the engine announces a change of fullscreen; a page that fires the event itself is
+  // showing its own menu, or trying to make the browser hide its address bar.
+  document.addEventListener("fullscreenchange", function (event) {
+    if (event.isTrusted) report();
   });
-
-  document.addEventListener("webkitfullscreenchange", function () {
-    report(Boolean(document.webkitFullscreenElement));
+  document.addEventListener("webkitfullscreenchange", function (event) {
+    if (event.isTrusted) report();
   });
+  // The tab is on screen again. The mark belongs to the tab that is showing, so the browser
+  // has just dropped it and wants to know whether this page is still fullscreen.
+  document.addEventListener("visibilitychange", function () {
+    if (!visible || visible.call(realDocument) === "visible") report();
+  });
+  window.addEventListener("mix-fullscreen-query", report);
 })();
 
 // Picture-in-picture.
@@ -787,7 +812,8 @@
 (function () {
   var tauri = window.__TAURI_INTERNALS__;
   if (!tauri || !tauri.invoke) return;
-  var send = function () {
+  var send = function (event) {
+    if (event && !event.isTrusted) return;
     tauri.invoke("video_pip", {}).catch(function () {});
   };
   document.addEventListener("enterpictureinpicture", send);
@@ -1192,7 +1218,9 @@
     }
     var name = (src.split("/").pop() || "video").split("?")[0];
     notify(word("saving", "Saving {name}\u2026").replace("{name}", name));
-    tauri.invoke("video_download", { url: src, fileName: name }).then(
+    // Signed for this address: the backend fetches it from the browser's own process, with
+    // this tab's cookies, so it has to be the one the person pressed save on.
+    __mixSend("video_download", { url: src, fileName: name }, src).then(
       function () {
         notify(word("saved", "Saved to the downloads folder."));
       },
@@ -1218,7 +1246,7 @@
   /// showing.
   var saveBili = function () {
     notify(word("working", "Working out the address\u2026"));
-    tauri.invoke("bili_download", {}).then(
+    __mixSend("bili_download", {}, "save").then(
       function (target) {
         notify(word("downloading", "Downloading to {target}\u2026").replace("{target}", target || word("downloadsFolder", "the downloads folder")));
       },
@@ -1694,8 +1722,14 @@
     return false;
   };
 
-  var report = function (payload) {
+  var report = function (payload, signed) {
     if (!window.__TAURI_INTERNALS__ || !window.__TAURI_INTERNALS__.invoke) return;
+    // Opening the menu builds an overlay webview and offers what the page says was under
+    // the pointer, so it follows a real right click; closing it again needs nothing.
+    if (signed) {
+      __mixSend("context_menu", { request: payload }, "open");
+      return;
+    }
     window.__TAURI_INTERNALS__.invoke("context_menu", { request: payload }).catch(function () {});
   };
 
@@ -1746,7 +1780,7 @@
       selection: selection ? selection.slice(0, 200) : null,
       editable: !!(event.target.isContentEditable || /^(input|textarea)$/i.test(event.target.tagName || "")),
       scripts: scriptMenuCommands()
-    });
+    }, true);
   }, true);
 
   var menuShownAt = 0;
@@ -2025,22 +2059,29 @@
     }, 2200);
   }
 
-  function invoke(command, args) {
-    if (!window.__TAURI_INTERNALS__ || !window.__TAURI_INTERNALS__.invoke) {
+  // What a person dragged and which way, never what it means: `tabs::resolve_drag` decides
+  // that from the settings, and the backend refuses a report that is not signed for exactly
+  // these four values.
+  function report(dir, item) {
+    var dragged = { url: item.url || '', text: item.text || '', linkText: item.linkText || '' };
+    var args = { direction: dir, dragged: dragged };
+    var pending = __mixSend(
+      'drag_action',
+      args,
+      dir + '\n' + dragged.url + '\n' + dragged.text + '\n' + dragged.linkText
+    );
+    if (!pending) {
       toast(word('dragNoBridge', 'super drag: no bridge'));
       return;
     }
-    var pending = window.__TAURI_INTERNALS__.invoke(command, args);
-    if (pending && pending.catch) {
-      pending.catch(function (error) {
-        toast(word('dragFailed', 'super drag failed: {command}').replace('{command}', command));
-        if (window.__TAURI_INTERNALS__.invoke) {
-          window.__TAURI_INTERNALS__.invoke('ui_log', {
-            message: 'super drag failed: ' + command + ' -> ' + String(error),
-          }).catch(function () {});
-        }
-      });
-    }
+    pending.catch(function (error) {
+      toast(word('dragFailed', 'super drag failed: {command}').replace('{command}', 'drag_action'));
+      if (window.__TAURI_INTERNALS__.invoke) {
+        window.__TAURI_INTERNALS__.invoke('ui_log', {
+          message: 'super drag failed: drag_action -> ' + String(error),
+        }).catch(function () {});
+      }
+    });
   }
 
   function linkOf(node) {
@@ -2157,7 +2198,8 @@
   }
 
   window.addEventListener('pointerdown', function (event) {
-    if (event.button !== 0) return;
+    // A drag is a person's: a page that fires its own pointerdown cannot start one.
+    if (!event.isTrusted || event.button !== 0) return;
     var source = sourceFromEvent(event);
     if (!source) return;
     drag = {
@@ -2202,7 +2244,7 @@
   }, true);
 
   function finish(event) {
-    if (!drag) return;
+    if (!drag || !event.isTrusted) return;
     var item = drag;
     drag = null;
     hideBadge();
@@ -2230,32 +2272,9 @@
     var url = item.url;
     var linkText = item.linkText || '';
 
-    if (action === 'search') {
-      invoke('drag_action', { kind: 'search', text: text || linkText || url || '' });
-      return;
-    }
-    if (action === 'copy') {
-      var value = text || url || linkText;
-      if (value) invoke('drag_action', { kind: 'copy', text: value });
-      return;
-    }
-    if (action === 'copy_link_text') {
-      if (linkText) invoke('drag_action', { kind: 'copy', text: linkText });
-      return;
-    }
-    if (action === 'copy_link_both') {
-      if (url) invoke('drag_action', { kind: 'copy', text: (linkText ? linkText + '\n' : '') + url });
-      return;
-    }
-    if (action === 'copy_sel_and_url') {
-      var picked = text || linkText;
-      if (picked) {
-        invoke('drag_action', { kind: 'copy', text: picked + '\n' + location.href });
-      } else {
-        invoke('drag_action', { kind: 'copy', text: location.href });
-      }
-      return;
-    }
+    // Finding text is a search in this document, so it stays here. Everything else is the
+    // backend's to do, and it is told which way the drag went, not what the page thinks that
+    // means.
     if (action === 'find_next' || action === 'find_prev') {
       var needle = text || linkText;
       if (!needle) return;
@@ -2264,24 +2283,7 @@
       } catch (error) {}
       return;
     }
-    if (action === 'search_in_site') {
-      var query = text || linkText;
-      if (!query) return;
-      var host = location.hostname.replace(/^www\./, '');
-      invoke('drag_action', { kind: 'search', text: query + ' site:' + host });
-      return;
-    }
-    if (action === 'save') {
-      if (url) invoke('drag_action', { kind: 'save', url: url });
-      return;
-    }
-    if (action === 'open_background') {
-      if (url) invoke('drag_action', { kind: 'open', url: url, background: true });
-      else if (text) invoke('drag_action', { kind: 'search', text: text });
-      return;
-    }
-    if (url) invoke('drag_action', { kind: 'open', url: url });
-    else if (text) invoke('drag_action', { kind: 'search', text: text });
+    report(dir, item);
   }
 
   window.addEventListener('pointerup', finish, true);
@@ -2388,13 +2390,17 @@
     // that answer is worth a message.
     var wasInside = false;
     document.addEventListener("mousemove", function (event) {
+      // Only the pointer really crossing brings the bar out; a page that fires its own
+      // mousemove would be covering itself with the browser's own ui on request.
+      if (!event.isTrusted) return;
       var inside = event.clientX <= Number(cfg.revealEdge);
       if (inside === wasInside) return;
       wasInside = inside;
-      send("bar_reveal", {
-        inside: inside,
-        delay: Number(cfg.revealDelay) || 0
-      }).catch(function () {});
+      if (inside) {
+        __mixSend("bar_reveal", { inside: true, delay: Number(cfg.revealDelay) || 0 }, "inside");
+      } else {
+        send("bar_reveal", { inside: false, delay: 0 }).catch(function () {});
+      }
     }, { passive: true });
     // Leaving the window entirely is also leaving the edge.
     window.addEventListener("mouseout", function (event) {

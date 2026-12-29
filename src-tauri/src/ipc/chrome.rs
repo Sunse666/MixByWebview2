@@ -102,12 +102,19 @@ pub async fn context_menu(
     window: tauri::Window,
     state: State<'_, AppState>,
     request: MenuRequest,
+    proof: Option<crate::gesture::Proof>,
 ) -> Result<(), AppError> {
     if request.dismiss.unwrap_or(false) {
         crate::overlay::close(&app, window.label());
         return Ok(());
     }
-
+    // Opening the menu builds an overlay webview, and what the menu offers is decided by
+    // what the page says was under the pointer. Both are a person's right click: the
+    // injected script signs one, and a page that calls this itself gets nothing. Closing
+    // the menu again, above, needs no proof.
+    if !proved(&webview, proof.as_ref(), "context_menu", "open") {
+        return Err(unproved(&webview, "context_menu"));
+    }
     let context = MenuContext {
         link: request.link.filter(|value| !value.is_empty()),
         image: request.image.filter(|value| !value.is_empty()),
@@ -235,7 +242,7 @@ pub async fn permission_request(
         });
     }
 
-    let id = crate::permissions::open_prompt(&app, window.label(), &key);
+    let id = crate::permissions::open_prompt(&app, window.label(), &key, webview.label());
     let win = window_of(&window);
     let (width, _) = crate::window::logical_size(&win)?;
     let (prompt_w, prompt_h) = crate::overlay::initial_size("permission");
@@ -282,9 +289,16 @@ pub async fn permission_reply(
 }
 
 /// The page asks again until the prompt is answered; null means "not yet".
+///
+/// The answer is the caller's own: a prompt id is a number, and any page could otherwise
+/// collect the answer to a question another site asked - and, by collecting it, decide it.
 #[tauri::command]
-pub async fn permission_poll(app: AppHandle, id: u64) -> Result<Option<bool>, AppError> {
-    Ok(crate::permissions::poll(&app, id))
+pub async fn permission_poll(
+    app: AppHandle,
+    webview: tauri::Webview,
+    id: u64,
+) -> Result<Option<bool>, AppError> {
+    Ok(crate::permissions::poll(&app, id, webview.label()))
 }
 
 /// What this browser has been told to allow, so it can be looked at and undone.
@@ -318,17 +332,26 @@ pub async fn permission_forget(
 #[tauri::command]
 pub async fn bar_reveal(
     app: AppHandle,
-    _webview: tauri::Webview,
+    webview: tauri::Webview,
     window: tauri::Window,
     inside: bool,
     delay: u32,
+    proof: Option<crate::gesture::Proof>,
 ) -> Result<(), AppError> {
+    // Bringing the bar out is the pointer crossing the window's left edge, which only a
+    // real mousemove can report; the injected script signs that crossing. Hiding it again
+    // needs nothing. Without this a page could cover itself with the browser's own bar at a
+    // moment of its choosing, which is the one thing the bar being the strip's business
+    // was meant to prevent.
+    if inside && !proved(&webview, proof.as_ref(), "bar_reveal", "inside") {
+        return Err(unproved(&webview, "bar_reveal"));
+    }
     let _ = app.emit_to(
         window.label(),
         "bar:reveal",
         serde_json::json!({
             "inside": inside,
-            "delay": delay,
+            "delay": delay.min(5000),
         }),
     );
     Ok(())
@@ -418,14 +441,27 @@ pub async fn page_fullscreen(
     webview: tauri::Webview,
     state: State<'_, AppState>,
     on: bool,
+    proof: Option<crate::gesture::Proof>,
 ) -> Result<(), AppError> {
-    let owner = window_of_tab(webview.label()).to_string();
+    // Hiding the strip takes the address bar off the screen, so it may only follow a real
+    // fullscreen change; showing it again needs nothing. The injected script reads the
+    // engine's own fullscreen element - not a property a page can redefine - and signs what
+    // it finds. A page that asked for this itself could take the address bar away and leave
+    // the reader with no way to see where they are.
+    if on && !proved(&webview, proof.as_ref(), "page_fullscreen", "on") {
+        return Err(unproved(&webview, "page_fullscreen"));
+    }
+    let tab = webview.label().to_string();
+    let owner = window_of_tab(&tab).to_string();
     {
         let mut set = state.windows.fullscreen.write();
+        let mut marked = state.windows.fullscreen_tab.write();
         if on {
             set.insert(owner.clone());
+            marked.insert(owner.clone(), tab);
         } else {
             set.remove(&owner);
+            marked.remove(&owner);
         }
     }
     // The strip is hidden while a page is fullscreen, so the only thing that can tell a

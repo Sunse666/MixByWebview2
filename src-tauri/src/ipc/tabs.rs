@@ -1343,6 +1343,9 @@ pub(crate) fn sync_visibility(app: &AppHandle, label: &str) {
             }
         }
     }
+    // Which tab is on screen has just been settled, so a fullscreen mark that belongs to
+    // another tab has to go with it.
+    crate::window::reconcile_page_fullscreen(app, label);
 }
 
 /// Drop the least recently used background tab once too many are alive.

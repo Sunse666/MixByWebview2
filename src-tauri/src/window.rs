@@ -870,6 +870,38 @@ pub fn relayout(app: &AppHandle, label: &str) -> Result<(), tauri::Error> {
     Ok(())
 }
 
+/// Drops a window's page-fullscreen mark when the tab it was set for is not the one on screen.
+///
+/// A page goes fullscreen in its own tab, but the mark hides the strip for the whole window,
+/// so it belongs to that tab. Switching away or closing the tab has to bring the strip back:
+/// the page that would have reported leaving fullscreen is hidden or gone. The tab that is
+/// on screen instead is asked to say whether it is fullscreen itself.
+pub fn reconcile_page_fullscreen(app: &AppHandle, label: &str) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let selected = state
+        .try_read_core(label)
+        .and_then(|core| core.selected.clone())
+        .unwrap_or_default();
+    let stale = {
+        let mut set = state.windows.fullscreen.write();
+        let mut marked = state.windows.fullscreen_tab.write();
+        if !marked.get(label).is_some_and(|tab| *tab != selected) {
+            return;
+        }
+        marked.remove(label);
+        set.remove(label)
+    };
+    if !stale {
+        return;
+    }
+    let _ = relayout(app, label);
+    if let Some(webview) = app.get_webview(&selected) {
+        let _ = webview.eval("window.dispatchEvent(new Event('mix-fullscreen-query'))");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::round_height;
