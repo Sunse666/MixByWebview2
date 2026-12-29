@@ -395,8 +395,26 @@ pub fn start_with(
             let mut written = offset;
             let mut last_report = std::time::Instant::now();
             let mut last_bytes = written;
+            let mut failed = false;
 
-            while let Ok(Some(chunk)) = response.chunk().await {
+            loop {
+                let chunk = match response.chunk().await {
+                    Ok(Some(chunk)) => chunk,
+                    // The server said the file was over.
+                    Ok(None) => break,
+                    Err(err) => {
+                        // The read loop used to be `while let Ok(Some(chunk))`, which cannot
+                        // tell the stream ending from the stream failing. A chunked answer has
+                        // no length to compare the byte count with, so a connection that dropped
+                        // half way through was called finished: a truncated file with a green
+                        // row, and no way to see it short of opening it.
+                        crate::logging::warn(&format!(
+                            "fetch {id}: transfer failed at {written} bytes: {err}"
+                        ));
+                        failed = true;
+                        break;
+                    }
+                };
                 if cancelled.load(Ordering::Relaxed) {
                     let _ = file.flush();
                     drop(file);
@@ -448,14 +466,18 @@ pub fn start_with(
             let _ = file.flush();
             drop(file);
             crate::downloads::set_progress(&app, id, written, 0);
-            // A connection that drops ends the chunk stream without an error, so the byte
-            // count is what says whether the file is whole. Calling a short file finished
-            // is how a truncated download used to look like a good one.
-            if total.map(|size| written >= size).unwrap_or(true) {
-                crate::downloads::set_state(&app, id, "finished");
-            } else {
-                crate::logging::warn(&format!("fetch {id}: stopped at {written} of {total:?}"));
-                crate::downloads::set_state(&app, id, "interrupted");
+            match ending(failed, written, total) {
+                Ending::Whole => crate::downloads::set_state(&app, id, "finished"),
+                Ending::Short => {
+                    if !failed {
+                        // A stream that ends without an error is only as good as the length the
+                        // server announced, when it announced one.
+                        crate::logging::warn(&format!(
+                            "fetch {id}: stopped at {written} of {total:?}"
+                        ));
+                    }
+                    crate::downloads::set_state(&app, id, "interrupted");
+                }
             }
             release(&path);
             active_guard.store(false, Ordering::Relaxed);
@@ -675,9 +697,89 @@ pub fn busy(id: u64) -> bool {
         .unwrap_or(false)
 }
 
+/// How a transfer that stopped reading its answer ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// The server said the file was over.
+    Whole,
+    /// The connection failed, or stopped short of the length the server announced.
+    Short,
+}
+
+/// Decides how a transfer that stopped reading ends.
+///
+/// `failed` is the stream's own error, which is the only evidence there is for a file whose
+/// length nobody said: a chunked answer has no Content-Length, so the byte count cannot tell a
+/// whole file from a connection that dropped half way through.
+fn ending(failed: bool, written: u64, total: Option<u64>) -> Ending {
+    if failed {
+        return Ending::Short;
+    }
+    match total {
+        Some(size) if written < size => Ending::Short,
+        _ => Ending::Whole,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_transfer_that_stops_is_only_whole_when_the_server_said_so() {
+        // The stream ended and the length it announced arrived.
+        assert_eq!(ending(false, 200, Some(200)), Ending::Whole);
+        // The stream ended short of the length the server announced.
+        assert_eq!(ending(false, 100, Some(200)), Ending::Short);
+        // The stream ended and nobody said how long the file is: that is how a body delimited
+        // by the connection closing is delivered, and it is whole.
+        assert_eq!(ending(false, 100, None), Ending::Whole);
+        // The stream failed. Without a length nothing else can tell a short file from a whole
+        // one, and this is the case that used to be called finished.
+        assert_eq!(ending(true, 100, None), Ending::Short);
+        // A failed stream is a failed transfer even when the count happens to match.
+        assert_eq!(ending(true, 200, Some(200)), Ending::Short);
+    }
+
+    #[test]
+    fn a_connection_that_drops_inside_a_chunked_body_is_an_error_not_the_end() {
+        // What the decision above rests on: the transport itself reports a chunked body that
+        // stopped before its final chunk, rather than ending the stream quietly.
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            // One chunk, and then the connection goes away without the zero-length chunk
+            // that ends a chunked body.
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")
+                .unwrap();
+            stream.flush().unwrap();
+        });
+
+        let url = format!("http://127.0.0.1:{port}/file.bin");
+        tauri::async_runtime::block_on(async move {
+            let client = reqwest::Client::new();
+            let mut response = client.get(&url).send().await.unwrap();
+            assert!(
+                response.content_length().is_none(),
+                "a chunked answer does not say how long the file is"
+            );
+            assert!(
+                matches!(response.chunk().await, Ok(Some(_))),
+                "the first chunk arrived"
+            );
+            // What the download loop used to read as the end of the file.
+            let next = response.chunk().await;
+            assert!(next.is_err(), "the stream failed, it did not end: {next:?}");
+            assert_eq!(ending(true, 5, None), Ending::Short);
+        });
+        server.join().unwrap();
+    }
 
     #[test]
     fn a_status_a_reader_can_act_on() {
