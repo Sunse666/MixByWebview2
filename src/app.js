@@ -2190,13 +2190,6 @@ async function boot() {
     },
     true,
   );
-  document
-    .getElementById("tabs")
-    .addEventListener("auxclick", (event) => {
-      if (event.button !== 1) return;
-      const pill = event.target.closest(".tab");
-      if (pill && pill.dataset.tab) act("tab_close", { id: pill.dataset.tab });
-    });
   document.getElementById("tab-new").addEventListener("click", () => {
     report("ui new tab clicked page=" + PAGE + " own=" + (window.__mixWindow || windowTag()));
     act("tab_new", {});
