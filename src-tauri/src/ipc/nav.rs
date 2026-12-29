@@ -674,11 +674,48 @@ pub async fn article_ready(
             ));
         }
         ui.article_from = None;
-        ui.article = Some(article);
+        ui.article = Some(match bounded(article) {
+            Ok(article) => article,
+            Err(error) => {
+                crate::logging::warn(&format!("article from {caller} dropped: {}", error.message));
+                return Err(error);
+            }
+        });
     }
     let page = app_page("reader");
     tab_new(app, window, state, Some(page), None, None).await?;
     Ok(())
+}
+
+/// What a page may hand over as an article, cut down to what the reader can use.
+///
+/// The reader lays the markup out from an allowlist of its own, but the answer is kept in
+/// memory until a reader tab has read it and a page may send whatever it likes: an article
+/// is long, a few megabytes at most, and the three short fields are a few hundred bytes.
+fn bounded(mut article: Article) -> Result<Article, AppError> {
+    const MAX_HTML: usize = 8 * 1024 * 1024;
+    if article.html.len() > MAX_HTML {
+        return Err(AppError::new(
+            "too_large",
+            "the article is too large to show",
+        ));
+    }
+    clip(&mut article.title, 512);
+    clip(&mut article.byline, 1024);
+    clip(&mut article.source, 2048);
+    Ok(article)
+}
+
+/// Cuts a string to `max` bytes without splitting a character.
+fn clip(text: &mut String, max: usize) {
+    if text.len() <= max {
+        return;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
 }
 
 /// The article the reader tab is meant to lay out.
@@ -762,7 +799,7 @@ pub async fn url_action(
 
 #[cfg(test)]
 mod tests {
-    use super::find_script;
+    use super::{bounded, find_script};
     use crate::ipc::{Article, Ui};
 
     /// The shape `permission_request` remembers a decision by.
@@ -824,6 +861,30 @@ mod tests {
             ui.article_from, None,
             "a second answer from the same tab is not a second article"
         );
+    }
+
+    #[test]
+    fn an_article_is_cut_to_what_the_reader_can_use() {
+        // Three bytes a character, so a limit that is not a multiple of three lands inside
+        // one and has to step back rather than split it.
+        let long = "中".repeat(400);
+        let longer = "中".repeat(800);
+        let article = |html: String| Article {
+            title: long.clone(),
+            byline: long.clone(),
+            html,
+            source: longer.clone(),
+        };
+        let kept = bounded(article("<p>x</p>".into())).unwrap();
+        assert_eq!(kept.title.len(), 510);
+        assert_eq!(kept.byline.len(), 1023);
+        assert_eq!(kept.source.len(), 2046);
+        assert_eq!(kept.title.chars().count(), 170);
+        assert_eq!(kept.html, "<p>x</p>");
+
+        // An answer that is not an article at all is refused, not kept.
+        let huge = bounded(article("x".repeat(8 * 1024 * 1024 + 1)));
+        assert_eq!(huge.unwrap_err().code, "too_large");
     }
 
     #[test]

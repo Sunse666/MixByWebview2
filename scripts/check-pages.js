@@ -239,5 +239,6 @@ async function checkOverlay() {
   await import("./check-invoke.mjs");
   await import("./check-events.mjs");
   await import("./check-args.mjs");
+  await import("./check-reader.mjs");
   process.exit(failures ? 1 : 0);
 })();
