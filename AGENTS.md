@@ -25,7 +25,7 @@ rebuild it", not "is it generated".
 
 ```powershell
 # Gate: cargo test --offline, clippy -D warnings, rustfmt --check, internal page build,
-# i18n keys, hardcoded copy, command list consistency
+# i18n keys, hardcoded copy, injected script proof, command list consistency
 powershell -File scripts\check-all.ps1
 
 # Release build (from src-tauri) and portable package
@@ -132,10 +132,13 @@ measurements, not preference:
   obtain. When adding a remote-callable command, update `remote.json`, `main.rs` and run
   `gen-commands.js`.
 - **Shortcuts must be forwarded by the injected page script**: `shortcut` takes
-  window-level actions only from trusted pages or when the call carries the per-run
-  `shortcut_token` that `tabs.rs` embeds in the forwarder's closure (keys, gestures); the
-  allowlist in `ipc/keys.rs` stays for what a page may ask for on its own, and a test
-  guards it. An action the forwarder cannot get through simply does nothing when pressed.
+  window-level actions only from trusted pages or when the call carries a proof signed by
+  the key `tabs.rs` embeds in the forwarder's closure (`gesture.rs`, `injected/proof.js`).
+  The forwarder reports the key combination or the gesture a person really made
+  (`event.isTrusted`) and `tabs::resolve_input` decides what it means, so no map in the
+  page can pick an action; the allowlist in `ipc/keys.rs` stays for what a page may ask
+  for on its own, and a test guards it. An action the forwarder cannot get through simply
+  does nothing when pressed.
 - **Settings writes go through `settings_set`**: the backend's `Settings::sanitize()`
   normalises on write and on load (clamps numbers, fixes enums); the frontend must fill
   controls back from the returned saved settings and must not assume the typed value was

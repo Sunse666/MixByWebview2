@@ -30,10 +30,11 @@
 
   let __mixDismiss = false;
   window.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || __mixDismiss) return;
+    // A page can dispatch this event itself; only a real click counts.
+    if (!event.isTrusted || event.button !== 0 || __mixDismiss) return;
     __mixDismiss = true;
     setTimeout(() => { __mixDismiss = false; }, 100);
-    __mixSendShortcut("dismiss");
+    __mixSend("shortcut", { combo: "pointerdown" }, "pointerdown");
   }, true);
 
 (function () {
@@ -1661,68 +1662,36 @@
   if (window.__mixKeys) return;
   window.__mixKeys = true;
 
-  var send = function (action) {
-    __mixSendShortcut(action);
-  };
-
+  // What this script reports is the key combination a person pressed, never an action: the
+  // backend decides what a combination means, from the settings, so no map in the page can
+  // turn a key into a window action. `__mixBoundCombos` only says which combinations to
+  // swallow and forward; a page that edits it can make the page drop its own keys and
+  // nothing else.
   var comboOf = function (event) {
+    var key = event.key.toLowerCase();
+    var shift = event.shiftKey;
+    // Ctrl+Shift+= arrives as "+": it is the zoom key on every keyboard, so it is spelled
+    // the way the settings page spells it.
+    if (key === "+") {
+      key = "=";
+      shift = false;
+    }
+    if (key === " ") key = "space";
     var parts = [];
     if (event.ctrlKey || event.metaKey) parts.push("ctrl");
     if (event.altKey) parts.push("alt");
-    if (event.shiftKey) parts.push("shift");
-    var key = event.key.length === 1 ? event.key.toLowerCase() : event.key.toLowerCase();
-    if (key === " ") key = "space";
+    if (shift) parts.push("shift");
     parts.push(key);
     return parts.join("+");
   };
 
-  var custom = function () {
-    var map = window.__mixShortcuts || null;
-    if (!map) return {};
-    var byCombo = {};
-    for (var action in map) byCombo[map[action]] = action;
-    return byCombo;
-  };
-
-  var actionFor = function (event) {
-    // A key pressed while an input method is composing belongs to the input method, not to
-    // the browser's shortcuts. The address-bar handler has always checked this; this one did
-    // not, and Escape is the case that matters: canceling a Chinese or Japanese candidate
-    // list sends Escape, so the handler turned it into `close_overlay` and dismissing a
-    // candidate closed the menu the reader was typing into. `keyCode === 229` is the older
-    // spelling of the same state, still sent by some IMEs.
-    if (event.isComposing || event.keyCode === 229) return null;
-    var overrides = custom();
-    if (overrides) {
-      var hit = overrides[comboOf(event)];
-      if (hit) return hit;
+  var bound = function (combo) {
+    var list = window.__mixBoundCombos;
+    if (!list) return false;
+    for (var index = 0; index < list.length; index += 1) {
+      if (list[index] === combo) return true;
     }
-    if (event.key === "Escape") return "close_overlay";
-    if (event.key === "F5") return "reload";
-    if (event.key === "F11") return "fullscreen";
-    if (event.key === "F12") return "devtools";
-    var ctrl = event.ctrlKey || event.metaKey;
-    if (!ctrl) return null;
-    var key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-    switch (key) {
-      case "t": return event.shiftKey ? "reopen_tab" : "new_tab";
-      case "w": return "close_tab";
-      case "l": return "focus_url";
-      case "r": return "reload";
-      case "Tab": return event.shiftKey ? "prev_tab" : "next_tab";
-      case "=":
-      case "+": return "zoom_in";
-      case "-": return "zoom_out";
-      case "0": return "zoom_reset";
-      case "p": return event.shiftKey ? "palette" : "print";
-      case "a": return event.shiftKey ? "tab_search" : null;
-      case "g": return event.shiftKey ? "group_tab" : null;
-      case "f": return "find";
-      case "j": return "downloads";
-      case "d": return "bookmark";
-      case "n": return event.shiftKey ? "new_incognito" : "new_window";
-      default: return null;
-    }
+    return false;
   };
 
   var report = function (payload) {
@@ -1743,6 +1712,9 @@
   };
 
   window.addEventListener("contextmenu", function (event) {
+    // Only a real right click opens the app's menu. A page that dispatches this event
+    // itself - to show its own menu, or to make the app show one - is left alone.
+    if (!event.isTrusted) return;
     if (window.__mixGesturePending) {
       window.__mixGesturePending = false;
       event.preventDefault();
@@ -1778,8 +1750,8 @@
   }, true);
 
   var menuShownAt = 0;
-  window.addEventListener("mousedown", function () {
-    if (Date.now() - menuShownAt > 8000) return;
+  window.addEventListener("mousedown", function (event) {
+    if (!event.isTrusted || Date.now() - menuShownAt > 8000) return;
     menuShownAt = 0;
     report({ dismiss: true });
   }, true);
@@ -1861,19 +1833,23 @@
   // pressing the keys itself. The strip has its own handler over a page we serve, and the
   // global shortcut covers the rest.
   window.addEventListener("keydown", function (event) {
-    var action = actionFor(event);
-    if (!action) return;
-    if (action !== 'close_overlay') {
+    // A key pressed while an input method is composing belongs to the input method, not to
+    // the browser's shortcuts. The address-bar handler has always checked this; this one did
+    // not, and Escape is the case that matters: canceling a Chinese or Japanese candidate
+    // list sends Escape, so the handler turned it into `close_overlay` and dismissing a
+    // candidate closed the menu the reader was typing into. `keyCode === 229` is the older
+    // spelling of the same state, still sent by some IMEs.
+    if (event.isComposing || event.keyCode === 229) return;
+    // Only a key a person pressed. A page can dispatch the same event itself, and did:
+    // that was how any site could close the window or open another one.
+    if (!event.isTrusted) return;
+    var combo = comboOf(event);
+    if (!bound(combo)) return;
+    if (combo !== "escape") {
       event.preventDefault();
       event.stopPropagation();
     }
-    send(action);
-  }, true);
-
-  window.addEventListener("pointerdown", function () {
-    if (!window.__mixOverlay) return;
-    window.__mixOverlay = false;
-    send("close_overlay");
+    __mixSend("shortcut", { combo: combo }, combo);
   }, true);
 
   // Ctrl and the wheel zoom natively otherwise, which leaves the app with a stale zoom:
@@ -1885,11 +1861,13 @@
   // can cancel it (and zooming has nothing to do with a wheel without the modifier).
   var wheelAccum = 0;
   var zoomWheel = function (event) {
+    if (!event.isTrusted) return;
     if (!event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
     wheelAccum += event.deltaY;
     if (Math.abs(wheelAccum) < 50) return;
-    send(wheelAccum < 0 ? "zoom_in" : "zoom_out");
+    var step = wheelAccum < 0 ? "ctrl+wheel-up" : "ctrl+wheel-down";
+    __mixSend("shortcut", { combo: step }, step);
     wheelAccum = 0;
   };
   var zoomWheelOn = false;
@@ -1924,8 +1902,12 @@
   var BLOCKED = String(cfg.blocked || '')
     .split(/[,\s]+/)
     .filter(Boolean);
-  function send(action) {
-    __mixSendShortcut(action);
+  // The map in the config only decides what stays in this page: scrolling to the top or the
+  // bottom is done here, and a pattern the reader switched off does nothing. Everything else
+  // is reported as the pattern that was drawn, and the backend says what it means.
+  function send(pattern) {
+    var input = "gesture:" + pattern;
+    __mixSend("shortcut", { combo: input }, input);
   }
 
   var host = location.hostname.replace(/^www\./, '').toLowerCase();
@@ -1964,6 +1946,7 @@
 
   window.addEventListener("mousedown", function (event) {
     if (disabled) return;
+    if (!event.isTrusted) return;
     if (event.button !== 2) return;
     drawing = true;
     dirs = [];
@@ -2005,7 +1988,7 @@
       window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
       return;
     }
-    send(action);
+    send(pattern);
   }, true);
 
   window.addEventListener("blur", function () { drawing = false; clearTrail(); });

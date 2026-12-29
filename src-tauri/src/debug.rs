@@ -280,7 +280,8 @@ pub fn install(app: &mut tauri::App) {
                     win,
                     chrome,
                     state,
-                    "devtools".to_string(),
+                    Some("devtools".to_string()),
+                    None,
                     None,
                 );
                 let _ = tauri::async_runtime::block_on(call);
@@ -548,42 +549,29 @@ fn frame_test(app: &tauri::AppHandle) {
         }
 
         // IME: an Escape that belongs to a candidate list must not be read as "close the
-        // menu". Dispatched twice, once composing and once not, and the shortcut the
-        // forwarder would send is read back out of its own state - `__mixLastShortcut` is set
-        // by the probe below rather than by the app, so this measures the decision, not the
-        // command's effect.
-        // Reading this back through `invoke` does not work - the internals object is
-        // non-writable and non-configurable (`{writable:false, hasGetter:false,
-        // configurable:false}`, measured), so the call cannot be intercepted. What the
-        // handler does instead is observable: for every action except `close_overlay` it calls
-        // `preventDefault()` on the event, so `defaultPrevented` after dispatch says whether
-        // the forwarder claimed that keystroke.
+        // menu". `defaultPrevented` after a dispatched key says whether the forwarder
+        // claimed that keystroke; reading the decision back through `invoke` does not work,
+        // because the internals object is non-writable and non-configurable (`{writable:false,
+        // hasGetter:false, configurable:false}`, measured), so the call cannot be
+        // intercepted.
         //
-        // Two keystrokes, same key, one marked as composing by an input method. Before the
-        // fix both were claimed; an IME's Escape is how a reader cancels a candidate list.
+        // Only a key a person pressed is claimed now, which is what the `isTrusted` check is
+        // for, so a synthetic event can no longer show the composing case: that one needs a
+        // real key press with an input method open. What this still measures is that a page
+        // cannot claim a combination by dispatching it, and which combinations the app told
+        // the page to swallow.
         let ime_expr = r#"JSON.stringify((function(){
-            // A combination the forwarder maps to something other than `close_overlay`, so
-            // claiming it is visible. This is its own customisation mechanism, not a back door.
-            window.__mixShortcuts = window.__mixShortcuts || {};
-            window.__mixShortcuts.reload = "ctrl+k";
-            var fire = function (composing) {
-                var e = new KeyboardEvent("keydown", {
-                    key: "k", ctrlKey: true, bubbles: true, cancelable: true,
-                });
-                if (composing) Object.defineProperty(e, "isComposing", { value: true });
+            var fire = function (key, options) {
+                var e = new KeyboardEvent("keydown", Object.assign({ key: key, bubbles: true, cancelable: true }, options || {}));
                 window.dispatchEvent(e);
                 return e.defaultPrevented;
             };
-            var composingClaimed = fire(true);
-            var plainClaimed = fire(false);
-            var esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
-            Object.defineProperty(esc, "isComposing", { value: true });
-            window.dispatchEvent(esc);
             return {
                 keysInstalled: !!window.__mixKeys,
-                composingClaimed: composingClaimed,
-                plainClaimed: plainClaimed,
-                composingEscapeClaimed: esc.defaultPrevented,
+                // false: a key a page dispatches itself is never the app's.
+                syntheticClaimed: fire("k", { ctrlKey: true }),
+                composingEscapeClaimed: fire("Escape", { isComposing: true }),
+                boundCombos: window.__mixBoundCombos || null,
             };
         })())"#;
         let ime_params = format!(

@@ -8,10 +8,10 @@ use super::*;
 /// keystroke inside a page into one of these, because the chrome strip never sees those keys.
 /// That makes this command a surface any site can reach, and some actions are about the
 /// browser window rather than about the page - closing the window, minimising it, opening
-/// devtools, pinning or duplicating tabs. Those stay out of this list and are allowed only
-/// for the app's own pages, or when the call carries the per-run token the injected
-/// forwarder attaches (`forwarded`): that is what keeps a real Ctrl+Shift+T or a gesture the
-/// reader configured working while a page asking for `close_window` on its own is refused.
+/// devtools, pinning or duplicating tabs. Those stay out of this list. They run for the
+/// injected forwarder only on the proof it signs for a key or gesture a person really made
+/// (`gesture.rs`), which is what keeps a real Ctrl+Shift+T working while a page asking for
+/// `close_window` on its own is refused.
 ///
 /// What is left here is what a page plausibly produces: its own navigation and zoom, its own
 /// find and translate, opening a link in a new tab, dismissing an overlay.
@@ -42,15 +42,10 @@ const FROM_A_PAGE: &[&str] = &[
     // combination has to be able to reach it - the strip never sees a key pressed inside a
     // page. It only moves focus, so it is not something a site can use to act on its own.
     "focus_url",
-    // F11 and F12. Both were on the "window" side of this line at first, and blocking them
-    // was wrong: the injected script is the only way a keystroke inside a page reaches the
-    // app, so refusing them made the keys dead on every site - a regression a reader would
-    // notice immediately. Fullscreen is a view state, and the developer tools are the
-    // reader's own tool; neither lets a page act on anything of its own. What stays refused
-    // is the set that changes the window's existence or hides it: close, minimise, maximise,
-    // a new window, the print dialog.
-    "fullscreen",
-    "devtools",
+    // F11 and F12 used to be here, because refusing them made the keys dead on every site.
+    // A page can no longer reach them without a proof, and the forwarder signs the real key
+    // press: fullscreen hides the whole window, so a site that toggles it at will is not
+    // something to allow. `tabs::DEFAULT_COMBOS` is what keeps the keys working.
     "open_home",
     "open_history",
     "open_bookmarks",
@@ -65,41 +60,50 @@ fn page_may(action: &str) -> bool {
     FROM_A_PAGE.contains(&action)
 }
 
-/// Whether a `shortcut` call carries the per-run token the injected forwarder attaches.
-///
-/// A keystroke or a gesture comes from the same remote page as a direct `invoke`, so the
-/// action name alone cannot tell them apart. The token lives in the forwarder's closure,
-/// which page scripts cannot read, and `window.__TAURI_INTERNALS__` is non-writable, so the
-/// call cannot be intercepted to fish the token out.
-fn forwarded(expected: &str, token: Option<&str>) -> bool {
-    matches!(token, Some(token) if !token.is_empty() && !expected.is_empty() && token == expected)
-}
-
 #[tauri::command]
 pub async fn shortcut(
     app: AppHandle,
     window: tauri::Window,
     webview: tauri::Webview,
     state: State<'_, AppState>,
-    action: String,
-    token: Option<String>,
+    action: Option<String>,
+    combo: Option<String>,
+    proof: Option<crate::gesture::Proof>,
 ) -> Result<(), AppError> {
-    // A page asks for the actions a page can produce; anything about the window itself has to
-    // come from the app's own pages, which is what the chrome strip is, or from a keystroke
-    // or gesture the injected forwarder turned into an action and signed with the run token.
     // The check is here rather than in the match so a new action defaults to "not for a page".
-    if !trusted(&webview)
-        && !page_may(&action)
-        && !forwarded(&state.shortcut_token, token.as_deref())
-    {
-        crate::logging::warn(&format!(
-            "refused shortcut {action} for a page that may not ask for it"
-        ));
-        return Err(AppError::new(
-            "untrusted",
-            "this action is not available to a page",
-        ));
-    }
+    let action = if trusted(&webview) {
+        // The chrome strip and the app's own pages name the action they want.
+        action.unwrap_or_default()
+    } else if let (Some(combo), Some(proof)) = (combo.as_deref(), proof.as_ref()) {
+        // The injected forwarder reports the key combination or the gesture a person made,
+        // with a proof made for exactly that input. What the input means is decided here,
+        // from the settings, so no map in the page can turn a key into a window action.
+        crate::gesture::verify(proof, "shortcut", combo).map_err(|reason| {
+            crate::logging::warn(&format!("refused forwarded shortcut: {reason}"));
+            AppError::new("untrusted", reason)
+        })?;
+        let (shortcuts, gestures) = {
+            let settings = state.settings.read();
+            (settings.shortcuts.clone(), settings.gesture_map.clone())
+        };
+        match crate::tabs::resolve_input(&shortcuts, &gestures, combo) {
+            Some(action) => action,
+            // Bound to nothing: the page swallowed the key and there is nothing to do.
+            None => return Ok(()),
+        }
+    } else {
+        let action = action.unwrap_or_default();
+        if !page_may(&action) {
+            crate::logging::warn(&format!(
+                "refused shortcut {action} for a page that may not ask for it"
+            ));
+            return Err(AppError::new(
+                "untrusted",
+                "this action is not available to a page",
+            ));
+        }
+        action
+    };
     // No log line here on purpose: every shortcut would write one, and the logger flushes
     // each line to disk, so this used to be a file write per keystroke. The actions that
     // are worth knowing about (a developer tools window, a failed navigation) log
@@ -350,7 +354,8 @@ pub async fn shortcut(
 
 #[cfg(test)]
 mod tests {
-    use super::{forwarded, page_may, FROM_A_PAGE};
+    use super::{page_may, FROM_A_PAGE};
+    use crate::tabs::resolve_input;
 
     #[test]
     fn a_page_may_ask_for_the_things_a_page_produces() {
@@ -371,18 +376,6 @@ mod tests {
     }
 
     #[test]
-    fn a_forwarded_shortcut_needs_the_run_token() {
-        // The forwarder signs its calls with the run token so keys and gestures reach the
-        // window actions below; anything else must not get through with an empty or missing
-        // token, and an empty expected token must never match either.
-        assert!(forwarded("run-secret", Some("run-secret")));
-        assert!(!forwarded("run-secret", Some("")));
-        assert!(!forwarded("run-secret", Some("other")));
-        assert!(!forwarded("run-secret", None));
-        assert!(!forwarded("", Some("")));
-    }
-
-    #[test]
     fn a_page_may_not_act_on_the_window() {
         // These are the ones that made this list necessary: a site could close the window,
         // hide it, or open another one in the reader's face.
@@ -397,6 +390,8 @@ mod tests {
             "group_tab",
             "close_other_tabs",
             "reopen_tab",
+            "fullscreen",
+            "devtools",
         ] {
             assert!(!page_may(action), "should be refused: {action}");
         }
@@ -405,17 +400,26 @@ mod tests {
     #[test]
     fn the_keys_a_reader_presses_inside_a_page_still_work() {
         // The injected script is the only path a keystroke inside a page has to the app, so
-        // anything it emits and this list refuses is a key that does nothing on every site.
-        // F11 and F12 were refused once, and that is exactly how they failed.
-        for action in [
-            "fullscreen",
-            "devtools",
-            "reload",
-            "find",
-            "zoom_in",
-            "close_tab",
+        // anything it sends that the backend refuses is a key that does nothing on every
+        // site. F11 and F12 were refused once, and that is exactly how they failed; what
+        // lets them through now is the proof on the real key press, not the allowlist.
+        let none = std::collections::BTreeMap::new();
+        for (combo, action) in [
+            ("f11", "fullscreen"),
+            ("f12", "devtools"),
+            ("f5", "reload"),
+            ("ctrl+f", "find"),
+            ("ctrl+=", "zoom_in"),
+            ("ctrl+w", "close_tab"),
+            ("ctrl+shift+t", "reopen_tab"),
+            ("ctrl+n", "new_window"),
+            ("ctrl+p", "print"),
         ] {
-            assert!(page_may(action), "a page presses this: {action}");
+            assert_eq!(
+                resolve_input(&none, &none, combo).as_deref(),
+                Some(action),
+                "{combo}"
+            );
         }
     }
 

@@ -80,6 +80,7 @@ Push-Location $repo
 $checks = @(
   @{ name = "check-pages.js"; args = @("scripts/check-pages.js") },
   @{ name = "check-i18n.js"; args = @("scripts/check-i18n.js") },
+  @{ name = "check-shortcuts.mjs"; args = @("scripts/check-shortcuts.mjs") },
   @{ name = "gen-commands"; args = @("scripts/gen-commands.js", "--check") }
 )
 foreach ($check in $checks) {

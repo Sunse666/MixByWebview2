@@ -195,13 +195,15 @@ Mix/
 
 **键盘快捷键必须往前端转发**
 
-页面内的按键工具栏收不到，只能由注入脚本通过 `shortcut` 命令转发。注入脚本发出的 `shortcut`
-调用会带上每次启动生成的 token（放在注入闭包里，页面脚本读不到），`ipc/keys.rs` 据此把「用户
-真的按键 / 划了手势」和「网页自己直接 invoke `shortcut`」区分开：`Ctrl+Shift+T`、`Ctrl+Shift+G`、
-`Ctrl+N`、`Ctrl+Shift+N`、`Ctrl+P` 与手势设置里的窗口动作靠 token 放行，而网页直接请求关闭
-窗口、最小化之类的动作仍然被拒绝、并记一条 `refused shortcut` 日志。新增动作时白名单与注入
-脚本实际发的 action 要一致，`ipc/keys.rs` 有测试盯着；被拒绝的动作在那个按键上就是彻底没反应
-（`F11`/`F12` 曾这样在页面上按是死的）。
+页面内的按键工具栏收不到，只能由注入脚本通过 `shortcut` 命令转发。注入脚本不携带能重复
+使用的 token（`invoke` 最终走页面的 `window.fetch`，网页包一层就读得到），每次请求带的是
+一个证明 `{ doc, seq, mac }`：`mac` 用只存在于注入闭包里的密钥对「命令 + 参数 + 序号」做
+HMAC-SHA256，后端重算，并按 `doc` 记下用过的序号。注入脚本只上报「用户按了哪个组合键 /
+划了什么手势」，且只认 `event.isTrusted` 的真实输入；动作由后端按设置解析，网页改写页面
+里的任何映射都换不来窗口动作。网页自己 `invoke("shortcut", { action })` 仍只能要白名单里
+的动作，关闭窗口、最小化、F11、F12 之类会被拒绝并记一条 `refused shortcut` 日志。新增
+动作时白名单、`tabs::DEFAULT_COMBOS` 与设置页的 `SHORTCUT_DEFAULTS` 要一致
+（`scripts/check-shortcuts.mjs` 盯着后两者）；被拒绝的动作在那个按键上就是彻底没反应。
 
 ## 从源码构建
 

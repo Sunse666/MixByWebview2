@@ -14,6 +14,7 @@ mod favicons;
 mod fetch;
 mod fonts;
 mod freeze;
+mod gesture;
 mod ipc;
 mod library;
 mod logging;

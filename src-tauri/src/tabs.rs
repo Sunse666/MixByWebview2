@@ -77,10 +77,10 @@ fn custom_css_script() -> String {
 
 /// Small script that hands the overrides to the forwarder below.
 fn shortcut_prefix() -> String {
-    let json = serde_json::to_string(&shortcut_map()).unwrap_or_else(|_| "{}".to_string());
+    let combos = bound_combos_json(&shortcut_map());
     let gestures = gesture_setup();
     let out = format!(
-        "window.__mixShortcuts = {json};\nwindow.__mixGestures = {};\nwindow.__mixGestureConfig = {};\nwindow.__mixSuperDrag = {};\nwindow.__mixDragConfig = {};\nwindow.__mixBrowsing = {};\n",
+        "window.__mixBoundCombos = {combos};\nwindow.__mixGestures = {};\nwindow.__mixGestureConfig = {};\nwindow.__mixSuperDrag = {};\nwindow.__mixDragConfig = {};\nwindow.__mixBrowsing = {};\n",
         gestures.enabled, gestures.js, gestures.super_drag, gestures.drag_js, browsing_config()
     );
     out
@@ -291,10 +291,10 @@ fn open_external(url: &str) {
     }
 }
 
-/// Pushes the shortcut overrides into the pages that are already open.
+/// Pushes the key combinations a page should forward into the pages that are already open.
 pub fn broadcast_shortcuts(app: &tauri::AppHandle) {
-    let json = serde_json::to_string(&shortcut_map()).unwrap_or_else(|_| "{}".to_string());
-    let script = format!("window.__mixShortcuts = {json};");
+    let combos = bound_combos_json(&shortcut_map());
+    let script = format!("window.__mixBoundCombos = {combos};");
     let state = app.state::<crate::ipc::AppState>();
     let ids: Vec<String> = state
         .cores
@@ -307,6 +307,105 @@ pub fn broadcast_shortcuts(app: &tauri::AppHandle) {
             let _ = webview.eval(&script);
         }
     }
+}
+
+/// The keys the app answers when nothing has been rebound: (combo, action).
+///
+/// The spelling is `state::normalize_combo`'s, which is also what `comboOf` in the injected
+/// script builds. `src/pages/settings/tables.js` shows the rebindable part of this list in
+/// the settings page; `scripts/check-shortcuts.mjs` checks the two agree.
+pub const DEFAULT_COMBOS: &[(&str, &str)] = &[
+    ("escape", "close_overlay"),
+    ("f5", "reload"),
+    ("f11", "fullscreen"),
+    ("f12", "devtools"),
+    ("ctrl+t", "new_tab"),
+    ("ctrl+shift+t", "reopen_tab"),
+    ("ctrl+w", "close_tab"),
+    ("ctrl+l", "focus_url"),
+    ("ctrl+r", "reload"),
+    ("ctrl+tab", "next_tab"),
+    ("ctrl+shift+tab", "prev_tab"),
+    ("ctrl+=", "zoom_in"),
+    ("ctrl+-", "zoom_out"),
+    ("ctrl+0", "zoom_reset"),
+    ("ctrl+p", "print"),
+    ("ctrl+shift+p", "palette"),
+    ("ctrl+shift+a", "tab_search"),
+    ("ctrl+shift+g", "group_tab"),
+    ("ctrl+f", "find"),
+    ("ctrl+j", "downloads"),
+    ("ctrl+d", "bookmark"),
+    ("ctrl+n", "new_window"),
+    ("ctrl+shift+n", "new_incognito"),
+];
+
+/// Inputs that are not keys: what the injected script sends for the other things a person
+/// does inside a page.
+fn other_input(input: &str) -> Option<&'static str> {
+    match input {
+        "pointerdown" => Some("dismiss"),
+        "ctrl+wheel-up" => Some("zoom_in"),
+        "ctrl+wheel-down" => Some("zoom_out"),
+        _ => None,
+    }
+}
+
+/// Every key combination bound to an action, the reader's own choices first.
+fn key_combos(shortcuts: &std::collections::BTreeMap<String, String>) -> Vec<(String, String)> {
+    let mut table: Vec<(String, String)> = shortcuts
+        .iter()
+        .map(|(action, combo)| (combo.clone(), action.clone()))
+        .collect();
+    for (combo, action) in DEFAULT_COMBOS {
+        // An action the reader rebound answers to the new combination only, and a default
+        // combination an override already claims belongs to the override.
+        if shortcuts.contains_key(*action) || shortcuts.values().any(|taken| taken == combo) {
+            continue;
+        }
+        table.push((combo.to_string(), action.to_string()));
+    }
+    table
+}
+
+/// The action a forwarded input means.
+///
+/// The injected script reports what a person did - a key combination, a drawn gesture - and
+/// not what it should do. The answer comes from here, so a page cannot turn its own key
+/// events into window actions by editing a map in its JavaScript.
+pub fn resolve_input(
+    shortcuts: &std::collections::BTreeMap<String, String>,
+    gestures: &std::collections::BTreeMap<String, String>,
+    input: &str,
+) -> Option<String> {
+    if let Some(action) = other_input(input) {
+        return Some(action.to_string());
+    }
+    if let Some(pattern) = input.strip_prefix("gesture:") {
+        let map = if gestures.is_empty() {
+            default_gestures()
+        } else {
+            gestures.clone()
+        };
+        // scroll_top and scroll_bottom are done by the page itself and never arrive here.
+        return map
+            .get(pattern)
+            .filter(|action| !matches!(action.as_str(), "none" | "scroll_top" | "scroll_bottom"))
+            .cloned();
+    }
+    key_combos(shortcuts)
+        .into_iter()
+        .find(|(combo, _)| combo == input)
+        .map(|(_, action)| action)
+}
+
+/// The key combinations the injected script should forward and swallow, as JSON.
+fn bound_combos_json(shortcuts: &std::collections::BTreeMap<String, String>) -> String {
+    let combos: Vec<String> = key_combos(shortcuts)
+        .into_iter()
+        .map(|(combo, _)| combo)
+        .collect();
+    serde_json::to_string(&combos).unwrap_or_else(|_| "[]".to_string())
 }
 
 /// The mapping used until the user edits it.
@@ -338,18 +437,19 @@ pub fn default_drag() -> std::collections::BTreeMap<String, String> {
 }
 
 const SHORTCUT_FORWARDER: &str = include_str!("injected/forwarder.js");
+const PROOF_JS: &str = include_str!("injected/proof.js");
 
-/// Wraps the page forwarder with the per-run token its `shortcut` calls carry.
+/// Wraps the page forwarder with the key its proofs are signed with.
 ///
-/// The token is a variable inside this closure, never a property on `window`, so page
-/// scripts cannot read it; and the wrapper keeps the forwarder's top-level statements in
-/// the closure too. `shortcut` accepts window-level actions from a remote page only when
-/// the call carries this token, which is what separates a real keystroke or gesture from a
-/// page invoking the command directly.
-fn shortcut_forwarder(token: &str) -> String {
-    let json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string());
+/// The key is a variable inside this closure, never a property on `window`, so page scripts
+/// cannot read it; and the wrapper keeps the forwarder's top-level statements in the closure
+/// too. What a page may read is a proof, and a proof only fits the request it was made for
+/// (`gesture.rs`). The forwarder reports the key combination or the gesture a person made;
+/// `resolve_input` decides what it means.
+fn shortcut_forwarder() -> String {
     format!(
-        "(function () {{\nvar __mixShortcutToken = {json};\nvar __mixSendShortcut = function (action) {{\n  if (!window.__TAURI_INTERNALS__ || !window.__TAURI_INTERNALS__.invoke) return;\n  window.__TAURI_INTERNALS__.invoke(\"shortcut\", {{ action: action, token: __mixShortcutToken }}).catch(function () {{}});\n}};\n{SHORTCUT_FORWARDER}\n}})();\n"
+        "(function () {{\nvar __mixSecretHex = \"{}\";\n{PROOF_JS}\n{SHORTCUT_FORWARDER}\n}})();\n",
+        crate::gesture::secret_hex()
     )
 }
 
@@ -550,10 +650,6 @@ pub fn create(
     let app = win.app_handle().clone();
     let nav_app = app.clone();
     let owner = crate::ipc::window_of_tab(id).to_string();
-    let shortcut_token = app
-        .try_state::<crate::ipc::AppState>()
-        .map(|state| state.shortcut_token.clone())
-        .unwrap_or_default();
     let target = parse_url(url).unwrap_or_else(|| "about:blank".parse().expect("static url"));
     let background = win
         .app_handle()
@@ -578,7 +674,7 @@ pub fn create(
         })
         .initialization_script(custom_css_script())
         .initialization_script(shortcut_prefix())
-        .initialization_script(shortcut_forwarder(&shortcut_token))
+        .initialization_script(shortcut_forwarder())
         .on_navigation({
             let tab_id = id.to_string();
             let app = nav_app;
@@ -806,8 +902,8 @@ pub(crate) fn insertion_point(
 #[cfg(test)]
 mod tests {
     use super::{
-        foreign_scheme, insertion_point, page_words, proxy_label, scheme_allowed,
-        shortcut_forwarder, Tab, SHORTCUT_FORWARDER,
+        bound_combos_json, foreign_scheme, insertion_point, page_words, proxy_label, resolve_input,
+        scheme_allowed, shortcut_forwarder, Tab, SHORTCUT_FORWARDER,
     };
     use crate::ipc::TabGroup;
 
@@ -1019,16 +1115,141 @@ mod tests {
     }
 
     #[test]
-    fn the_page_forwarder_carries_the_run_token_inside_its_closure() {
-        let script = shortcut_forwarder("a\"b");
+    fn the_page_forwarder_carries_the_signing_key_inside_its_closure() {
+        let script = shortcut_forwarder();
         assert!(script.starts_with("(function () {\n"));
-        assert!(script.contains("var __mixShortcutToken = \"a\\\"b\";"));
-        assert!(script.contains("token: __mixShortcutToken"));
+        // The key is a variable of the closure, never a property of `window`.
+        let key = crate::gesture::secret_hex();
+        assert_eq!(key.len(), 64);
+        assert!(key.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert!(script.contains(&format!("var __mixSecretHex = \"{key}\";")));
+        assert!(!script.contains("window.__mixSecretHex"));
+        assert!(script.contains("payload.proof = __mixProof(command, bind);"));
         assert!(script.trim_end().ends_with("})();"));
-        // The forwarder no longer invokes `shortcut` itself: every key and gesture goes
-        // through the one helper that attaches the token.
-        assert_eq!(script.matches("\"shortcut\"").count(), 1);
-        assert!(!script.contains("invoke(\"shortcut\", { action: action })"));
+        // Every key, click, wheel step and gesture goes through the one helper that signs
+        // the call; nothing invokes `shortcut` on its own.
+        assert!(!script.contains("invoke(\"shortcut\""));
+        assert_eq!(script.matches("__mixSend(\"shortcut\"").count(), 4);
+        // What the page sends is the input, never an action name.
+        assert!(!script.contains("__mixSendShortcut"));
+    }
+
+    #[test]
+    fn the_default_keys_mean_what_they_always_did() {
+        let none = std::collections::BTreeMap::new();
+        for (combo, action) in [
+            ("ctrl+t", "new_tab"),
+            ("ctrl+shift+t", "reopen_tab"),
+            ("ctrl+w", "close_tab"),
+            ("ctrl+n", "new_window"),
+            ("ctrl+shift+n", "new_incognito"),
+            ("ctrl+p", "print"),
+            ("ctrl+shift+g", "group_tab"),
+            ("ctrl+shift+a", "tab_search"),
+            ("f11", "fullscreen"),
+            ("f12", "devtools"),
+            ("f5", "reload"),
+            ("escape", "close_overlay"),
+            ("ctrl+=", "zoom_in"),
+        ] {
+            assert_eq!(
+                resolve_input(&none, &none, combo).as_deref(),
+                Some(action),
+                "{combo}"
+            );
+        }
+        assert_eq!(resolve_input(&none, &none, "ctrl+q"), None);
+        assert_eq!(resolve_input(&none, &none, "a"), None);
+        assert_eq!(resolve_input(&none, &none, ""), None);
+    }
+
+    #[test]
+    fn a_rebound_action_answers_to_its_new_key_only() {
+        let mut shortcuts = std::collections::BTreeMap::new();
+        shortcuts.insert("new_tab".to_string(), "ctrl+alt+t".to_string());
+        let none = std::collections::BTreeMap::new();
+        assert_eq!(
+            resolve_input(&shortcuts, &none, "ctrl+alt+t").as_deref(),
+            Some("new_tab")
+        );
+        // The combination the reader took away does nothing now.
+        assert_eq!(resolve_input(&shortcuts, &none, "ctrl+t"), None);
+        // The rest is untouched.
+        assert_eq!(
+            resolve_input(&shortcuts, &none, "ctrl+w").as_deref(),
+            Some("close_tab")
+        );
+
+        // Two actions on one combination: the reader's choice wins, and the default that
+        // used to own the combination is gone.
+        let mut clash = std::collections::BTreeMap::new();
+        clash.insert("new_tab".to_string(), "ctrl+w".to_string());
+        assert_eq!(
+            resolve_input(&clash, &none, "ctrl+w").as_deref(),
+            Some("new_tab")
+        );
+
+        // A setting that still names the default is the default.
+        let mut same = std::collections::BTreeMap::new();
+        same.insert("new_tab".to_string(), "ctrl+t".to_string());
+        assert_eq!(
+            resolve_input(&same, &none, "ctrl+t").as_deref(),
+            Some("new_tab")
+        );
+    }
+
+    #[test]
+    fn the_other_things_a_person_does_in_a_page_are_inputs_too() {
+        let none = std::collections::BTreeMap::new();
+        assert_eq!(
+            resolve_input(&none, &none, "pointerdown").as_deref(),
+            Some("dismiss")
+        );
+        assert_eq!(
+            resolve_input(&none, &none, "ctrl+wheel-up").as_deref(),
+            Some("zoom_in")
+        );
+        assert_eq!(
+            resolve_input(&none, &none, "ctrl+wheel-down").as_deref(),
+            Some("zoom_out")
+        );
+        assert_eq!(
+            resolve_input(&none, &none, "gesture:L").as_deref(),
+            Some("back")
+        );
+        assert_eq!(
+            resolve_input(&none, &none, "gesture:UD").as_deref(),
+            Some("reload")
+        );
+        assert_eq!(resolve_input(&none, &none, "gesture:XX"), None);
+        // Scrolling is done by the page that drew the gesture, so it is not an action.
+        assert_eq!(resolve_input(&none, &none, "gesture:U"), None);
+        assert_eq!(resolve_input(&none, &none, "gesture:D"), None);
+
+        let mut gestures = std::collections::BTreeMap::new();
+        gestures.insert("L".to_string(), "close_window".to_string());
+        gestures.insert("R".to_string(), "none".to_string());
+        assert_eq!(
+            resolve_input(&none, &gestures, "gesture:L").as_deref(),
+            Some("close_window")
+        );
+        assert_eq!(resolve_input(&none, &gestures, "gesture:R"), None);
+    }
+
+    #[test]
+    fn the_list_a_page_swallows_keys_by_holds_keys_only() {
+        let none = std::collections::BTreeMap::new();
+        let list = bound_combos_json(&none);
+        assert!(list.contains("\"ctrl+t\""));
+        assert!(list.contains("\"escape\""));
+        assert!(!list.contains("pointerdown"));
+        assert!(!list.contains("wheel"));
+        assert!(!list.contains("gesture:"));
+        let mut shortcuts = std::collections::BTreeMap::new();
+        shortcuts.insert("new_tab".to_string(), "ctrl+alt+t".to_string());
+        let list = bound_combos_json(&shortcuts);
+        assert!(list.contains("\"ctrl+alt+t\""));
+        assert!(!list.contains("\"ctrl+t\""));
     }
 
     #[test]
