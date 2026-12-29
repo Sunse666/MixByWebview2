@@ -87,9 +87,8 @@ if (!block) {
   const combos = new Map(
     [...block[1].matchAll(/\("([^"]+)",\s*"([^"]+)"\)/g)].map((match) => [match[1], match[2]]),
   );
-  const { SHORTCUT_ACTIONS, SHORTCUT_DEFAULTS } = await import(
-    pathToFileURL(join(root, "src/pages/settings/tables.js")).href
-  );
+  const { SHORTCUT_ACTIONS, SHORTCUT_DEFAULTS, DEFAULT_COMBOS, boundCombos, comboOf } =
+    await import(pathToFileURL(join(root, "src/shortcuts.js")).href);
   for (const [action, combo] of Object.entries(SHORTCUT_DEFAULTS)) {
     check(
       combos.get(combo) === action,
@@ -107,7 +106,78 @@ if (!block) {
     check(!seen.has(combo), `DEFAULT_COMBOS lists ${combo} twice`);
     seen.add(combo);
   }
+
+  // The chrome page reads the whole table from src/shortcuts.js to tell which keys are
+  // bound at all, so a default it does not know is a key that does nothing while the strip
+  // has the keyboard - and one it invented is a key it swallows for nothing.
+  const backend = [...combos].map(([combo, action]) => [combo, action]);
+  check(
+    JSON.stringify(DEFAULT_COMBOS) === JSON.stringify(backend),
+    `src/shortcuts.js lists ${JSON.stringify(DEFAULT_COMBOS)}, the backend lists ${JSON.stringify(backend)}`,
+  );
+
+  // Bound combinations follow the reader's choices the way the backend's `key_combos` does:
+  // a rebound action answers to the new combination only, a default somebody claimed
+  // belongs to the override, and an action saved with an empty combination answers to
+  // nothing.
+  const all = DEFAULT_COMBOS.map(([combo]) => combo);
+  check(
+    JSON.stringify(boundCombos({})) === JSON.stringify(all),
+    "with nothing rebound every default is bound",
+  );
+  const moved = boundCombos({ shortcuts: { new_tab: "ctrl+alt+t" } });
+  check(moved.includes("ctrl+alt+t") && !moved.includes("ctrl+t"), "a rebound action moved");
+  const claimed = boundCombos({ shortcuts: { close_tab: "ctrl+t" } });
+  check(
+    claimed.filter((combo) => combo === "ctrl+t").length === 1 && !claimed.includes("ctrl+w"),
+    "a default an override claims is not listed twice",
+  );
+  check(
+    !boundCombos({ shortcuts: { new_tab: "" } }).includes("ctrl+t"),
+    "an action saved with an empty combination answers to nothing",
+  );
+
+  // The strip and a site have to spell a combination the same way, or one of them misses
+  // every row of the table: the same events go through both and must come out identical.
+  const forwarder = readFileSync(join(root, "src-tauri/src/injected/forwarder.js"), "utf8");
+  const starts = forwarder.indexOf("var comboOf = function (event) {");
+  const ends = forwarder.indexOf("\n  };", starts);
+  if (starts < 0 || ends < 0) {
+    problems.push("comboOf was not found in src-tauri/src/injected/forwarder.js");
+  } else {
+    const inPage = new Function(
+      "return (" + forwarder.slice(forwarder.indexOf("function", starts), ends + 4) + ")",
+    )();
+    let mismatches = 0;
+    for (const key of ["t", "T", "=", "+", "-", "0", "Tab", "F11", "Escape", " ", "a", "ArrowLeft"]) {
+      for (let flags = 0; flags < 16; flags += 1) {
+        const event = {
+          key,
+          ctrlKey: Boolean(flags & 1),
+          metaKey: Boolean(flags & 2),
+          altKey: Boolean(flags & 4),
+          shiftKey: Boolean(flags & 8),
+        };
+        if (comboOf(event) !== inPage(event)) mismatches += 1;
+      }
+    }
+    check(mismatches === 0, `${mismatches} key events are spelled differently by the strip and by a page`);
+  }
 }
+
+// The strip's keydown listener forwards the combination and lets the backend say what it
+// means. A table of actions in there again would be the same bug under a new name; the
+// other callers that name an action (a toolbar button, the strip's middle click) are not
+// keys and are left alone.
+const strip = readFileSync(join(root, "src/app.js"), "utf8");
+const keydown = strip.match(/window\.addEventListener\("keydown", \(event\) => \{([\s\S]*?)\n {2}\}, true\);/);
+check(
+  Boolean(keydown) &&
+    keydown[1].includes("comboOf(event)") &&
+    keydown[1].includes('act("shortcut", { combo })') &&
+    !keydown[1].includes("{ action"),
+  "app.js's keydown listener must send the combination the backend resolves, and name no action",
+);
 
 if (problems.length) {
   for (const problem of problems) console.error("FAIL " + problem);

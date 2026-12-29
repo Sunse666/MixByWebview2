@@ -6,6 +6,9 @@ import { applyStatic, setLanguage, t } from "./i18n.js";
 // page asks the same question, and answering it differently is what made a search typed
 // there replace the tab with the "not a web address" page.
 import { APP_ORIGIN, commitPlan } from "./address.js";
+// What a key combination means is the backend's answer, from the settings: the strip only
+// has to know which keys are bound at all, and spell them the way the table does.
+import { boundCombos, comboOf } from "./shortcuts.js";
 const { listen } = window.__TAURI__.event;
 
 const root = document.documentElement;
@@ -1941,38 +1944,18 @@ async function boot() {
       act("snap", { direction: event.key.replace("Arrow", "").toLowerCase() });
       return;
     }
-    let action = null;
-    if (event.key === "F5") action = "reload";
-    else if (event.key === "F11") action = "fullscreen";
-    else if (event.key === "F12") action = "devtools";
-    else if (event.ctrlKey || event.metaKey) {
-      const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-      switch (key) {
-        case "t": action = event.shiftKey ? "reopen_tab" : "new_tab"; break;
-        case "w": action = "close_tab"; break;
-        case "l": action = "focus_url"; break;
-        case "r": action = "reload"; break;
-        case "Tab": action = event.shiftKey ? "prev_tab" : "next_tab"; break;
-        case "=":
-        case "+": action = "zoom_in"; break;
-        case "-": action = "zoom_out"; break;
-        case "0": action = "zoom_reset"; break;
-        case "p": action = event.shiftKey ? "palette" : "print"; break;
-        case "f": action = "find"; break;
-        case "j": action = "downloads"; break;
-        case "d": action = "bookmark"; break;
-        case "n": action = event.shiftKey ? "new_incognito" : "new_window"; break;
-        default: action = null;
-      }
-    }
-    if (!action) return;
-    event.preventDefault();
-    if (action === "focus_url") {
-      urlInput.focus();
-      urlInput.select();
-      return;
-    }
-    act("shortcut", { action });
+    // Every other combination is looked up in the one table the backend answers by: the
+    // strip says which keys were pressed and the backend says what they mean, from the
+    // settings. The strip used to carry a table of its own, which had never heard of a
+    // rebinding - Ctrl+T opened a tab after "New tab" had been moved, a combination the
+    // reader had unbound was still swallowed, and tab search and grouping had no key at
+    // all while the strip had the keyboard.
+    const combo = comboOf(event);
+    if (!boundCombos(settings).includes(combo)) return;
+    // Escape is left to the page as well, as it is inside a site: it closes what is open
+    // and still reaches the address bar, which puts the address back.
+    if (combo !== "escape") event.preventDefault();
+    act("shortcut", { combo });
   }, true);
 
   var suggestOpen = false;

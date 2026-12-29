@@ -96,43 +96,9 @@ export const DRAG_ACTIONS = {
 
 export const DRAG_DEFAULTS = { L: "open", R: "search", U: "copy", D: "save" };
 
-export const SHORTCUT_ACTIONS = {
-  new_tab: "New tab",
-  close_tab: "Close tab",
-  reopen_tab: "Reopen tab",
-  next_tab: "Next tab",
-  prev_tab: "Previous tab",
-  focus_url: "Focus address bar",
-  reload: "Reload",
-  fullscreen: "Fullscreen",
-  zoom_in: "Zoom in",
-  zoom_out: "Zoom out",
-  zoom_reset: "Reset zoom",
-  downloads: "Downloads",
-  bookmark: "Bookmark this page",
-  devtools: "Dev tools",
-  tab_search: "Search open tabs",
-  group_tab: "Group or ungroup this tab",
-};
-
-export const SHORTCUT_DEFAULTS = {
-  new_tab: "ctrl+t",
-  close_tab: "ctrl+w",
-  reopen_tab: "ctrl+shift+t",
-  next_tab: "ctrl+tab",
-  prev_tab: "ctrl+shift+tab",
-  focus_url: "ctrl+l",
-  reload: "ctrl+r",
-  fullscreen: "f11",
-  zoom_in: "ctrl+=",
-  zoom_out: "ctrl+-",
-  zoom_reset: "ctrl+0",
-  downloads: "ctrl+j",
-  bookmark: "ctrl+d",
-  devtools: "f12",
-  tab_search: "ctrl+shift+a",
-  group_tab: "ctrl+shift+g",
-};
+// The key table lives in `src/shortcuts.js`, which the chrome page reads as well; the
+// settings page keeps importing the part a reader can rebind from here.
+export { SHORTCUT_ACTIONS, SHORTCUT_DEFAULTS } from "../../shortcuts.js";
 
 export const TOOLBAR_CHOICES = [
   ["home", "Home"],
