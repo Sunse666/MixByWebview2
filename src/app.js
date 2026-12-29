@@ -1129,7 +1129,13 @@ function renderTabs() {
     if (!tabs.some((tab) => tab.id === key)) {
       leaveStrip(el);
       tabNodes.delete(key);
+      continue;
     }
+    // A live tab that is not in the order is a member of a collapsed group. Its element used
+    // to stay in the strip wherever it happened to be, so collapsing a group left on screen
+    // the very tabs it was meant to hide. The node stays in `tabNodes`, so expanding the
+    // group puts the same element back, handlers and all, through `placeInStrip`.
+    el.remove();
   }
 
   if (moved) slideFrom(before);

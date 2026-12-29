@@ -233,6 +233,7 @@ async function checkOverlay() {
   if (!only && !(await checkOverlay())) failures += 1;
   console.log(failures ? failures + " page(s) failed" : "all pages build");
   await import("./check-chrome.mjs");
+  await import("./check-strip.mjs");
   await import("./check-strings.mjs");
   await import("./check-address.mjs");
   await import("./check-dom.mjs");
