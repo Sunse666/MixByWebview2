@@ -427,6 +427,10 @@ impl AppState {
     }
 
     /// Tab state of one window.
+    ///
+    /// Lock order: a window's cores come before `settings`. A caller that needs both takes
+    /// the cores first and copies what it needs out of settings, because the other order is
+    /// the other half of a deadlock and parking_lot has no detection to break the tie.
     pub fn try_read_core(
         &self,
         label: &str,
@@ -1096,6 +1100,83 @@ pub fn show_error_page(app: &AppHandle, id: &str, failed_url: &str) -> Option<St
     }
     None
 }
+#[cfg(test)]
+mod lock_order_tests {
+    /// Cores come before settings, everywhere.
+    ///
+    /// `tab_new` holds a window's cores and then reads settings. `tab_close` read settings
+    /// first and then took the window's cores, which is the other half of a deadlock: opening
+    /// and closing a tab at the same moment could leave each waiting for what the other held,
+    /// and parking_lot has no detection to break the tie. A settings guard whose block also
+    /// takes a core lock is that order, so the sources are walked for it.
+    #[test]
+    fn nothing_takes_a_core_lock_while_it_holds_settings() {
+        fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    rust_files(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&root, &mut files);
+        assert!(
+            files.len() > 20,
+            "the sources were not found under {}",
+            root.display()
+        );
+
+        let mut guards = 0;
+        for path in files {
+            let Ok(source) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let lines: Vec<&str> = source.lines().collect();
+            for (start, line) in lines.iter().enumerate() {
+                let trimmed = line.trim();
+                let holds = trimmed.starts_with("let ")
+                    && trimmed.contains(".settings.")
+                    && (trimmed.ends_with(".read();") || trimmed.ends_with(".write();"));
+                if !holds {
+                    continue;
+                }
+                guards += 1;
+                // The guard lives until the block it was taken in closes.
+                let mut depth = 0i32;
+                for (offset, text) in lines[start..].iter().enumerate() {
+                    depth += text.matches('{').count() as i32 - text.matches('}').count() as i32;
+                    if depth < 0 {
+                        break;
+                    }
+                    let takes_cores = text.contains("read_core(")
+                        || text.contains("write_core(")
+                        || text.contains("selected_label(");
+                    if offset > 0 && takes_cores {
+                        panic!(
+                            "{}:{}: a core lock is taken while the settings guard from line {} is held\n{text}",
+                            path.display(),
+                            start + offset + 1,
+                            start + 1
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            guards >= 10,
+            "expected to find the settings guards in the sources, found {guards}"
+        );
+    }
+}
+
 #[cfg(test)]
 mod trusted_caller_tests {
     use super::*;

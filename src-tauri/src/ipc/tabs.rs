@@ -317,8 +317,11 @@ pub async fn tab_close(
         ));
         return Ok(());
     }
+    // Cores come before settings (see `AppState::try_read_core`). The flag is read into a
+    // local first because taking the settings lock and then a window's cores is the other
+    // half of a deadlock with `tab_new`, which holds the cores and then reads settings.
+    let menu_only = state.settings.read().tab_pinned_menu_only;
     {
-        let settings = state.settings.read();
         let pinned = state
             .try_read_core(window.label())
             .and_then(|core| {
@@ -328,7 +331,7 @@ pub async fn tab_close(
                     .map(|tab| tab.pinned)
             })
             .unwrap_or(false);
-        if pinned && settings.tab_pinned_menu_only && from_menu != Some(true) {
+        if pinned && menu_only && from_menu != Some(true) {
             crate::logging::info(&format!("{id} is pinned; only its menu may close it"));
             return Ok(());
         }
