@@ -492,18 +492,29 @@ pub async fn bookmark_toggle(
     window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<bool, AppError> {
+    let id = selected_label(&state, &window);
+    if id.is_empty() {
+        // `Ok(false)` here was indistinguishable from "the bookmark was removed", which is
+        // the other thing this command reports. With no page to bookmark the caller got a
+        // false and logged "bookmark -> false", and the reader saw the menu close as though
+        // something had happened.
+        return Err(AppError::new("no_tab", "there is no page to bookmark"));
+    }
+    bookmark_tab(&app, &state, &id).await
+}
+
+/// Toggles one tab's bookmark.
+pub(crate) async fn bookmark_tab(
+    app: &AppHandle,
+    state: &AppState,
+    id: &str,
+) -> Result<bool, AppError> {
     let (url, title) = {
-        let core = state.read_core(window.label());
-        match core
-            .selected
-            .as_ref()
-            .and_then(|id| core.tabs.iter().find(|tab| &tab.id == id))
-        {
+        let Some(core) = state.try_read_core(window_of_tab(id)) else {
+            return Err(AppError::new("no_tab", "there is no page to bookmark"));
+        };
+        match core.tabs.iter().find(|tab| tab.id == id) {
             Some(tab) => (tab.url.clone(), tab.title.clone()),
-            // `Ok(false)` here was indistinguishable from "the bookmark was removed", which is
-            // the other thing this command reports. With no page to bookmark the caller got a
-            // false and logged "bookmark -> false", and the reader saw the menu close as
-            // though something had happened.
             None => return Err(AppError::new("no_tab", "there is no page to bookmark")),
         }
     };

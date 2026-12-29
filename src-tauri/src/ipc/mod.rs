@@ -839,6 +839,30 @@ pub(crate) fn selected_label(state: &AppState, window: &tauri::Window) -> String
         .unwrap_or_default()
 }
 
+/// The tab a page-level action acts on.
+///
+/// A page's actions are about the page: the tab the caller is in, which for a key press is
+/// the tab on screen. A page in a background tab used to reach the tab the reader was looking
+/// at - reload it, close it, copy its address, bookmark it - without anyone touching anything
+/// there. The chrome strip and the menus are about the window, so they keep acting on the
+/// selected tab. None means there is nothing to act on.
+pub(crate) fn target_tab(
+    state: &AppState,
+    window: &tauri::Window,
+    webview: &tauri::Webview,
+) -> Option<String> {
+    if trusted(webview) {
+        let selected = selected_label(state, window);
+        return (!selected.is_empty()).then_some(selected);
+    }
+    let label = webview.label();
+    let core = state.try_read_core(window.label())?;
+    core.tabs
+        .iter()
+        .any(|tab| tab.id == label)
+        .then(|| label.to_string())
+}
+
 /// Ctrl+Tab follows the recency list, so it jumps to the last used tab.
 fn next_by_recency(mru: &[String], delta: isize) -> Option<String> {
     if mru.len() < 2 {

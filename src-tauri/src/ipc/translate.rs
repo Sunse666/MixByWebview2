@@ -82,15 +82,20 @@ pub async fn translate_toggle(
     state: State<'_, AppState>,
 ) -> Result<bool, AppError> {
     let id = selected_label(&state, &window);
+    Ok(translate_tab(&app, &state, &id))
+}
+
+/// Translates one tab, or puts its original back if it is already translated.
+pub(crate) fn translate_tab(app: &AppHandle, state: &AppState, id: &str) -> bool {
     if id.is_empty() {
-        return Ok(false);
+        return false;
     }
-    if state.ui.read().translated_tabs.contains(&id) {
-        restore_tab(&app, &state, &id);
-        return Ok(false);
+    if state.ui.read().translated_tabs.contains(id) {
+        restore_tab(app, state, id);
+        return false;
     }
-    start_tab(&app, &state, &id);
-    Ok(true)
+    start_tab(app, state, id);
+    true
 }
 
 /// The words the selection bubble shows, in the interface language.

@@ -48,46 +48,53 @@ pub async fn drag_probe(
     crate::logging::info("drag probe injected");
     Ok(())
 }
-pub(crate) fn zoom_by(app: &AppHandle, label: &str, delta: f64) -> Result<(), AppError> {
+/// Changes one tab's zoom by `delta`.
+pub(crate) fn zoom_by(
+    app: &AppHandle,
+    window_label: &str,
+    id: &str,
+    delta: f64,
+) -> Result<(), AppError> {
     let current = {
         let state = app.state::<AppState>();
-        let core = state.read_core(label);
-        let label = core.selected.clone();
-        label
-            .and_then(|id| {
-                core.tabs
-                    .iter()
-                    .find(|tab| tab.id == id)
-                    .map(|tab| tab.zoom)
-            })
+        let core = state.try_read_core(window_label);
+        core.as_ref()
+            .and_then(|core| core.tabs.iter().find(|tab| tab.id == id))
+            .map(|tab| tab.zoom)
             .unwrap_or(1.0)
     };
-    set_zoom(app, label, current + delta)
+    set_zoom(app, window_label, id, current + delta)
 }
 
-pub(crate) fn set_zoom(app: &AppHandle, label: &str, level: f64) -> Result<(), AppError> {
+/// Sets one tab's zoom.
+pub(crate) fn set_zoom(
+    app: &AppHandle,
+    window_label: &str,
+    id: &str,
+    level: f64,
+) -> Result<(), AppError> {
     let level = crate::zoom::normalize(level);
     let state = app.state::<AppState>();
 
-    let (id, url, incognito) = {
-        let core = state.read_core(label);
-        match core
-            .selected
-            .as_ref()
-            .and_then(|id| core.tabs.iter().find(|tab| &tab.id == id))
-        {
-            Some(tab) => (tab.id.clone(), tab.url.clone(), tab.incognito),
+    let (url, incognito) = {
+        let Some(core) = state.try_read_core(window_label) else {
+            return Ok(());
+        };
+        match core.tabs.iter().find(|tab| tab.id == id) {
+            Some(tab) => (tab.url.clone(), tab.incognito),
             None => return Ok(()),
         }
     };
 
     {
-        let mut core = state.write_core(label);
+        let Some(mut core) = state.try_write_core(window_label) else {
+            return Ok(());
+        };
         if let Some(tab) = core.tabs.iter_mut().find(|tab| tab.id == id) {
             tab.zoom = level;
         }
     }
-    if let Some(webview) = app.get_webview(&id) {
+    if let Some(webview) = app.get_webview(id) {
         webview.set_zoom(level)?;
     }
 
@@ -104,7 +111,7 @@ pub(crate) fn set_zoom(app: &AppHandle, label: &str, level: f64) -> Result<(), A
     }
 
     crate::logging::info(&format!("zoom -> {level:.1} for {url}"));
-    tell_panel(app, label, level);
+    tell_panel(app, window_label, level);
     Ok(())
 }
 
@@ -141,16 +148,18 @@ pub async fn zoom_step(
     window: tauri::Window,
     _state: State<'_, AppState>,
 ) -> Result<f64, AppError> {
-    let current = {
+    let (id, current) = {
         let state = app.state::<AppState>();
         let core = state.read_core(window.label());
-        core.selected
+        let selected = core.selected.clone();
+        let zoom = selected
             .as_ref()
             .and_then(|id| core.tabs.iter().find(|tab| &tab.id == id))
             .map(|tab| tab.zoom)
-            .unwrap_or(1.0)
+            .unwrap_or(1.0);
+        (selected.unwrap_or_default(), zoom)
     };
-    set_zoom(&app, window.label(), current + delta)?;
+    set_zoom(&app, window.label(), &id, current + delta)?;
     Ok(((current + delta) * 10.0).round() / 10.0)
 }
 

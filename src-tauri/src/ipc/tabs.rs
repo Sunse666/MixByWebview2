@@ -753,10 +753,16 @@ pub async fn tab_nav(
     state: State<'_, AppState>,
     action: String,
 ) -> Result<(), AppError> {
-    let Some(webview) = app.get_webview(&selected_label(&state, &window)) else {
+    let id = selected_label(&state, &window);
+    nav_tab(&app, &id, &action)
+}
+
+/// History navigation for one tab.
+pub(crate) fn nav_tab(app: &AppHandle, id: &str, action: &str) -> Result<(), AppError> {
+    let Some(webview) = app.get_webview(id) else {
         return Ok(());
     };
-    match action.as_str() {
+    match action {
         "back" => webview.eval("history.back()")?,
         "forward" => webview.eval("history.forward()")?,
         "reload" => webview.reload()?,

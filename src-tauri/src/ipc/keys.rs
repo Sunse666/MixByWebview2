@@ -71,39 +71,55 @@ pub async fn shortcut(
     proof: Option<crate::gesture::Proof>,
 ) -> Result<(), AppError> {
     // The check is here rather than in the match so a new action defaults to "not for a page".
-    let action = if trusted(&webview) {
-        // The chrome strip and the app's own pages name the action they want.
-        action.unwrap_or_default()
-    } else if let (Some(combo), Some(proof)) = (combo.as_deref(), proof.as_ref()) {
+    let action = match (action, combo.as_deref()) {
         // The injected forwarder reports the key combination or the gesture a person made,
-        // with a proof made for exactly that input. What the input means is decided here,
-        // from the settings, so no map in the page can turn a key into a window action.
-        crate::gesture::verify(proof, "shortcut", combo).map_err(|reason| {
-            crate::logging::warn(&format!("refused forwarded shortcut: {reason}"));
-            AppError::new("untrusted", reason)
-        })?;
-        let (shortcuts, gestures) = {
-            let settings = state.settings.read();
-            (settings.shortcuts.clone(), settings.gesture_map.clone())
-        };
-        match crate::tabs::resolve_input(&shortcuts, &gestures, combo) {
-            Some(action) => action,
-            // Bound to nothing: the page swallowed the key and there is nothing to do.
-            None => return Ok(()),
+        // and what it means is decided here, from the settings, so no map in the page can
+        // turn a key into a window action. A remote page has to prove it: only the forwarder
+        // can sign, and only for input a person really made (`gesture.rs`). The app's own
+        // pages are trusted and need no proof, but their keys are resolved the same way.
+        (None, Some(combo)) => {
+            if !trusted(&webview) {
+                let Some(proof) = proof.as_ref() else {
+                    crate::logging::warn("refused forwarded shortcut without a proof");
+                    return Err(AppError::new(
+                        "untrusted",
+                        "a forwarded shortcut needs a proof",
+                    ));
+                };
+                crate::gesture::verify(proof, "shortcut", combo).map_err(|reason| {
+                    crate::logging::warn(&format!("refused forwarded shortcut: {reason}"));
+                    AppError::new("untrusted", reason)
+                })?;
+            }
+            let (shortcuts, gestures) = {
+                let settings = state.settings.read();
+                (settings.shortcuts.clone(), settings.gesture_map.clone())
+            };
+            match crate::tabs::resolve_input(&shortcuts, &gestures, combo) {
+                Some(action) => action,
+                // Bound to nothing: the page swallowed the key and there is nothing to do.
+                None => return Ok(()),
+            }
         }
-    } else {
-        let action = action.unwrap_or_default();
-        if !page_may(&action) {
-            crate::logging::warn(&format!(
-                "refused shortcut {action} for a page that may not ask for it"
-            ));
-            return Err(AppError::new(
-                "untrusted",
-                "this action is not available to a page",
-            ));
+        // The chrome strip and the app's own pages name the action they want.
+        (Some(action), _) if trusted(&webview) => action,
+        (action, _) => {
+            let action = action.unwrap_or_default();
+            if !page_may(&action) {
+                crate::logging::warn(&format!(
+                    "refused shortcut {action} for a page that may not ask for it"
+                ));
+                return Err(AppError::new(
+                    "untrusted",
+                    "this action is not available to a page",
+                ));
+            }
+            action
         }
-        action
     };
+    // What the tab-level actions act on: the caller's own tab for a page, the selected tab
+    // for the strip and the menus (`target_tab`).
+    let target = target_tab(&state, &window, &webview);
     // No log line here on purpose: every shortcut would write one, and the logger flushes
     // each line to disk, so this used to be a file write per keystroke. The actions that
     // are worth knowing about (a developer tools window, a failed navigation) log
@@ -125,17 +141,22 @@ pub async fn shortcut(
             window_new(webview, app, state).await?;
         }
         "bookmark" => {
-            let _ = bookmark_toggle(app.clone(), window.clone(), state).await?;
+            if let Some(id) = target {
+                let _ = bookmark_tab(&app, &state, &id).await?;
+            }
         }
         "close_tab" => {
-            let id = selected_label(&state, &window);
-            if !id.is_empty() {
+            if let Some(id) = target {
                 tab_close(app, window.clone(), state, id, None).await?;
             }
         }
         "next_tab" => cycle_tab(&app, &window, 1).await,
         "prev_tab" => cycle_tab(&app, &window, -1).await,
-        "back" | "forward" => tab_nav(app, window, state, action).await?,
+        "back" | "forward" => {
+            if let Some(id) = target {
+                nav_tab(&app, &id, &action)?;
+            }
+        }
         "focus_url" => {
             let _ = window.set_focus();
             if let Some(chrome) = app.get_webview(&format!("{}-chrome", window.label())) {
@@ -145,16 +166,24 @@ pub async fn shortcut(
             let _ = app.emit_to(window.label(), "ui:focus-url", ());
         }
         "reload" => {
-            if let Some(webview) = app.get_webview(&selected_label(&state, &window)) {
-                let _ = webview.reload();
+            if let Some(id) = target {
+                nav_tab(&app, &id, "reload")?;
             }
         }
-        "zoom_in" => zoom_by(&app, window.label(), 0.1)?,
-        "zoom_out" => zoom_by(&app, window.label(), -0.1)?,
-        "zoom_reset" => set_zoom(&app, window.label(), 1.0)?,
+        "zoom_in" | "zoom_out" | "zoom_reset" => {
+            if let Some(id) = target {
+                match action.as_str() {
+                    "zoom_in" => zoom_by(&app, window.label(), &id, 0.1)?,
+                    "zoom_out" => zoom_by(&app, window.label(), &id, -0.1)?,
+                    _ => set_zoom(&app, window.label(), &id, 1.0)?,
+                }
+            }
+        }
         "print" => {
-            if let Some(webview) = app.get_webview(&selected_label(&state, &window)) {
-                let _ = webview.print();
+            if let Some(id) = target {
+                if let Some(webview) = app.get_webview(&id) {
+                    let _ = webview.print();
+                }
             }
         }
         "fullscreen" => {
@@ -177,20 +206,12 @@ pub async fn shortcut(
             }
         }
         "stop" => {
-            let target = selected_label(&state, &window);
-            if let Some(webview) = app.get_webview(&target) {
-                let _ = webview.eval("window.stop()");
+            if let Some(id) = target {
+                nav_tab(&app, &id, "stop")?;
             }
         }
         "copy_url" => {
-            let url = {
-                let core = state.read_core(window.label());
-                core.tabs
-                    .iter()
-                    .find(|tab| Some(&tab.id) == core.selected.as_ref())
-                    .map(|tab| tab.url.clone())
-                    .unwrap_or_default()
-            };
+            let url = url_of(&state, window.label(), target.as_deref());
             if !url.is_empty() {
                 let mut board = arboard::Clipboard::new()
                     .map_err(|err| AppError::new("clipboard", err.to_string()))?;
@@ -200,18 +221,13 @@ pub async fn shortcut(
             }
         }
         "duplicate_tab" => {
-            let url = {
-                let core = state.read_core(window.label());
-                core.tabs
-                    .iter()
-                    .find(|tab| Some(&tab.id) == core.selected.as_ref())
-                    .map(|tab| tab.url.clone())
-                    .unwrap_or_default()
-            };
+            let url = url_of(&state, window.label(), target.as_deref());
             tab_new(app, window.clone(), state, Some(url), None, None).await?;
         }
         "close_other_tabs" => {
-            let keep = selected_label(&state, &window);
+            let Some(keep) = target else {
+                return Ok(());
+            };
             let others: Vec<String> = {
                 let core = state.read_core(window.label());
                 core.tabs
@@ -226,21 +242,10 @@ pub async fn shortcut(
             }
         }
         "toggle_pin" => {
-            let (id, pinned) = {
-                let core = state.read_core(window.label());
-                match core
-                    .tabs
-                    .iter()
-                    .find(|tab| Some(&tab.id) == core.selected.as_ref())
-                {
-                    Some(tab) => (tab.id.clone(), tab.pinned),
-                    None => (String::new(), false),
-                }
-            };
-            if !id.is_empty() {
+            if let Some(id) = target {
                 let mut core = state.write_core(window.label());
                 if let Some(tab) = core.tabs.iter_mut().find(|tab| tab.id == id) {
-                    tab.pinned = !pinned;
+                    tab.pinned = !tab.pinned;
                 }
             }
         }
@@ -304,18 +309,21 @@ pub async fn shortcut(
             // Same command as the toolbar and the menus: the palette row used to start the
             // page script directly, so it could not put the original back, did not reset the
             // progress state, and reported a failure on a page that was already translated.
-            let _ = translate_toggle(app, window, state).await?;
+            if let Some(id) = target {
+                translate_tab(&app, &state, &id);
+            }
         }
         "group_tab" => {
-            let selected = selected_label(&state, &window);
-            let grouped = {
-                let core = state.read_core(window.label());
-                crate::ipc::is_grouped(&core, &selected)
-            };
-            if grouped {
-                group_remove(app.clone(), window.clone(), state, selected).await?;
-            } else {
-                group_add(app.clone(), window.clone(), state, selected, None).await?;
+            if let Some(id) = target {
+                let grouped = {
+                    let core = state.read_core(window.label());
+                    crate::ipc::is_grouped(&core, &id)
+                };
+                if grouped {
+                    group_remove(app.clone(), window.clone(), state, id).await?;
+                } else {
+                    group_add(app.clone(), window.clone(), state, id, None).await?;
+                }
             }
         }
         "close_overlay" => {
@@ -338,13 +346,14 @@ pub async fn shortcut(
                 .map_err(|err| AppError::new("overlay", err))?;
         }
         "devtools" => {
-            let target = selected_label(&state, &window);
-            match app.get_webview(&target) {
-                Some(webview) => {
-                    webview.open_devtools();
-                    crate::logging::info(&format!("devtools opened for {target}"));
+            if let Some(id) = target {
+                match app.get_webview(&id) {
+                    Some(webview) => {
+                        webview.open_devtools();
+                        crate::logging::info(&format!("devtools opened for {id}"));
+                    }
+                    None => crate::logging::warn(&format!("devtools: no webview for {id}")),
                 }
-                None => crate::logging::warn(&format!("devtools: no webview for {target}")),
             }
         }
         other => return Err(AppError::new("bad_shortcut", other)),
@@ -352,10 +361,76 @@ pub async fn shortcut(
     Ok(())
 }
 
+/// The address of one tab of a window, if it is there.
+fn url_of(state: &AppState, window_label: &str, id: Option<&str>) -> String {
+    let Some(id) = id else {
+        return String::new();
+    };
+    let Some(core) = state.try_read_core(window_label) else {
+        return String::new();
+    };
+    core.tabs
+        .iter()
+        .find(|tab| tab.id == id)
+        .map(|tab| tab.url.clone())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{page_may, FROM_A_PAGE};
     use crate::tabs::resolve_input;
+
+    #[test]
+    fn a_page_level_action_acts_on_the_callers_own_tab() {
+        // A page in a background tab used to reach the tab the reader was looking at. Every
+        // arm that acts on a tab has to read `target`, which `target_tab` resolves to the
+        // caller's own tab for a page; an arm that went back to `selected_label` would
+        // reopen that.
+        let source = include_str!("keys.rs");
+        let dispatch = source
+            .split_once("match action.as_str() {")
+            .and_then(|(_, rest)| rest.split_once("other => return Err"))
+            .expect("the dispatch is in this file")
+            .0;
+        for action in [
+            "bookmark",
+            "close_tab",
+            "back",
+            "forward",
+            "reload",
+            "zoom_in",
+            "zoom_out",
+            "zoom_reset",
+            "print",
+            "stop",
+            "copy_url",
+            "duplicate_tab",
+            "close_other_tabs",
+            "toggle_pin",
+            "translate",
+            "group_tab",
+            "devtools",
+        ] {
+            let start = dispatch
+                .find(&format!("\"{action}\""))
+                .unwrap_or_else(|| panic!("no arm for {action}"));
+            let arm = &dispatch[start..];
+            let end = arm[1..]
+                .find("\n        \"")
+                .map(|index| index + 1)
+                .unwrap_or(arm.len());
+            let arm = &arm[..end];
+            assert!(
+                arm.contains("target"),
+                "{action} must act on the caller's tab: {arm}"
+            );
+            assert!(
+                !arm.contains("selected_label"),
+                "{action} must not act on the selected tab: {arm}"
+            );
+        }
+    }
 
     #[test]
     fn a_page_may_ask_for_the_things_a_page_produces() {
