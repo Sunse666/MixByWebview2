@@ -112,12 +112,13 @@ pub(crate) fn set_zoom(
     }
 
     crate::logging::info(&format!("zoom -> {level:.1} for {url}"));
-    tell_panel(app, window_label, level);
+    tell_zoom(app, window_label, level);
     Ok(())
 }
 
-/// Keeps an open zoom panel in step with a zoom changed from the wheel or the keyboard.
-fn tell_panel(app: &AppHandle, label: &str, level: f64) {
+/// Keeps an open zoom panel, and the toolbar's zoom button, in step with a zoom changed from
+/// the wheel or the keyboard.
+fn tell_zoom(app: &AppHandle, label: &str, level: f64) {
     let overlay = {
         let state = app.state::<crate::ipc::AppState>();
         let slots = state.windows.overlay.read();
@@ -127,6 +128,12 @@ fn tell_panel(app: &AppHandle, label: &str, level: f64) {
         if let Some(view) = app.get_webview(&overlay) {
             let _ = view.eval(format!("window.__mixZoom && window.__mixZoom({level});"));
         }
+    }
+    // The toolbar's button carries the level in its tooltip. It used to learn of a change
+    // only when something else redrew the toolbar, so a wheel zoom left it at the old figure
+    // for as long as nothing else happened.
+    if let Some(chrome) = app.get_webview(&format!("{label}-chrome")) {
+        let _ = chrome.eval(format!("window.__mixZoom && window.__mixZoom({level});"));
     }
 }
 
@@ -823,6 +830,23 @@ pub async fn url_action(
 mod tests {
     use super::{bounded, find_script};
     use crate::ipc::{Article, Ui};
+
+    /// The toolbar's zoom button says what the level is. A zoom changed from the page used to
+    /// reach only an open panel, so the button kept the old figure until something else
+    /// happened to redraw the toolbar.
+    #[test]
+    fn a_zoom_change_reaches_the_toolbar_and_not_only_the_open_panel() {
+        let source = include_str!("nav.rs");
+        // Up to the function's own closing brace, which is the first one at the left margin;
+        // the checkout's line endings are not this test's business.
+        let body = source
+            .split_once("fn tell_zoom(")
+            .and_then(|(_, rest)| rest.split_once("\n}"))
+            .expect("tell_zoom is in nav.rs")
+            .0;
+        assert!(body.contains("format!(\"{label}-chrome\")"), "{body}");
+        assert!(body.contains("window.__mixZoom"), "{body}");
+    }
 
     /// The shape `permission_request` remembers a decision by.
     ///

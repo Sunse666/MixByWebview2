@@ -227,7 +227,104 @@ function keydowns() {
   expect("Escape during a composition closes nothing", press(committing, { key: "Escape", isComposing: true }).did, []);
 }
 
-for (const run of [popup, translate, audio, keydowns]) {
+/** A tab event: only a change of the tab on screen, or of its address, redraws the toolbar. */
+async function tabEvents() {
+  const [text] = handlersAfter('listen("tabs:changed", ');
+  // The strip's own state, behind the four things the handler reaches for.
+  const state = {
+    own: "main",
+    tabs: [{ id: "t1", url: "https://example.com/" }],
+    selected: "t1",
+    asked: [],
+    drawn: [],
+  };
+  const sandbox = {
+    translateOn: false,
+    toolbarKey: () => {
+      const active = state.tabs.find((tab) => tab.id === state.selected);
+      return (state.selected || "") + "\n" + (active ? active.url || "" : "");
+    },
+    setTabs: (payload) => {
+      if (payload.window && payload.window !== state.own) return;
+      state.tabs = payload.tabs || [];
+      state.selected = payload.selected || null;
+    },
+    invoke: async (command) => {
+      state.asked.push(command);
+      return command === "translate_state" ? true : null;
+    },
+    // A list handed in is a list that was read for this redraw; nothing means the cache.
+    renderToolbar: (list) => {
+      state.drawn.push(list === undefined ? "cached" : "read");
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext("globalThis.handler = " + text + ";", sandbox);
+  const send = async (payload) => {
+    state.asked.length = 0;
+    state.drawn.length = 0;
+    sandbox.translateOn = false;
+    sandbox.handler({ payload });
+    await turn();
+    return { asked: state.asked.slice(), drawn: state.drawn.slice(), on: sandbox.translateOn };
+  };
+  const tabs = (...list) => list.map(([id, url]) => ({ id, url }));
+  const nothing = { asked: [], drawn: [], on: false };
+  const refresh = { asked: ["translate_state"], drawn: ["cached"], on: true };
+
+  // What a busy window sends all day: titles, icons, a tab opened, closed or moved in the
+  // background, and the lists of its other windows.
+  expect("a tab whose title changed asks nothing", await send({ tabs: tabs(["t1", "https://example.com/"]), selected: "t1" }), nothing);
+  expect(
+    "a tab opened in the background asks nothing",
+    await send({ tabs: tabs(["t1", "https://example.com/"], ["t2", "https://other.test/"]), selected: "t1" }),
+    nothing,
+  );
+  expect(
+    "a tab closed in the background asks nothing",
+    await send({ tabs: tabs(["t1", "https://example.com/"]), selected: "t1" }),
+    nothing,
+  );
+  expect("a list from another window asks nothing", await send({ window: "second", tabs: tabs(["z1", "https://elsewhere.test/"]), selected: "z1" }), nothing);
+  expect(
+    "a tab moved in the strip asks nothing",
+    await send({ tabs: tabs(["t2", "https://other.test/"], ["t1", "https://example.com/"]), selected: "t1" }),
+    nothing,
+  );
+
+  // The two things the buttons are drawn from.
+  expect(
+    "another tab on screen redraws the toolbar",
+    await send({ tabs: tabs(["t2", "https://other.test/"], ["t1", "https://example.com/"]), selected: "t2" }),
+    refresh,
+  );
+  expect(
+    "the same tab at another address redraws the toolbar",
+    await send({ tabs: tabs(["t2", "https://other.test/next"], ["t1", "https://example.com/"]), selected: "t2" }),
+    refresh,
+  );
+  expect(
+    "the same tab at the same address asks nothing",
+    await send({ tabs: tabs(["t2", "https://other.test/next"], ["t1", "https://example.com/"]), selected: "t2" }),
+    nothing,
+  );
+  expect("losing the last tab redraws the toolbar", await send({ tabs: [], selected: null }), refresh);
+  expect("an empty window staying empty asks nothing", await send({ tabs: [], selected: null }), nothing);
+
+  // The list itself still comes from the cache, and only `ext:changed` reads it again.
+  expect(
+    "an extension change is what reads the list",
+    source.includes('listen("ext:changed", guarded(async () => renderToolbar(await invoke("ext_list"))))'),
+    true,
+  );
+
+  const [zoom] = handlersAfter("window.__mixZoom = ");
+  const redrawn = [];
+  new Function("renderToolbar", "return (" + zoom + ");")((list) => redrawn.push(list))(1.2);
+  expect("a zoom changed from the page redraws the toolbar", redrawn, [undefined]);
+}
+
+for (const run of [popup, translate, audio, keydowns, tabEvents]) {
   try {
     await run();
   } catch (error) {
@@ -239,4 +336,4 @@ if (problems.length) {
   for (const problem of problems) console.error("FAIL " + problem);
   process.exit(1);
 }
-console.log("ok   toolbar: a popup opens only the web, translate runs once, and the address bar asks once");
+console.log("ok   toolbar: a popup opens only the web, translate runs once, the address bar asks once, a tab event only redraws what changed");

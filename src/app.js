@@ -1593,6 +1593,17 @@ function windowTag() {
   return id.split("-tab-")[0];
 }
 
+/// What the toolbar's buttons are drawn from, besides the lists and states that change on
+/// events of their own: which tab is on screen, and which address it is at.
+///
+/// `tabs:changed` arrives for every tab in the window - a title, an icon, a tab opened or
+/// closed in the background, and every event of every other window - and none of that
+/// changes a single button.
+function toolbarKey() {
+  const active = tabs.find((tab) => tab.id === selected);
+  return (selected || "") + "\n" + (active ? active.url || "" : "");
+}
+
 function setTabs(payload) {
   // Every window receives every tab event, so a list that belongs to another window is
   // dropped: drawing it would put another window's tabs in this strip.
@@ -1718,8 +1729,15 @@ document.addEventListener("mousedown", (event) => {
 
 window.__mixSettingsChanged = async () => {
   settings = (await invoke("settings_get").catch(() => null)) || settings;
-  renderToolbar((await invoke("ext_list").catch(() => [])) || []);
+  renderToolbar();
   renderBookmarks((await invoke("bookmark_list").catch(() => [])) || []);
+};
+
+// A zoom changed from the page (Ctrl and the wheel, Ctrl with + and -) reaches the open
+// panel and this strip from the backend. The button carries the level in its tooltip, and
+// it used to learn of a change only when something else redrew the toolbar.
+window.__mixZoom = () => {
+  renderToolbar();
 };
 
 async function boot() {
@@ -1731,19 +1749,30 @@ async function boot() {
   // measurement of that strip depends on.
   applyTabShape();
 
+  // The extension list is read once here, before anything can arrive, because the tab
+  // events below redraw the toolbar from the cached list: `ext:changed` is what refreshes it.
+  currentExtensions = (await invoke("ext_list").catch(() => [])) || [];
+
   await listen("tabs:changed", (event) => {
+    const before = toolbarKey();
     setTabs(event.payload);
+    // Every tab event used to mean four round trips and a rebuilt toolbar: the translation
+    // state, the extension list, the bookmarks and the zoom level, for a title that changed
+    // on a tab nobody is looking at. Everything the toolbar draws besides the tab on screen
+    // and its address has an event of its own (`ext:changed`, `bookmarks:changed`,
+    // `translate:done`, `tab:audio`, `settings:changed`, and `__mixZoom` for the wheel), so
+    // only those two changing need a redraw here.
+    if (toolbarKey() === before) return;
     invoke("translate_state")
       .then((on) => {
         translateOn = Boolean(on);
-        return invoke("ext_list");
+        renderToolbar();
       })
-      .then((list) => renderToolbar(list))
       .catch(() => {});
   });
   await listen("bookmarks:changed", guarded(async () => {
     renderBookmarks(await invoke("bookmark_list"));
-    renderToolbar(await invoke("ext_list"));
+    renderToolbar();
   }));
   await listen("ext:changed", guarded(async () => renderToolbar(await invoke("ext_list"))));
   // Translation can also be started from the app menu, which is a webview of its own: the
@@ -1777,7 +1806,7 @@ async function boot() {
     applyTabShape();
     renderTabs();
     renderBookmarks(await invoke("bookmark_list"));
-    renderToolbar(await invoke("ext_list"));
+    renderToolbar();
     // No fitStrip() here: renderBookmarks above does it, because the bookmarks row is the one
     // part of the strip a setting can add or remove.
   }));
@@ -1900,7 +1929,8 @@ async function boot() {
   });
 
   renderDownloads((await invoke("download_list").catch(() => [])) || [], false);
-  renderToolbar((await invoke("ext_list").catch(() => [])) || []);
+  // The extension list was read above, before the listeners: `ext:changed` is what refreshes it.
+  renderToolbar();
   renderBookmarks((await invoke("bookmark_list").catch(() => [])) || []);
 
   for (const button of document.querySelectorAll("[data-window]")) {
