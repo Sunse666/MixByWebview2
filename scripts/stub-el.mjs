@@ -102,6 +102,7 @@ export class El {
   getBoundingClientRect() { return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
   get firstChild() { return this.children[0] || null; }
   get childElementCount() { return this.children.length; }
+  get isConnected() { return this.parent !== null; }
 }
 
 /** What a node holds, as one line: for a failure that says a panel is empty. */

@@ -166,6 +166,6 @@ if (problems.length) {
   for (const problem of problems) console.error("FAIL " + problem);
   process.exit(1);
 }
-// A toast from the refused clear is still on its way out; nothing else is waiting.
+// The toast from the refused clear is still on its way out; the gate carries on with the
+// next page while it does.
 console.log("ok   history: the search waits for a pause, and the clear button is not live while it runs");
-process.exit(0);

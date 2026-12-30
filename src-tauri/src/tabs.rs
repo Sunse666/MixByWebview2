@@ -1030,6 +1030,51 @@ mod tests {
     }
 
     #[test]
+    fn the_video_bar_follows_events_instead_of_watching_every_frame() {
+        // The bar is injected into every frame of every page. It used to watch the whole
+        // document for mutations and run its placement four times a second in each frame, so
+        // a page that keeps re-rendering itself made every frame do work for a video it did
+        // not have. `scripts/check-video.mjs` runs the block; this is what keeps the two
+        // things that cost that from coming back.
+        let block = SHORTCUT_FORWARDER
+            .split_once("// A small player bar over the video the pointer is on.")
+            .and_then(|(_, rest)| {
+                rest.split_once("// Keyboard control for the video the pointer is on.")
+            })
+            .expect("the video bar block is in the forwarder")
+            .0;
+        // The wiring's own comment names both of them, so it is the code that is searched.
+        let code: String = block
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!code.contains("MutationObserver"), "{code}");
+        assert!(!code.contains("setInterval"), "{code}");
+        for trigger in [
+            "window.addEventListener(\"resize\", soon",
+            "document.addEventListener(\"scroll\", soon",
+            "new ResizeObserver(soon)",
+            "\"pointermove\"",
+            "\"loadedmetadata\"",
+        ] {
+            assert!(
+                block.contains(trigger),
+                "the bar no longer listens for {trigger}"
+            );
+        }
+        let moving = block
+            .split_once("\"pointermove\"")
+            .and_then(|(_, rest)| rest.split_once("})"))
+            .map(|(head, _)| head)
+            .unwrap_or_default();
+        assert!(
+            moving.contains("soon();"),
+            "a pointer move no longer re-places the bar"
+        );
+    }
+
+    #[test]
     fn what_a_page_may_ask_for_is_signed_by_the_forwarder() {
         // These act on the reader's window, clipboard or disk, so the injected script sends
         // each of them with a proof and the backend refuses it otherwise. A call site that

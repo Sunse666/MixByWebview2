@@ -1319,11 +1319,13 @@
     if (!video) {
       current = null;
       hovering = false;
+      watch(null);
       if (bar) bar.style.opacity = "0";
       return;
     }
     var changed = video !== current;
     current = video;
+    watch(video);
     ensureBar();
     if (rateButton) {
       rateButton.textContent = video.playbackRate === 1 ? "1x" : video.playbackRate + "x";
@@ -1361,11 +1363,26 @@
     placeTimer = requestAnimationFrame(place);
   };
 
+  /// Follows the one video the bar is on, so a player that changes size under a pointer
+  /// that is not moving - its own fullscreen button, a page that animates its player - is
+  /// still noticed.
+  var sizeWatcher = typeof ResizeObserver === "function" ? new ResizeObserver(soon) : null;
+  var watched = null;
+  var watch = function (video) {
+    if (!sizeWatcher || video === watched) return;
+    if (watched) sizeWatcher.unobserve(watched);
+    watched = video;
+    if (video) sizeWatcher.observe(video);
+  };
+
   window.addEventListener("resize", soon, { passive: true });
   document.addEventListener("scroll", soon, { passive: true, capture: true });
   document.addEventListener(
     "pointermove",
     function (event) {
+      // Every move, not only the ones that cross the edge of the bar: nothing polls any
+      // more, so this is what notices that the video has moved or that a new one appeared.
+      soon();
       var inside = near(event.clientX, event.clientY);
       if (inside === hovering) return;
       hovering = inside;
@@ -1378,28 +1395,30 @@
     hovering = false;
     if (shown) fade();
   });
-  ["play", "pause", "ended", "loadedmetadata", "emptied", "ratechange"].forEach(function (name) {
-    document.addEventListener(
-      name,
-      function (event) {
-        if (!event.target || event.target.tagName !== "VIDEO") return;
-        if (floating && event.target === floating.video && (name === "ended" || name === "emptied")) {
-          exitFloating();
-        }
-        if (name !== "ended" && name !== "emptied") current = null;
-        if (name === "play" || name === "pause" || name === "loadedmetadata") dressMetadata();
-        soon();
-      },
-      true,
-    );
-  });
-  if (window.MutationObserver) {
-    new MutationObserver(soon).observe(document.documentElement || document, {
-      childList: true,
-      subtree: true,
-    });
-  }
-  setInterval(soon, 250);
+  ["play", "pause", "ended", "loadedmetadata", "loadeddata", "emptied", "ratechange", "resize"].forEach(
+    function (name) {
+      document.addEventListener(
+        name,
+        function (event) {
+          if (!event.target || event.target.tagName !== "VIDEO") return;
+          if (floating && event.target === floating.video && (name === "ended" || name === "emptied")) {
+            exitFloating();
+          }
+          if (name !== "ended" && name !== "emptied") current = null;
+          if (name === "play" || name === "pause" || name === "loadedmetadata") dressMetadata();
+          soon();
+        },
+        true,
+      );
+    },
+  );
+  // Nothing watches the document and nothing polls. Both used to: a `MutationObserver` on
+  // the whole tree and a 250 ms timer, in every frame of every page, because this script is
+  // injected into all of them. A page that keeps re-rendering itself - a feed, a chat - paid
+  // for a callback per mutation in each frame, and every frame ran `pick` four times a
+  // second whether it had a video or not. The bar now follows what a reader does: the
+  // pointer moving, the page scrolling or resizing, the video reporting a change, and the
+  // video it is on changing size.
   document.addEventListener("enterpictureinpicture", function () {
     hovering = false;
     shown = false;
