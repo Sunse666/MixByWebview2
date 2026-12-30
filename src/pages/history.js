@@ -240,9 +240,12 @@ async function boot() {
   /// How many matching rows are on screen. Every visit is kept in memory, but the list is
   /// drawn a page at a time.
   let shownRows = PAGE;
+  /// The text the list on screen was drawn for. Everything reads this rather than the
+  /// field, so "Select all" and the rows can never disagree about which rows there are.
+  let query = "";
 
   const visible = () => {
-    const needle = search.value.trim().toLowerCase();
+    const needle = query;
     return visits
       .filter((visit) => matches(visit, needle))
       .filter((visit) => !siteFilter || hostOf(visit.url) === siteFilter);
@@ -314,7 +317,7 @@ async function boot() {
       const empty = document.createElement("div");
       empty.className = "empty";
       // A search or a site chip that hides every recorded visit is not an empty history.
-      const filtered = Boolean(search.value.trim()) || Boolean(siteFilter);
+      const filtered = Boolean(query) || Boolean(siteFilter);
       empty.textContent = filtered ? t("No matches") : t("Nothing recorded yet.");
       list.append(empty);
       return;
@@ -358,11 +361,19 @@ async function boot() {
 
 
 
+  // A search redraws up to five hundred rows, and typing is one input event per keystroke:
+  // every keystroke but the last drew a list that the next one threw away, and the field
+  // lagged behind the letters in it. The list is drawn once the typing pauses.
+  let searchTimer = null;
   search.addEventListener("input", () => {
-    // A new query starts at the first page of matches: keeping the old count would skip the
-    // top of a different result set.
-    shownRows = PAGE;
-    paint();
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      // A new query starts at the first page of matches: keeping the old count would skip the
+      // top of a different result set.
+      query = search.value.trim().toLowerCase();
+      shownRows = PAGE;
+      paint();
+    }, 150);
   });
 
   selectAll.addEventListener("click", () => {
@@ -394,28 +405,37 @@ async function boot() {
   });
 
   clearAll.addEventListener("click", async () => {
-    // history_clear is not one of the writes withFeedback reports, so a failed clear has to
-    // be said here; it used to empty the page and leave the file untouched.
-    const cleared = await invoke("history_clear").then(
-      () => true,
-      (reason) => reason,
-    );
-    if (cleared !== true) {
-      const detail = (cleared && (cleared.message || cleared.code)) || cleared;
-      toast(String(detail || t("Could not clear:")), true);
-      return;
+    // Clearing rewrites the whole file and takes a moment, and the button used to stay live
+    // while it ran: a second press started a second clear over the first, and whichever
+    // answered last decided what the page showed.
+    if (clearAll.disabled) return;
+    clearAll.disabled = true;
+    try {
+      // history_clear is not one of the writes withFeedback reports, so a failed clear has to
+      // be said here; it used to empty the page and leave the file untouched.
+      const cleared = await invoke("history_clear").then(
+        () => true,
+        (reason) => reason,
+      );
+      if (cleared !== true) {
+        const detail = (cleared && (cleared.message || cleared.code)) || cleared;
+        toast(String(detail || t("Could not clear:")), true);
+        return;
+      }
+      visits = [];
+      selection.clear();
+      // A chip left active after the clear would keep filtering the next visits with no chip
+      // on screen to turn it off.
+      siteFilter = "";
+      // Otherwise "Load more" stays up until the next poll compares the old count with the
+      // empty list.
+      shownRows = PAGE;
+      paintSuggestions();
+      paintSites();
+      paint();
+    } finally {
+      clearAll.disabled = false;
     }
-    visits = [];
-    selection.clear();
-    // A chip left active after the clear would keep filtering the next visits with no chip
-    // on screen to turn it off.
-    siteFilter = "";
-    // Otherwise "Load more" stays up until the next poll compares the old count with the
-    // empty list.
-    shownRows = PAGE;
-    paintSuggestions();
-    paintSites();
-    paint();
   });
 
   const reload = async () => {

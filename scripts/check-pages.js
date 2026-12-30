@@ -253,6 +253,9 @@ async function checkOverlay() {
   await import("./check-chrome.mjs");
   await import("./check-strip.mjs");
   await import("./check-downloads.mjs");
+  await import("./check-menus.mjs");
+  await import("./check-bar.mjs");
+  await import("./check-history.mjs");
   await import("./check-strings.mjs");
   await import("./check-address.mjs");
   await import("./check-dom.mjs");

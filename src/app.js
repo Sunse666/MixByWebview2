@@ -5,7 +5,7 @@ import { applyStatic, setLanguage, t } from "./i18n.js";
 // What the address bar does with what was typed into it lives in `address.js`: the new tab
 // page asks the same question, and answering it differently is what made a search typed
 // there replace the tab with the "not a web address" page.
-import { APP_ORIGIN, commitPlan } from "./address.js";
+import { APP_ORIGIN, commitPlan, isOpenableUrl } from "./address.js";
 // What a key combination means is the backend's answer, from the settings: the strip only
 // has to know which keys are bound at all, and spell them the way the table does.
 import { boundCombos, comboOf } from "./shortcuts.js";
@@ -1163,31 +1163,38 @@ async function runTranslate() {
 }
 
 async function toggleTranslate() {
-  if (!selected) return;
-
-  const already = await invoke("translate_state").catch(() => false);
-  if (already) {
-    try {
-      await invoke("translate_restore");
-    } catch (failure) {
-      fail(failure);
+  // A translation takes seconds to finish and the button stays live meanwhile, so a second
+  // press used to start a second one over the first: two runs writing the same page, and the
+  // first one's answer deciding the toolbar. While one is in flight the button means nothing.
+  if (!selected || toggleTranslate.busy) return;
+  toggleTranslate.busy = true;
+  try {
+    const already = await invoke("translate_state").catch(() => false);
+    if (already) {
+      try {
+        await invoke("translate_restore");
+      } catch (failure) {
+        fail(failure);
+        return;
+      }
+      translateOn = false;
+      renderToolbar(currentExtensions);
       return;
     }
-    translateOn = false;
-    renderToolbar(currentExtensions);
-    return;
-  }
 
-  let started = await runTranslate();
-  if (started === null) return;
-  if (!started) {
-    await new Promise((resolve) => setTimeout(resolve, 700));
-    started = await runTranslate();
+    let started = await runTranslate();
     if (started === null) return;
+    if (!started) {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      started = await runTranslate();
+      if (started === null) return;
+    }
+    translateOn = started;
+    translateOn = await invoke("translate_state").catch(() => translateOn);
+    renderToolbar(currentExtensions);
+  } finally {
+    toggleTranslate.busy = false;
   }
-  translateOn = started;
-  translateOn = await invoke("translate_state").catch(() => translateOn);
-  renderToolbar(currentExtensions);
 }
 
 function openSearchPanel(kind) {
@@ -1205,6 +1212,14 @@ function openTabSearch() {
 }
 
 const audioState = {};
+
+/// Forgets the audio state of tabs that are gone. Tab ids are never reused, so without this
+/// every tab that ever played anything stayed in the table for as long as the window lived.
+function pruneAudio(state, liveIds) {
+  for (const id of Object.keys(state)) {
+    if (!liveIds.has(id)) delete state[id];
+  }
+}
 
 async function takeScreenshot() {
   try {
@@ -1589,6 +1604,7 @@ function setTabs(payload) {
   tabs = payload.tabs || [];
   groups = payload.groups || [];
   selected = payload.selected || null;
+  pruneAudio(audioState, new Set(tabs.map((tab) => tab.id)));
   try {
     renderTabs();
   } catch (error) {
@@ -1836,6 +1852,13 @@ async function boot() {
   });
   await listen("ui:open-url", (event) => {
     const url = event.payload;
+    // A page chooses the address of a popup, so only the web and the app's own pages are
+    // opened here. The backend already turns the others away; this is the second lock, and
+    // the log line says what was refused when a site then reports that nothing happened.
+    if (!isOpenableUrl(url)) {
+      report("ui open-url ignored: " + String(url).slice(0, 200));
+      return;
+    }
     // A link opened from a tab that is still on the new tab page belongs in that tab: the
     // page was opened to be used, and leaving an empty new tab behind is what a reader
     // notices. `tab_reuse_blank` turns that off for anyone who wants a new tab every time.
@@ -2018,8 +2041,10 @@ async function boot() {
       return;
     }
     if (event.key.length === 1 || event.key === "Backspace" || event.key === "Delete") {
+      // Only the query is put back here. `input` follows this event and is what feeds the
+      // suggestions, so asking here as well sent every keystroke twice - once with the text
+      // from before the key and once with the text after it.
       restoreQuery();
-      feedSuggest(urlInput.value);
     }
   });
   urlInput.addEventListener("input", () => feedSuggest(urlInput.value));
@@ -2129,6 +2154,10 @@ async function boot() {
   };
 
   urlInput.addEventListener("keydown", (event) => {
+    // A press that confirms an input method's candidate window is not a commit: Enter there
+    // belongs to the composition, and committing the half-typed letters opened a search for
+    // them instead of waiting for the word.
+    if (event.isComposing) return;
     if (event.key === "Enter") {
       commitAddress(urlInput.value);
       closeSuggest();

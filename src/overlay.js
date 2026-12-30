@@ -17,7 +17,7 @@ window.addEventListener("blur", () => {
   invoke("overlay_close").catch(() => {});
 });
 import { applyStatic, setLanguage, t } from "./i18n.js";
-import { commitPlan, internalPage } from "./address.js";
+import { commitPlan, internalPage, isOpenableUrl } from "./address.js";
 import { reconcile, setText } from "./reconcile.js";
 const { listen } = window.__TAURI__.event;
 
@@ -430,11 +430,15 @@ async function bootAppMenu() {
     text.textContent = label;
 
     entry.append(mark, text);
-    if (hint) {
+    // An empty hint still gets its place, so a row whose hint changes in place - a tick, a
+    // reason - has somewhere to write it.
+    entry.hint = null;
+    if (hint !== undefined) {
       const side = document.createElement("span");
       side.className = "hint";
       side.textContent = hint;
       entry.append(side);
+      entry.hint = side;
     }
     if (onPick) {
       // The same guard the menu rows carry: a rejected pick writes its reason into the
@@ -673,13 +677,13 @@ async function bootAppMenu() {
     }
     for (const ext of loaded) {
       const shown = !(hidden.has(ext.key) || hidden.has(ext.name));
-      entryRow(list, {
+      const entry = entryRow(list, {
         icon: ext.icon || null,
         label: ext.version ? `${ext.name} ${ext.version}` : ext.name,
         hint: shown ? "\u2713" : "",
         title: ext.description || ext.name,
         // The row is the switch: hiding an extension here is the same write the extensions
-        // page makes, and the column redraws so the tick follows the pointer's click.
+        // page makes.
         onPick: async () => {
           const next = new Set(hidden);
           if (next.has(ext.key) || next.has(ext.name)) {
@@ -689,13 +693,13 @@ async function bootAppMenu() {
             next.add(ext.key || ext.name);
           }
           await invoke("settings_set", { patch: { hidden_extensions: [...next] } });
-          // The redraw reads this set; without storing the saved one here the tick stayed
-          // on the state the column was built with and a second click repeated the first.
           hidden = next;
-          const again = [...appMenu.querySelectorAll(".row")].find(
-            (row) => row.dataset.sub !== undefined && row.dataset.sub === openSub?.dataset.for,
-          );
-          if (again) again.dispatchEvent(new PointerEvent("pointerenter"));
+          // The tick is written on the row that was pressed. This used to ask for the column
+          // again by sending a pointer event to the row that opened it, which either did
+          // nothing at all - the column was already open, so the tick stayed as it had been
+          // built and the press looked like it had failed - or, once the pointer had moved
+          // away, rebuilt every row under a pointer that was on its way back.
+          entry.hint.textContent = next.has(ext.key) || next.has(ext.name) ? "" : "\u2713";
         },
       });
     }
@@ -2171,21 +2175,29 @@ async function bootMenu() {
     }
   };
 
+  // A page chooses the address of the link or the picture under the pointer, so only the web
+  // and the app's own pages may be opened from here: a `file:` address used to put a file
+  // from the reader's disk in a tab, and a `javascript:` or `data:` one a page of the page's
+  // own making. Copying still works for everything else.
   if (context.link) {
-    item("\u2197", "Open link in new tab", "", () => invoke("tab_new", { url: context.link }));
+    if (isOpenableUrl(context.link)) {
+      item("\u2197", "Open link in new tab", "", () => invoke("tab_new", { url: context.link }));
+    }
     item("\u2398", "Copy link address", "", () => copy(context.link));
     divider();
   }
   if (context.image) {
-    item("\u25a3", "Open image in new tab", "", () => invoke("tab_new", { url: context.image }));
+    if (isOpenableUrl(context.image)) {
+      item("\u25a3", "Open image in new tab", "", () => invoke("tab_new", { url: context.image }));
+      // Reverse image search is a third-party request with the picture's address in it, so
+      // the row says whose engine takes it rather than leaving that to be guessed.
+      item("\u2315", "Search this image on Google", "", async () => {
+        const url = "https://www.google.com/searchbyimage?image_url=" + encodeURIComponent(context.image);
+        await invoke("tab_new", { url });
+        await invoke("overlay_close");
+      });
+    }
     item("\u2398", "Copy image address", "", () => copy(context.image));
-    // Reverse image search is a third-party request with the picture's address in it, so
-    // the row says whose engine takes it rather than leaving that to be guessed.
-    item("\u2315", "Search this image on Google", "", async () => {
-      const url = "https://www.google.com/searchbyimage?image_url=" + encodeURIComponent(context.image);
-      await invoke("tab_new", { url });
-      await invoke("overlay_close");
-    });
     item("\u2b07", "Save image as...", "", async () => {
       const name = (context.image.split("/").pop() || "image").split("?")[0];
       await invoke("download_url", { url: context.image, fileName: name });

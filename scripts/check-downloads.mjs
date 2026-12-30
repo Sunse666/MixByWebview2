@@ -21,96 +21,7 @@ process.on("unhandledRejection", (error) => {
   problems.push("unhandled rejection: " + String(error && error.stack ? error.stack : error).split("\n").slice(0, 3).join(" | "));
 });
 
-class El {
-  constructor(tag) {
-    this.tagName = String(tag).toUpperCase();
-    this.children = [];
-    this.parent = null;
-    this.listeners = {};
-    this.style = new Proxy(
-      { setProperty() {} },
-      { get: (t, k) => (k in t ? t[k] : ""), set: (t, k, v) => { t[k] = v; return true; } },
-    );
-    this.dataset = {};
-    this.className = "";
-    this.textContent = "";
-    this.value = "";
-    this.title = "";
-    this.hidden = false;
-    this.classList = {
-      add: (...c) => { for (const x of c) if (!this.className.split(" ").includes(x)) this.className += " " + x; },
-      remove: (...c) => { this.className = this.className.split(" ").filter((y) => !c.includes(y)).join(" "); },
-      toggle: (c, on) => { const want = on === undefined ? !this.classList.contains(c) : on; if (want) this.classList.add(c); else this.classList.remove(c); },
-      contains: (c) => this.className.split(" ").includes(c),
-    };
-  }
-  append(...nodes) {
-    for (const node of nodes) {
-      if (node === null || node === undefined) continue;
-      if (node.parent) node.parent.children = node.parent.children.filter((c) => c !== node);
-      node.parent = this;
-      this.children.push(node);
-    }
-  }
-  appendChild(node) { this.append(node); return node; }
-  insertBefore(node, ref) {
-    if (node.parent) node.parent.children = node.parent.children.filter((c) => c !== node);
-    node.parent = this;
-    const at = this.children.indexOf(ref);
-    if (at < 0) this.children.push(node);
-    else this.children.splice(at, 0, node);
-    return node;
-  }
-  replaceChildren(...nodes) {
-    for (const child of this.children) child.parent = null;
-    this.children = nodes.filter(Boolean);
-    for (const child of this.children) child.parent = this;
-  }
-  removeChild(node) {
-    this.children = this.children.filter((c) => c !== node);
-    if (node.parent === this) node.parent = null;
-    return node;
-  }
-  remove() {
-    if (!this.parent) return;
-    this.parent.children = this.parent.children.filter((c) => c !== this);
-    this.parent = null;
-  }
-  addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); }
-  removeEventListener() {}
-  click() {
-    const event = { target: this, preventDefault() {}, stopPropagation() {} };
-    for (const handler of (this.listeners.click || []).slice()) handler(event);
-  }
-  querySelectorAll(selector) {
-    const wanted = selector.split(",").map((part) => part.trim().replace(/^\./, ""));
-    const hits = this.children.filter((child) => wanted.some((name) => child.classList.contains(name)));
-    // Descendants too, as the real one does: a bubble row holds its text in a block.
-    for (const child of this.children) hits.push(...child.querySelectorAll(selector));
-    return hits;
-  }
-  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
-  closest(selector) {
-    for (let node = this; node; node = node.parent) {
-      if (node.classList && node.classList.contains(selector.replace(/^\./, ""))) return node;
-    }
-    return null;
-  }
-  contains(node) {
-    for (let at = node; at; at = at.parent) if (at === this) return true;
-    return false;
-  }
-  focus() {}
-  blur() {}
-  select() {}
-  setSelectionRange() {}
-  scrollTo() {}
-  scrollIntoView() {}
-  setPointerCapture() {}
-  getBoundingClientRect() { return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
-  get firstChild() { return this.children[0] || null; }
-  get childElementCount() { return this.children.length; }
-}
+import { El, outline, rowsOf } from "./stub-el.mjs";
 
 let roots = {};
 let calls = [];
@@ -198,11 +109,6 @@ const find = (node, className) => {
   }
   return null;
 };
-const rowsOf = (list, className) => list.children.filter((el) => el.classList.contains(className));
-/** What a node holds, as one line: for a failure that says a panel is empty. */
-const outline = (node) =>
-  `${node.tagName.toLowerCase()}.${node.className}` +
-  (node.children.length ? "(" + node.children.map(outline).join(" ") + ")" : "");
 const labels = (rows) => rows.map((row) => row.querySelector(".download-name, .title, .label")?.textContent);
 const button = (row, text) =>
   row.children.find((el) => el.tagName === "BUTTON" && el.textContent === text) || null;

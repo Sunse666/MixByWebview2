@@ -1,7 +1,7 @@
 // Guards the address bar's decision about what was typed: a question goes to the search
 // engine, an address is opened, and a backslash from a mis-flipped keyboard is read the
 // way the web's url parser reads it instead of being handed to the webview verbatim.
-import { looksLikeAddress, addressFor, commitPlan, internalPage, isAppUrl } from "../src/address.js";
+import { looksLikeAddress, addressFor, commitPlan, internalPage, isAppUrl, isOpenableUrl } from "../src/address.js";
 
 const cases = [
   ["github.com", "https://github.com"],
@@ -52,6 +52,39 @@ for (const [url, expected] of appUrls) {
   if (got !== expected) {
     failures += 1;
     console.error("FAIL app url: " + JSON.stringify(url) + " -> " + JSON.stringify(got));
+  }
+}
+
+// What a page may have opened as a tab: a popup's address and the link under the pointer are
+// the page's to choose, so only the web and the app's own pages count. A scheme that reads
+// the reader's disk or runs the page's own script is not one of them, however it is spelled.
+const openable = [
+  ["https://example.com/a?b=c#d", true],
+  ["http://example.com", true],
+  ["HTTPS://EXAMPLE.COM/x", true],
+  ["  https://example.com  ", true],
+  [internalPage("settings"), true],
+  ["tauri://localhost/pages/history.html", true],
+  ["file:///C:/Users/me/tax.pdf", false],
+  ["FILE:///C:/Users/me/tax.pdf", false],
+  ["javascript:alert(1)", false],
+  ["javascript://tauri.localhost/%0aalert(1)", false],
+  ["data:text/html,<script>alert(1)</script>", false],
+  ["about:blank", false],
+  ["blob:https://example.com/abc", false],
+  ["view-source:https://example.com", false],
+  ["chrome://settings", false],
+  ["magnet:?xt=urn:btih:abc", false],
+  ["//example.com/a", false],
+  ["https:/example.com", false],
+  ["", false],
+  [null, false],
+];
+for (const [url, expected] of openable) {
+  const got = isOpenableUrl(url);
+  if (got !== expected) {
+    failures += 1;
+    console.error("FAIL openable: " + JSON.stringify(url) + " -> " + JSON.stringify(got));
   }
 }
 

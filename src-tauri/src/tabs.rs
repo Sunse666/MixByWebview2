@@ -679,6 +679,24 @@ pub fn parse_url(input: &str) -> Option<Url> {
     None
 }
 
+/// Whether a url a page asked to open in a new window may become a tab.
+///
+/// The page chooses this address, and a popup used to become a tab whatever it named:
+/// `window.open("file:///C:/Users/…")` put a file from the reader's disk in a tab, and a
+/// `data:` or `javascript:` address a page of the page's own making. Only the web and the
+/// app's own pages are what a popup may lead to; every other scheme is something the reader
+/// has to type or approve themselves.
+fn popup_allowed(url: &str) -> bool {
+    let Ok(parsed) = url.trim().parse::<Url>() else {
+        return false;
+    };
+    match parsed.scheme() {
+        "http" | "https" => true,
+        "tauri" => parsed.host_str() == Some("localhost"),
+        _ => false,
+    }
+}
+
 /// Applies the default page zoom to a freshly created tab.
 pub fn apply_default_zoom(app: &tauri::AppHandle, id: &str) {
     let zoom = app
@@ -723,7 +741,12 @@ pub fn create(
             // a tab and nothing, and "nothing" is what a site expects least: a video on
             // bilibili opens through `window.open`, and refusing it made the link do nothing
             // at all, with no hint that anything had happened.
-            let _ = app.emit_to(owner.clone(), "ui:open-url", url.to_string());
+            //
+            // Except for the address, which the page picks: only the web and the app's own
+            // pages may be opened this way.
+            if popup_allowed(url.as_str()) {
+                let _ = app.emit_to(owner.clone(), "ui:open-url", url.to_string());
+            }
             tauri::webview::NewWindowResponse::Deny
         })
         .initialization_script(custom_css_script())
@@ -956,11 +979,55 @@ pub(crate) fn insertion_point(
 #[cfg(test)]
 mod tests {
     use super::{
-        bound_combos_json, foreign_scheme, insertion_point, page_words, proxy_label, resolve_drag,
-        resolve_input, scheme_allowed, shortcut_forwarder, Drag, Tab, SHORTCUT_FORWARDER,
+        bound_combos_json, foreign_scheme, insertion_point, page_words, popup_allowed, proxy_label,
+        resolve_drag, resolve_input, scheme_allowed, shortcut_forwarder, Drag, Tab,
+        SHORTCUT_FORWARDER,
     };
     use crate::ipc::TabGroup;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn a_popup_becomes_a_tab_only_for_the_web_and_app_pages() {
+        for allowed in [
+            "https://example.com/a?b=c#d",
+            "http://example.com",
+            "HTTPS://EXAMPLE.COM/x",
+            "  https://example.com  ",
+            "http://tauri.localhost/pages/settings.html",
+            "tauri://localhost/pages/history.html",
+        ] {
+            assert!(popup_allowed(allowed), "{allowed} should open");
+        }
+        for refused in [
+            "about:blank",
+            "file:///C:/Users/me/tax.pdf",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "blob:https://example.com/abc",
+            "view-source:https://example.com",
+            "chrome://settings",
+            "magnet:?xt=urn:btih:abc",
+            "ms-msdt:/id",
+            "tauri://evil.test/pages/settings.html",
+            "not a url",
+            "",
+        ] {
+            assert!(!popup_allowed(refused), "{refused} should not open");
+        }
+    }
+
+    #[test]
+    fn the_popup_handler_asks_before_it_opens() {
+        // The table above is the rule; this is the handler that has to use it. A popup that
+        // reached `emit_to` without the check would open the reader's disk to any page.
+        let source = include_str!("tabs.rs");
+        let handler = source
+            .split_once(".on_new_window(")
+            .and_then(|(_, rest)| rest.split_once("NewWindowResponse::Deny"))
+            .expect("the popup handler is in create()")
+            .0;
+        assert!(handler.contains("popup_allowed(url.as_str())"), "{handler}");
+    }
 
     #[test]
     fn what_a_page_may_ask_for_is_signed_by_the_forwarder() {

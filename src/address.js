@@ -47,6 +47,23 @@ export function internalPage(name) {
 }
 
 /**
+ * Whether a url a page offered may be opened as a tab.
+ *
+ * A page picks the address of a popup and of the link or picture under the pointer, and
+ * nothing checked either: `window.open("file:///C:/Users/…")` put a file from the reader's
+ * disk in a tab, and a right-clicked `javascript:` or `data:` address was opened the same
+ * way. Only the web and the app's own pages are what a link or a popup may lead to; every
+ * other scheme is something the reader has to type or approve themselves.
+ */
+export function isOpenableUrl(url) {
+  const value = String(url || "").trim();
+  if (/^https?:\/\//i.test(value)) return true;
+  // The app's own pages under the name the other platform gives them; the name this
+  // platform uses is http(s) and has already been allowed above.
+  return /^tauri:\/\/localhost(?:[/:?#]|$)/i.test(value);
+}
+
+/**
  * The url this text asks for, when it is an address.
  *
  * Null means "this is not an address", which is the signal to search instead. Deliberately
