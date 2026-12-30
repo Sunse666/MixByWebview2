@@ -1,6 +1,6 @@
-  // Diagnostic trace: one ui_log line from the top frame, so a page whose injected state
-  // goes missing (bilibili.com's home page) leaves a record of whether this script ran in
-  // its current document at all, and whether the ticks below outlived whatever replaced it.
+  // A line in the log from the page, for the things rare enough to be worth one: a page that
+  // resets its document (bilibili.com's home page) and loses the injected state leaves a
+  // record of the override being put back, and a handler that throws leaves its error.
   var __mixTrace = function (text) {
     try {
       if (!window.__TAURI_INTERNALS__ || !window.__TAURI_INTERNALS__.invoke) return false;
@@ -13,20 +13,6 @@
   var __mixUrl = function () {
     return (location.href || "").slice(0, 100);
   };
-  var __mixBooted = false;
-  var __mixBoot = function () {
-    if (__mixBooted || window.top !== window) return;
-    __mixBooted = __mixTrace(
-      "forwarder boot ready=" + document.readyState +
-      " root=" + (document.documentElement ? 1 : 0) + " url=" + __mixUrl()
-    );
-  };
-  __mixBoot();
-  if (!__mixBooted) {
-    setTimeout(__mixBoot, 0);
-    document.addEventListener("DOMContentLoaded", __mixBoot);
-    window.addEventListener("load", __mixBoot);
-  }
 
   let __mixDismiss = false;
   window.addEventListener("pointerdown", (event) => {

@@ -65,7 +65,6 @@ fn custom_css() -> String {
 /// Wraps the user stylesheet so pages pick it up without a round trip.
 fn custom_css_script() -> String {
     let css = custom_css();
-    crate::logging::info(&format!("custom css bytes: {}", css.len()));
     if css.trim().is_empty() {
         return String::new();
     }
@@ -1575,15 +1574,34 @@ mod tests {
         assert!(
             SHORTCUT_FORWARDER.contains("\"forwarder reinstalled after document reset style=\"")
         );
-        // The top frame traces its own start and one slow ping, so a page that loses the
-        // injected state shows whether the script ran there and whether its timers lived.
-        assert!(SHORTCUT_FORWARDER.contains("\"forwarder boot ready=\" + document.readyState +"));
+        // The top frame traces one slow ping, so a page that loses the injected state shows
+        // whether its timers lived.
         assert!(SHORTCUT_FORWARDER.contains("\"forwarder alive prio=\" +"));
         assert!(SHORTCUT_FORWARDER.contains("__mixTrace(\"forwarder overscroll error: \""));
         assert!(SHORTCUT_FORWARDER.contains("__mixTrace(\"forwarder wheel error: \""));
         assert!(SHORTCUT_FORWARDER.contains(
             "observer.observe(root, { attributes: true, attributeFilter: [\"style\"], childList: true });"
         ));
+    }
+
+    #[test]
+    fn a_page_that_loads_leaves_no_diagnostic_line_behind() {
+        // Both were left over from debugging. The forwarder wrote one line from the top frame
+        // of every page that loaded - and tried again on a timer and on two events when the
+        // first attempt failed - and every document the user stylesheet was handed to got a
+        // line of its own. Neither says anything a reader's log needs.
+        assert!(!SHORTCUT_FORWARDER.contains("forwarder boot"));
+        assert!(!SHORTCUT_FORWARDER.contains("__mixBoot"));
+        // The function that hands the stylesheet to a document, up to its own closing brace:
+        // the whole file holds this test's own words, which name the line it looks for.
+        let source = include_str!("tabs.rs");
+        let body = source
+            .split_once("fn custom_css_script(")
+            .and_then(|(_, rest)| rest.split_once("\n}"))
+            .expect("custom_css_script is in tabs.rs")
+            .0;
+        assert!(!body.contains("custom css bytes"), "{body}");
+        assert!(!body.contains("logging::"), "{body}");
     }
 
     #[test]
