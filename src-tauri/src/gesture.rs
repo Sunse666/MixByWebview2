@@ -97,7 +97,10 @@ fn sign(key: &[u8], doc: &str, seq: u64, command: &str, bind: &str) -> Vec<u8> {
 ///
 /// Only the debug hooks in `debug.rs` use this, to stand in for the click a person would
 /// make on a page. Nothing a page can reach ever gets one: it is minted here, in Rust, and
-/// no command takes a proof from anywhere but the caller it is verifying.
+/// no command takes a proof from anywhere but the caller it is verifying. Compiled with the
+/// hooks it serves - they exist only under debug assertions - so a release build is not
+/// left holding a function nothing can call.
+#[cfg(debug_assertions)]
 pub fn minted(command: &str, bind: &str) -> Proof {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("the operating system must provide randomness");
