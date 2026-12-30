@@ -1,6 +1,7 @@
 // The sidebar: bookmarks, downloads and history in one column.
 import { setLanguage, t } from "../i18n.js";
 import { toast, withFeedback, setFeedbackText } from "./feedback.js";
+import { reconcile, setText } from "../reconcile.js";
 
 const { listen } = window.__TAURI__.event;
 
@@ -51,13 +52,17 @@ function row(label, host, icon, run) {
   text.className = "label";
   text.textContent = label;
   line.append(text);
+  let where = null;
   if (host) {
-    const where = document.createElement("span");
+    where = document.createElement("span");
     where.className = "host";
     where.textContent = host;
     line.append(where);
   }
   line.addEventListener("click", () => act(run));
+  // The two text parts, kept on the element so a caller can update a row in place.
+  line.label = text;
+  line.host = where;
   return line;
 }
 
@@ -66,6 +71,27 @@ function empty(message) {
   note.className = "empty";
   note.textContent = message;
   return note;
+}
+
+// The download rows, by id. A download reports progress several times a second, and the
+// panel was rebuilt on every report: the row a click had started on was gone before the
+// press ended, so clicking a download while one was running did nothing. The rows are made
+// once and updated in place.
+const downloadRows = new Map();
+const NOTHING = "nothing";
+
+function downloadRow(item) {
+  const record = { el: null, item, line: null };
+  // A space for the status, so the row has the second text part from the start.
+  record.line = record.el = row("", " ", null, () => invoke("download_open", { id: record.item.id }));
+  return record;
+}
+
+function updateDownloadRow(record, item) {
+  record.item = item;
+  const status = item.queued ? "Waiting for a slot" : item.state || "";
+  setText(record.line.label, item.file_name || item.url || "");
+  setText(record.line.host, t(status) || status);
 }
 
 /// Set before the first await so an older paint that resolves after a newer one is dropped
@@ -78,7 +104,9 @@ async function paint() {
   for (const button of tabs.children) {
     button.classList.toggle("on", button.dataset.view === current);
   }
-  body.replaceChildren();
+  // The download rows are reconciled in place, so nothing is cleared under them: a rebuild
+  // between the two halves of a click is what made a row impossible to press.
+  if (current !== "downloads") body.replaceChildren();
 
   if (current === "bookmarks") {
     const [items, icons] = await Promise.all([
@@ -103,14 +131,11 @@ async function paint() {
   if (current === "downloads") {
     const items = (await invoke("download_list").catch(() => [])) || [];
     if (stale()) return;
-    if (!items.length) return body.append(empty(t("No downloads")));
-    for (const item of items) {
-      const name = item.file_name || item.url || "";
-      const status = item.queued ? "Waiting for a slot" : item.state || "";
-      body.append(
-        row(name, t(status) || status, null, () => invoke("download_open", { id: item.id })),
-      );
+    if (!items.length) {
+      reconcile(body, downloadRows, [NOTHING], (item) => item, () => ({ el: empty(t("No downloads")) }), () => {});
+      return;
     }
+    reconcile(body, downloadRows, items, (item) => item.id, downloadRow, updateDownloadRow);
     return;
   }
 
@@ -379,7 +404,12 @@ async function boot() {
   savedViews = views.slice();
   renderButtons();
   await listen("bookmarks:changed", () => paint()).catch(() => {});
-  await listen("download:changed", () => paint()).catch(() => {});
+  // Only while the downloads are showing. A download reports progress several times a
+  // second, and every report used to rebuild whichever panel was open - bookmarks, history
+  // or tabs included - under a pointer that might be in the middle of a click.
+  await listen("download:changed", () => {
+    if (current === "downloads") paint();
+  }).catch(() => {});
   // The list this panel shows is a snapshot, so a deletion made in the history page has
   // to reach it: without this, it kept showing rows that no longer existed.
   await listen("history:changed", () => paint()).catch(() => {});

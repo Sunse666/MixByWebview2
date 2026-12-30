@@ -18,6 +18,7 @@ window.addEventListener("blur", () => {
 });
 import { applyStatic, setLanguage, t } from "./i18n.js";
 import { commitPlan, internalPage } from "./address.js";
+import { reconcile, setText } from "./reconcile.js";
 const { listen } = window.__TAURI__.event;
 
 const root = document.documentElement;
@@ -1409,8 +1410,110 @@ async function bootDownloads() {
     return (bytes || 0) + " B";
   };
 
+  // One row per download, kept for as long as the download is in the list. The panel used to
+  // be rebuilt on every `download:changed`, and a download reports several times a second:
+  // the button a press started on was gone before the press ended, so the click never
+  // happened and Pause, Cancel and Open were dead while anything was running.
+  const rows = new Map();
+  const button = (label, run) => {
+    const el = document.createElement("button");
+    el.className = "download-action";
+    el.textContent = label;
+    el.addEventListener("click", run);
+    return el;
+  };
+  const stopped = (task) => task.paused || task.state === "interrupted" || task.state === "paused";
+  const kindOf = (task) =>
+    task.state === "started" || task.state === "interrupted" || task.state === "paused"
+      ? "running"
+      : task.state === "finished"
+        ? "finished"
+        : task.state === "failed"
+          ? "failed"
+          : "none";
+
+  // The buttons read the task as it is when they are pressed, not as it was when the row
+  // first appeared: a row outlives many reports about the same download.
+  const makeRow = () => {
+    const row = document.createElement("div");
+    row.className = "download-row";
+    const text = document.createElement("div");
+    text.className = "download-text";
+    const name = document.createElement("div");
+    name.className = "download-name";
+    const meta = document.createElement("div");
+    meta.className = "download-meta";
+    const bar = document.createElement("div");
+    bar.className = "download-bar";
+    const fill = document.createElement("div");
+    fill.className = "download-bar-fill";
+    bar.append(fill);
+    text.append(name, meta, bar);
+    row.append(text);
+    const record = { el: row, name, meta, bar, fill, task: null, kind: "", pause: null };
+    record.pause = button("", () => {
+      const task = record.task;
+      actOn("download_pause", { id: task.id, paused: !stopped(task) });
+    });
+    record.buttons = {
+      // Both stopped states show Resume; the request has to match the label, or a paused row
+      // sent paused: true again and could never be resumed.
+      running: [record.pause, button(t("Cancel"), () => actOn("download_cancel", { id: record.task.id }))],
+      finished: [
+        button(t("Open"), async () => {
+          // Only a file that really opened closes the bubble; a failure keeps it up and
+          // writes the reason under the list.
+          const opened = await invoke("download_open", { id: record.task.id }).then(
+            () => true,
+            (error) => {
+              note(error);
+              return false;
+            },
+          );
+          if (opened) invoke("overlay_close").catch(() => {});
+        }),
+      ],
+      // Nothing to open for a failed row; offer the download again instead, as the downloads
+      // page does.
+      failed: [button(t("Download again"), () => actOn("download_retry", { id: record.task.id }))],
+      none: [],
+    };
+    return record;
+  };
+
+  const updateRow = (record, task) => {
+    record.task = task;
+    setText(record.name, task.file_name || task.url);
+    const title = task.path || task.url;
+    if (record.name.title !== title) record.name.title = title;
+    const parts = [t(task.state) || task.state];
+    if (task.bytes) parts.push(size(task.bytes));
+    if (task.state === "started" && task.speed) parts.push(size(task.speed) + "/s");
+    if (task.total && task.state !== "finished") {
+      parts.push(Math.min(100, Math.round((task.bytes / task.total) * 100)) + "%");
+    }
+    setText(record.meta, parts.join(" \u00b7 "));
+    const progress = task.total && task.state !== "finished";
+    record.bar.hidden = !progress;
+    if (progress) {
+      record.fill.style.width = Math.min(100, Math.round((task.bytes / task.total) * 100)) + "%";
+    }
+    const kind = kindOf(task);
+    if (kind === "running") setText(record.pause, stopped(task) ? t("Resume") : t("Pause"));
+    if (record.kind !== kind) {
+      // The text block is put back as it was: only the buttons are replaced, and only when
+      // what a row offers has changed.
+      record.kind = kind;
+      record.el.replaceChildren(record.el.firstChild, ...record.buttons[kind]);
+    }
+  };
+
+  const emptyNote = document.createElement("div");
+  emptyNote.className = "download-empty";
+  emptyNote.textContent = t("No downloads");
+  const NOTHING = "nothing";
+
   const paint = (tasks) => {
-    list.replaceChildren();
     const seen = new Map();
     for (const task of tasks || []) {
       const key = task.path || task.url;
@@ -1421,89 +1524,10 @@ async function bootDownloads() {
     }
     const recent = [...seen.values()].slice(-8).reverse();
     if (!recent.length) {
-      const empty = document.createElement("div");
-      empty.className = "download-empty";
-      empty.textContent = t("No downloads");
-      list.append(empty);
+      reconcile(list, rows, [NOTHING], (item) => item, () => ({ el: emptyNote }), () => {});
       return;
     }
-    for (const task of recent) {
-      const row = document.createElement("div");
-      row.className = "download-row";
-      const text = document.createElement("div");
-      text.className = "download-text";
-      const name = document.createElement("div");
-      name.className = "download-name";
-      name.textContent = task.file_name || task.url;
-      name.title = task.path || task.url;
-      const meta = document.createElement("div");
-      meta.className = "download-meta";
-      const parts = [t(task.state) || task.state];
-      if (task.bytes) parts.push(size(task.bytes));
-      if (task.state === "started" && task.speed) parts.push(size(task.speed) + "/s");
-      if (task.total && task.state !== "finished") {
-        parts.push(Math.min(100, Math.round((task.bytes / task.total) * 100)) + "%");
-      }
-      meta.textContent = parts.join(" \u00b7 ");
-      text.append(name, meta);
-      if (task.total && task.state !== "finished") {
-        const bar = document.createElement("div");
-        bar.className = "download-bar";
-        const fill = document.createElement("div");
-        fill.className = "download-bar-fill";
-        fill.style.width = Math.min(100, Math.round((task.bytes / task.total) * 100)) + "%";
-        bar.append(fill);
-        text.append(bar);
-      }
-      row.append(text);
-
-      if (task.state === "started" || task.state === "interrupted" || task.state === "paused") {
-        // Both stopped states show Resume; the request has to match the label, or a
-        // paused row sent paused: true again and could never be resumed.
-        const stopped = task.paused || task.state === "interrupted" || task.state === "paused";
-        const pause = document.createElement("button");
-        pause.className = "download-action";
-        pause.textContent = stopped ? t("Resume") : t("Pause");
-        pause.addEventListener("click", () => {
-          actOn("download_pause", { id: task.id, paused: !stopped });
-        });
-        const cancel = document.createElement("button");
-        cancel.className = "download-action";
-        cancel.textContent = t("Cancel");
-        cancel.addEventListener("click", () => {
-          actOn("download_cancel", { id: task.id });
-        });
-        row.append(pause, cancel);
-      } else if (task.state === "finished") {
-        const open = document.createElement("button");
-        open.className = "download-action";
-        open.textContent = t("Open");
-        open.addEventListener("click", async () => {
-          // Only a file that really opened closes the bubble; a failure keeps it up and
-          // writes the reason under the list.
-          const opened = await invoke("download_open", { id: task.id }).then(
-            () => true,
-            (error) => {
-              note(error);
-              return false;
-            },
-          );
-          if (opened) invoke("overlay_close").catch(() => {});
-        });
-        row.append(open);
-      } else if (task.state === "failed") {
-        // Nothing to open for a failed row; offer the download again instead, as the
-        // downloads page does.
-        const retry = document.createElement("button");
-        retry.className = "download-action";
-        retry.textContent = t("Download again");
-        retry.addEventListener("click", () => {
-          actOn("download_retry", { id: task.id });
-        });
-        row.append(retry);
-      }
-      list.append(row);
-    }
+    reconcile(list, rows, recent, (task) => task.id, makeRow, updateRow);
   };
 
   await invoke("download_reconcile").catch(() => {});

@@ -26,6 +26,7 @@ class El {
   constructor(tag) {
     this.tagName = String(tag).toUpperCase();
     this.children = [];
+    this.parent = null;
     this.style = new Proxy({ setProperty() {} }, { get: (t, k) => (k in t ? t[k] : ""), set: (t, k, v) => { t[k] = v; return true; } });
     this.dataset = {};
     this._attrs = {};
@@ -46,16 +47,18 @@ class El {
   append(...nodes) {
     for (const n of nodes) {
       if (n === null || n === undefined) continue;
-      const at = this.children.indexOf(n);
-      if (at >= 0) this.children.splice(at, 1);
+      if (n.parent) n.parent.children = n.parent.children.filter((c) => c !== n);
+      n.parent = this;
       this.children.push(n);
     }
   }
   appendChild(n) { this.append(n); return n; }
   insertBefore(n, ref) {
+    if (n.parent) n.parent.children = n.parent.children.filter((c) => c !== n);
+    n.parent = this;
     const at = this.children.indexOf(ref);
-    if (at < 0) this.append(n);
-    else { this.children.splice(at, 0, n); }
+    if (at < 0) this.children.push(n);
+    else this.children.splice(at, 0, n);
     return n;
   }
   focus() {}
@@ -70,17 +73,32 @@ class El {
   }
   closest() { return null; }
   click() {}
-  replaceChildren(...n) { this.children = n.filter(Boolean); }
-  removeChild(n) { this.children = this.children.filter((c) => c !== n); return n; }
+  replaceChildren(...n) {
+    for (const c of this.children) c.parent = null;
+    this.children = n.filter(Boolean);
+    for (const c of this.children) c.parent = this;
+  }
+  removeChild(n) {
+    this.children = this.children.filter((c) => c !== n);
+    if (n.parent === this) n.parent = null;
+    return n;
+  }
   addEventListener() {}
   removeEventListener() {}
   setAttribute(k, v) { this._attrs[k] = String(v); }
   getAttribute(k) { return this._attrs[k]; }
   querySelectorAll() { return []; }
   querySelector() { return null; }
-  remove() {}
+  // A node that is taken out has to leave its parent, or a list that removes a row would
+  // still report it and every later position would be wrong.
+  remove() {
+    if (!this.parent) return;
+    this.parent.children = this.parent.children.filter((c) => c !== this);
+    this.parent = null;
+  }
   scrollIntoView() {}
   get firstChild() { return this.children[0] || null; }
+  get childElementCount() { return this.children.length; }
 }
 
 const SETTINGS = {
@@ -234,6 +252,7 @@ async function checkOverlay() {
   console.log(failures ? failures + " page(s) failed" : "all pages build");
   await import("./check-chrome.mjs");
   await import("./check-strip.mjs");
+  await import("./check-downloads.mjs");
   await import("./check-strings.mjs");
   await import("./check-address.mjs");
   await import("./check-dom.mjs");
