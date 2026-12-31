@@ -343,7 +343,7 @@ mod tests {
         std::fs::write(root.join("browser").join("omni.ja"), fake_jar(files, "")).unwrap();
     }
 
-    /// A runtime whose omni.ja holds the six glue files, each with its own name as content.
+    /// A runtime whose omni.ja holds the eight glue files, each with its own name as content.
     fn fake_runtime(name: &str) -> (PathBuf, Runtime) {
         let root = temp(name);
         write_runtime(&root, RUNTIME_FILES);

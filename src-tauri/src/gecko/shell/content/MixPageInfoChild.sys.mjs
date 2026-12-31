@@ -1,9 +1,70 @@
-// Runs in the content process, where the document lives: reports the size of the page and
-// the favicon the page names.
+// Runs in the content process, where the document lives: reports the size of the page,
+// the favicon the page names, and Ctrl plus wheel zoom requests.
 export class MixPageInfoChild extends JSWindowActorChild {
   constructor() {
     super();
     this.lastIcon = "";
+    this.wheelAccum = 0;
+    this.zoomWheelOn = false;
+    this.onZoomWheel = event => {
+      if (!event.isTrusted) {
+        return;
+      }
+      if (!event.ctrlKey && !event.metaKey) {
+        return;
+      }
+      event.preventDefault();
+      this.wheelAccum += event.deltaY;
+      if (Math.abs(this.wheelAccum) < 50) {
+        return;
+      }
+      const combo = this.wheelAccum < 0 ? "ctrl+wheel-up" : "ctrl+wheel-down";
+      this.wheelAccum = 0;
+      this.sendAsyncMessage("shortcut", { combo });
+    };
+    this.watchZoomModifier = event => {
+      if (!event.isTrusted) {
+        return;
+      }
+      const held = Boolean(event.ctrlKey || event.metaKey);
+      if (held === this.zoomWheelOn) {
+        return;
+      }
+      this.zoomWheelOn = held;
+      this.wheelAccum = 0;
+      const win = this.contentWindow;
+      if (!win) {
+        return;
+      }
+      if (held) {
+        win.addEventListener("wheel", this.onZoomWheel, { passive: false, capture: true });
+      } else {
+        win.removeEventListener("wheel", this.onZoomWheel, { capture: true });
+      }
+    };
+    this.dropZoomWheel = () => {
+      if (!this.zoomWheelOn) {
+        return;
+      }
+      this.zoomWheelOn = false;
+      this.wheelAccum = 0;
+      const win = this.contentWindow;
+      if (win) {
+        win.removeEventListener("wheel", this.onZoomWheel, { capture: true });
+      }
+    };
+  }
+
+  actorCreated() {
+    const win = this.contentWindow;
+    if (!win) {
+      return;
+    }
+    // The wheel listener is only attached while Control or Meta is held, the way the
+    // injected forwarder does it, so ordinary scrolling stays on the passive path.
+    win.addEventListener("keydown", this.watchZoomModifier, true);
+    win.addEventListener("keyup", this.watchZoomModifier, true);
+    win.addEventListener("blur", this.dropZoomWheel, true);
   }
 
   receiveMessage(message) {
@@ -57,6 +118,7 @@ export class MixPageInfoChild extends JSWindowActorChild {
     if (event.type === "pagehide") {
       if (event.target === this.document) {
         this.lastIcon = "";
+        this.dropZoomWheel();
       }
       return;
     }

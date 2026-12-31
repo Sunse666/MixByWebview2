@@ -1012,6 +1012,7 @@ function registerActors() {
 // script runs before the <browser> element is parsed, so the object has to be in place now
 // rather than in main(): one installed afterwards is never asked about a page's popups.
 registerActors();
+window.__mixShortcut = combo => emit({ type: "shortcut", combo });
 installBrowserDOMWindow();
 
 window.addEventListener("load", () => {
