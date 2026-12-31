@@ -8,6 +8,54 @@
 
 use super::*;
 
+/// Where the capture of a screenshot in flight is delivered: the host writes the png to a
+/// file and reports its path, the sink reads it and sends the bytes through here.
+type ShotSender = std::sync::mpsc::Sender<Result<Vec<u8>, String>>;
+static SHOT: parking_lot::Mutex<Option<ShotSender>> = parking_lot::Mutex::new(None);
+
+/// Hands the capture (or the reason there is none) to the screenshot waiting for it.
+pub(crate) fn finish_shot(result: Result<Vec<u8>, String>) {
+    let sender = SHOT.lock().take();
+    if let Some(sender) = sender {
+        let _ = sender.send(result);
+    }
+}
+
+/// Captures the Gecko view through its host and saves the png where the webview screenshots
+/// go: the downloads folder, listed as a finished download.
+pub(crate) async fn take_screenshot(
+    app: &AppHandle,
+    state: &AppState,
+    _id: &str,
+    full: bool,
+) -> Result<String, AppError> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    *SHOT.lock() = Some(sender);
+    if let Err(err) = crate::gecko::screenshot(full) {
+        SHOT.lock().take();
+        return Err(AppError::new("gecko", err));
+    }
+    // The event arrives on the channel's own thread; waiting for it on a blocking worker
+    // keeps the async runtime free while the page is being rendered.
+    let waited = tauri::async_runtime::spawn_blocking(move || {
+        receiver.recv_timeout(std::time::Duration::from_secs(10))
+    })
+    .await;
+    let received = match waited {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err("the page did not answer with an image".to_string()),
+        Err(err) => Err(err.to_string()),
+    };
+    let bytes = received.map_err(|err| AppError::new("capture", err))?;
+    let name = format!("Mix-shot-{}.png", crate::library::now());
+    let target =
+        crate::downloads::target_for(&crate::downloads::dir(state), "mix://screenshot", &name);
+    crate::paths::write_atomic(&target, &bytes)?;
+    crate::downloads::record_done(app, "mix://screenshot", &target);
+    crate::logging::info(&format!("screenshot {}", target.display()));
+    Ok(target.display().to_string())
+}
+
 fn gecko(error: String) -> AppError {
     AppError::new("gecko", error)
 }
@@ -144,6 +192,14 @@ pub(crate) fn apply_status(app: &AppHandle, status: &crate::gecko::Status) {
     let state = app.state::<AppState>();
     let label = crate::window::PRIMARY;
     let id = crate::gecko::tab_id(label);
+    // Read before a core lock is taken: the zoom store is another lock, and the order the
+    // rest of the app takes them is core first or zoom alone.
+    let remembered = if status.url.starts_with("http://") || status.url.starts_with("https://") {
+        Some(state.zoom().level_for(&status.url))
+    } else {
+        None
+    };
+    let mut zoom = None;
     let changed = {
         let Some(mut core) = state.try_write_core(label) else {
             return;
@@ -156,10 +212,30 @@ pub(crate) fn apply_status(app: &AppHandle, status: &crate::gecko::Status) {
         tab.url = status.url.clone();
         tab.title = status.title.clone();
         tab.loading = status.loading;
+        // A zoom remembered for the site follows the page the way it does for a webview tab.
+        if let Some(level) = remembered {
+            if (level - tab.zoom).abs() > f64::EPSILON {
+                tab.zoom = level;
+                zoom = Some(level);
+            }
+        }
         changed
     };
+    if let Some(level) = zoom {
+        if let Err(err) = crate::gecko::set_zoom(level) {
+            crate::logging::warn(&format!("gecko: cannot set zoom: {err}"));
+        }
+        crate::ipc::tell_zoom(app, label, level);
+        crate::logging::info(&format!("zoom {level:.1} for {}", status.url));
+    }
     if changed {
         emit_tabs(app, label);
+    }
+    // The address bar and the history hear about the page the same way they do for a webview
+    // tab, once the load has finished: publish_loaded records the visit once per address and
+    // tells the chrome strip where the reader is.
+    if !status.loading {
+        crate::window::publish_loaded(app, &id, &status.url);
     }
 }
 

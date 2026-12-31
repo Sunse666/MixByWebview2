@@ -66,6 +66,42 @@ pub fn install_extension(path: &str) -> Result<(), String> {
     })
 }
 
+/// Scales the page on screen to `level` (1.0 is 100%).
+pub fn set_zoom(level: f64) -> Result<(), String> {
+    bridge::send(bridge::Command::SetZoom { level })
+}
+
+/// Searches the page: a fresh query when `restart`, otherwise the next match in the direction
+/// `backward`. The outcome comes back as an `Event::FindResult`.
+pub fn find(text: &str, backward: bool, restart: bool) -> Result<(), String> {
+    bridge::send(bridge::Command::Find {
+        text: text.to_string(),
+        backward,
+        restart,
+    })
+}
+
+/// Opens the runtime's print preview for the page on screen.
+pub fn print_page() -> Result<(), String> {
+    bridge::send(bridge::Command::Print)
+}
+
+/// Tells the host which key combinations to report back as `Event::Shortcut`.
+pub fn bind_shortcuts(combos: Vec<String>) -> Result<(), String> {
+    bridge::send(bridge::Command::BindShortcuts { combos })
+}
+
+/// Mutes or unmutes the page's audio. The host answers with an `Event::Audio`.
+pub fn set_muted(muted: bool) -> Result<(), String> {
+    bridge::send(bridge::Command::SetMuted { muted })
+}
+
+/// Asks the host for a png of the page; it is written in the host's profile and reported as
+/// `Event::Screenshot` or `Event::ScreenshotFailed`.
+pub fn screenshot(full: bool) -> Result<(), String> {
+    bridge::send(bridge::Command::Screenshot { full })
+}
+
 /// `count` random bytes as hex, for the values that have to be unguessable.
 fn random_hex(count: usize) -> String {
     let mut bytes = vec![0u8; count];

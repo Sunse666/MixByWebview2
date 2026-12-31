@@ -120,11 +120,24 @@ pub async fn shortcut(
     // What the tab-level actions act on: the caller's own tab for a page, the selected tab
     // for the strip and the menus (`target_tab`).
     let target = target_tab(&state, &window, &webview);
+    run_action(app, window, state, webview, target, &action).await
+}
+
+/// Runs one resolved action against a window, for whoever asked: a key forwarded from a page,
+/// a row of a menu, or a key pressed inside the Gecko host.
+pub(crate) async fn run_action(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    webview: tauri::Webview,
+    target: Option<String>,
+    action: &str,
+) -> Result<(), AppError> {
     // No log line here on purpose: every shortcut would write one, and the logger flushes
     // each line to disk, so this used to be a file write per keystroke. The actions that
     // are worth knowing about (a developer tools window, a failed navigation) log
     // themselves.
-    match action.as_str() {
+    match action {
         "new_tab" => {
             tab_new(app, window.clone(), state, None, None, None).await?;
         }
@@ -154,7 +167,7 @@ pub async fn shortcut(
         "prev_tab" => cycle_tab(&app, &window, -1).await,
         "back" | "forward" => {
             if let Some(id) = target {
-                nav_tab(&app, &id, &action)?;
+                nav_tab(&app, &id, action)?;
             }
         }
         "focus_url" => {
@@ -172,7 +185,7 @@ pub async fn shortcut(
         }
         "zoom_in" | "zoom_out" | "zoom_reset" => {
             if let Some(id) = target {
-                match action.as_str() {
+                match action {
                     "zoom_in" => zoom_by(&app, window.label(), &id, 0.1)?,
                     "zoom_out" => zoom_by(&app, window.label(), &id, -0.1)?,
                     _ => set_zoom(&app, window.label(), &id, 1.0)?,
@@ -181,7 +194,11 @@ pub async fn shortcut(
         }
         "print" => {
             if let Some(id) = target {
-                if let Some(webview) = app.get_webview(&id) {
+                if crate::gecko::is_tab(&id) {
+                    if let Err(err) = crate::gecko::print_page() {
+                        crate::logging::warn(&format!("print: {err}"));
+                    }
+                } else if let Some(webview) = app.get_webview(&id) {
                     let _ = webview.print();
                 }
             }
@@ -267,7 +284,7 @@ pub async fn shortcut(
         "close_window" => window_of(&window).close()?,
         "open_home" | "open_history" | "open_bookmarks" | "open_settings" | "open_extensions"
         | "open_downloads" => {
-            let page = match action.as_str() {
+            let page = match action {
                 "open_home" => {
                     let settings = state.settings.read();
                     if settings.home_url.trim().is_empty() {
@@ -361,6 +378,40 @@ pub async fn shortcut(
     Ok(())
 }
 
+/// Runs a shortcut the reader pressed inside the Gecko view.
+///
+/// The host window has no injected script, so its window script reports the key combination
+/// over the bridge; the action comes from the same settings table as a key pressed in a page.
+/// The combination was resolved in the host process Mix started, not by a remote page, so it
+/// acts on the selected tab the way the strip and the menus do.
+pub(crate) async fn gecko_shortcut(app: &AppHandle, combo: &str) {
+    let Some(window) = app.get_window(crate::window::PRIMARY) else {
+        return;
+    };
+    let Some(webview) = app.get_webview(&format!("{}-chrome", window.label())) else {
+        crate::logging::warn("gecko shortcut: the main window has no chrome view");
+        return;
+    };
+    let state = app.state::<AppState>();
+    let action = {
+        let (shortcuts, gestures) = {
+            let settings = state.settings.read();
+            (settings.shortcuts.clone(), settings.gesture_map.clone())
+        };
+        crate::tabs::resolve_input(&shortcuts, &gestures, combo)
+    };
+    let Some(action) = action else {
+        return;
+    };
+    let target = target_tab(&state, &window, &webview);
+    if let Err(err) = run_action(app.clone(), window, state, webview, target, &action).await {
+        crate::logging::warn(&format!(
+            "gecko shortcut {combo} -> {action} failed: {}",
+            err.message
+        ));
+    }
+}
+
 /// The address of one tab of a window, if it is there.
 fn url_of(state: &AppState, window_label: &str, id: Option<&str>) -> String {
     let Some(id) = id else {
@@ -389,7 +440,7 @@ mod tests {
         // reopen that.
         let source = include_str!("keys.rs");
         let dispatch = source
-            .split_once("match action.as_str() {")
+            .split_once("match action {")
             .and_then(|(_, rest)| rest.split_once("other => return Err"))
             .expect("the dispatch is in this file")
             .0;

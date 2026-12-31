@@ -56,11 +56,6 @@ try {
   // An app started with -app carries its own name and version in the default user agent
   // ("MixGeckoHost/0.4.0" instead of "Firefox/153.0"), and sites that look at the browser in
   // it treat it as an old unknown one - bilibili redirects to its "browser is too old" page.
-  // The major version of the runtime is what an official build puts in its user agent, so
-  // the agent is put together from it (the platform version is 153.0 on ESR 153.9.0).
-  // An app started with -app carries its own name and version in the default user agent
-  // ("MixGeckoHost/0.4.0" instead of "Firefox/153.0"), and sites that look at the browser in
-  // it treat it as an old unknown one - bilibili redirects to its "browser is too old" page.
   // An official build's user agent carries the major version of the runtime (153.0 for ESR
   // 153.9.0), so the same agent is put together here from the platform version.
   try {

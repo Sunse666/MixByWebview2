@@ -55,3 +55,27 @@ pub fn status() -> Status {
 pub fn install_extension(_path: &str) -> Result<(), String> {
     Err(WHY.to_string())
 }
+
+pub fn set_zoom(_level: f64) -> Result<(), String> {
+    Err(WHY.to_string())
+}
+
+pub fn find(_text: &str, _backward: bool, _restart: bool) -> Result<(), String> {
+    Err(WHY.to_string())
+}
+
+pub fn print_page() -> Result<(), String> {
+    Err(WHY.to_string())
+}
+
+pub fn bind_shortcuts(_combos: Vec<String>) -> Result<(), String> {
+    Err(WHY.to_string())
+}
+
+pub fn set_muted(_muted: bool) -> Result<(), String> {
+    Err(WHY.to_string())
+}
+
+pub fn screenshot(_full: bool) -> Result<(), String> {
+    Err(WHY.to_string())
+}

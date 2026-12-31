@@ -12,7 +12,7 @@
        gBrowser stand-in in browser.js. The message manager group matters: the policy
        service only injects content scripts into browsing contexts whose top is in the
        "browsers" group. -->
+  <script src="chrome://app/content/browser.js"/>
   <browser id="content" flex="1" remote="true" remoteType="extension" type="content"
            messagemanagergroup="browsers"/>
-  <script src="chrome://app/content/browser.js"/>
 </window>

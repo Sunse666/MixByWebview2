@@ -458,6 +458,9 @@ pub async fn tab_screenshot(
     full: Option<bool>,
 ) -> Result<String, AppError> {
     let id = selected_label(&state, &window);
+    if crate::gecko::is_tab(&id) {
+        return crate::ipc::gecko::take_screenshot(&app, &state, &id, full.unwrap_or(false)).await;
+    }
     let Some(webview) = app.get_webview(&id) else {
         return Err(AppError::new("no_tab", "there is no tab to capture"));
     };
@@ -680,6 +683,31 @@ pub async fn tab_mute(
     if id.is_empty() {
         return Ok(false);
     }
+    if crate::gecko::is_tab(&id) {
+        // The host owns the audio of its page: it is told the state to move to and reports
+        // what the page is really doing back through its `audio` event.
+        let current = crate::audio::cached(&id).unwrap_or(crate::audio::Audio {
+            playing: false,
+            muted: false,
+        });
+        let target = muted.unwrap_or(!current.muted);
+        if let Err(err) = crate::gecko::set_muted(target) {
+            crate::logging::warn(&format!("gecko mute: {err}"));
+            return Err(AppError::new("gecko", err));
+        }
+        let now = crate::audio::Audio {
+            playing: current.playing,
+            muted: target,
+        };
+        crate::audio::remember(&id, now);
+        crate::logging::info(&format!("tab {id} muted={}", now.muted));
+        let _ = app.emit_to(
+            window.label(),
+            "tab:audio",
+            serde_json::json!({ "id": id, "playing": now.playing, "muted": now.muted }),
+        );
+        return Ok(now.muted);
+    }
     let Some(webview) = app.get_webview(&id) else {
         return Ok(false);
     };
@@ -813,7 +841,10 @@ pub async fn tab_print(
     window: tauri::Window,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    if let Some(webview) = app.get_webview(&selected_label(&state, &window)) {
+    let id = selected_label(&state, &window);
+    if crate::gecko::is_tab(&id) {
+        crate::gecko::print_page().map_err(|err| AppError::new("gecko", err))?;
+    } else if let Some(webview) = app.get_webview(&id) {
         webview.print()?;
     }
     Ok(())
@@ -899,13 +930,21 @@ pub async fn tab_icon(
     url: String,
 ) -> Result<(), AppError> {
     let id = webview.label().to_string();
+    record_icon(&app, &state, &id, &url);
+    Ok(())
+}
+
+/// Records a favicon a page reported for a tab: history, the site's icon for the strip and
+/// the icon the strip is told about. Shared by `tab_icon`, which a script in a webview calls,
+/// and the Gecko host's `icon` event.
+pub(crate) fn record_icon(app: &AppHandle, state: &AppState, id: &str, url: &str) {
     let icon = url.trim().to_string();
     if icon.is_empty() || !icon.starts_with("http") {
-        return Ok(());
+        return;
     }
 
     let (page_url, incognito) = state
-        .try_read_core(window_of_tab(&id))
+        .try_read_core(window_of_tab(id))
         .and_then(|core| {
             core.tabs
                 .iter()
@@ -914,7 +953,7 @@ pub async fn tab_icon(
         })
         .unwrap_or_default();
     if trusted_url(&page_url) {
-        return Ok(());
+        return;
     }
     // The fetch below is made by this process, which sits inside the reader's network. A page
     // that names `http://192.168.1.1/` would have the browser probe the reader's own machines
@@ -927,34 +966,24 @@ pub async fn tab_icon(
     // checking first logged a refusal for every one of them.
     if !crate::net::is_public_web(&icon) {
         crate::logging::info(&format!("favicon refused for a non-public address: {icon}"));
-        return Ok(());
+        return;
     }
     if !page_url.is_empty() && !incognito {
-        attach_icon(&app, &page_url, &icon);
+        attach_icon(app, &page_url, &icon);
         let host = crate::favicons::host_of(&page_url);
         let mut evicted = Vec::new();
-        let changed = {
-            let state = app.try_state::<AppState>();
-            match state {
-                Some(state) => state.favicons_mut().set(&host, &icon, &mut evicted),
-                None => false,
-            }
-        };
+        let changed = state.favicons_mut().set(&host, &icon, &mut evicted);
         if changed {
-            if let Some(state) = app.try_state::<AppState>() {
-                state.save_favicons();
-            }
+            state.save_favicons();
         }
         // A host the map no longer holds leaves nothing behind in the cache folder.
-        if let Some(state) = app.try_state::<AppState>() {
-            for host in &evicted {
-                crate::favicons::forget_cached(&state.dirs.favicons_dir, host);
-            }
+        for host in &evicted {
+            crate::favicons::forget_cached(&state.dirs.favicons_dir, host);
         }
-        cache_icon(&app, &host, &icon);
+        cache_icon(app, &host, &icon);
     }
 
-    let owner = window_of_tab(&id).to_string();
+    let owner = window_of_tab(id).to_string();
     if let Some(mut core) = state.try_write_core(&owner) {
         if let Some(tab) = core.tabs.iter_mut().find(|tab| tab.id == id) {
             tab.icon = Some(icon.clone());
@@ -964,11 +993,10 @@ pub async fn tab_icon(
         owner,
         "tab:icon",
         IconPayload {
-            id,
+            id: id.to_string(),
             icon: Some(icon),
         },
     );
-    Ok(())
 }
 /// Takes the entry the menu asked for out of the stack.
 ///

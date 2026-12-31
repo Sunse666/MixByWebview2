@@ -188,6 +188,24 @@ async function handleCommand(command) {
     case "install-extension":
       await installExtension(command.path);
       break;
+    case "set-zoom":
+      setZoom(command.level);
+      break;
+    case "find":
+      findInPage(command.text, command.backward, command.restart);
+      break;
+    case "print":
+      await printPage();
+      break;
+    case "set-muted":
+      setMuted(!!command.muted);
+      break;
+    case "screenshot":
+      await screenshot(!!command.full);
+      break;
+    case "bind-shortcuts":
+      bindShortcuts(command.combos);
+      break;
     case "report":
       reportDiagnostics();
       break;
@@ -269,6 +287,374 @@ function navigate(url) {
     });
   } catch (e) {
     log(`cannot load ${url}: ${e}`, "error");
+  }
+}
+
+function setZoom(level) {
+  const value = Number(level);
+  if (!Number.isFinite(value) || value <= 0) {
+    return;
+  }
+  try {
+    browserEl.fullZoom = value;
+  } catch (e) {
+    log(`cannot zoom to ${level}: ${e}`, "error");
+  }
+}
+
+// The page's own finder, the one Firefox's find bar drives: it runs in the content process
+// and reports each match back as a find result. A fresh query starts at the top of the page;
+// a repeat steps from the match on screen.
+let findReady = false;
+
+function installFinder() {
+  try {
+    browserEl.finder.addResultListener({
+      onFindResult(data) {
+        emit({
+          type: "find-result",
+          found: data.result !== Ci.nsITypeAheadFind.FIND_NOTFOUND,
+        });
+      },
+    });
+    findReady = true;
+  } catch (e) {
+    log(`find is not available: ${e}`, "warn");
+  }
+}
+
+function findInPage(text, backward, restart) {
+  if (!findReady || typeof text !== "string" || text.length === 0) {
+    return;
+  }
+  try {
+    if (restart) {
+      browserEl.finder.fastFind(text, false, true);
+    } else {
+      browserEl.finder.findAgain(text, !!backward, false, true);
+    }
+  } catch (e) {
+    log(`cannot search the page: ${e}`, "error");
+    emit({ type: "find-result", found: false });
+  }
+}
+
+// Prints the page on screen the way the rest of the app does: the system print dialog, then
+// the job goes to the runtime's print engine. Firefox's own print UI (PrintUtils) needs the
+// tab-modal dialog box of a tabbrowser, which this window does not have; the dialog service
+// and BrowsingContext.print are all it takes to print without it.
+async function printPage() {
+  try {
+    const settings = Cc["@mozilla.org/gfx/printsettings-service;1"].getService(
+      Ci.nsIPrintSettingsService
+    );
+    let printer = settings.lastUsedPrinterName;
+    if (!printer) {
+      printer = Cc["@mozilla.org/gfx/printerlist;1"].getService(Ci.nsIPrinterList)
+        .systemDefaultPrinterName;
+    }
+    const printSettings = settings.createNewPrintSettings();
+    printSettings.printerName = printer;
+    if (printer) {
+      try {
+        settings.initPrintSettingsFromPrinter(printer, printSettings);
+      } catch (e) {
+        // a printer that cannot be queried still prints with the defaults
+      }
+    }
+    try {
+      settings.initPrintSettingsFromPrefs(
+        printSettings,
+        true,
+        printSettings.kInitSaveAll
+      );
+    } catch (e) {
+      log(`print settings from prefs failed: ${e}`, "warn");
+    }
+    const dialog = Cc["@mozilla.org/widget/printdialog-service;1"].getService(
+      Ci.nsIPrintDialogService
+    );
+    await dialog.showPrintDialog(window, false, printSettings);
+    settings.maybeSaveLastUsedPrinterNameToPrefs(printSettings.printerName);
+    settings.maybeSavePrintSettingsToPrefs(
+      printSettings,
+      Ci.nsIPrintSettings.kPrintDialogPersistSettings
+    );
+    await browserEl.browsingContext.print(printSettings);
+    log("page sent to the printer");
+  } catch (e) {
+    if (e.result === Cr.NS_ERROR_ABORT) {
+      log("print cancelled");
+    } else {
+      log(`cannot print: ${e}`, "error");
+    }
+  }
+}
+
+// The page's own audio: the browser element announces when sound starts and stops, and
+// knows whether it is muted. Both are reported so the strip's speaker and mute button show
+// what is really happening, and `set-muted` moves the runtime's mute along with them.
+let audioPlaying = false;
+
+function reportAudio() {
+  let muted = false;
+  try {
+    muted = !!browserEl.audioMuted;
+  } catch (e) {
+    // no audio state to report yet
+  }
+  emit({ type: "audio", playing: audioPlaying, muted });
+}
+
+function watchAudio() {
+  try {
+    browserEl.addEventListener("DOMAudioPlaybackStarted", () => {
+      audioPlaying = true;
+      reportAudio();
+    });
+    browserEl.addEventListener("DOMAudioPlaybackStopped", () => {
+      audioPlaying = false;
+      reportAudio();
+    });
+  } catch (e) {
+    log(`audio state is not available: ${e}`, "warn");
+  }
+}
+
+function setMuted(muted) {
+  try {
+    if (muted) {
+      browserEl.mute();
+    } else {
+      browserEl.unmute();
+    }
+  } catch (e) {
+    log(`cannot change mute: ${e}`, "error");
+  }
+  reportAudio();
+}
+
+// Captures the page as a png in the host's profile, the way the app's screenshot command
+// captures a webview tab. The page is rendered by the runtime itself (drawSnapshot); a full
+// page is measured in the content process and drawn in vertical strips so no single
+// snapshot becomes too large.
+const SCREENSHOT_CHUNK = 4000;
+const SCREENSHOT_MAX_WIDTH = 20000;
+const SCREENSHOT_MAX_HEIGHT = 20000;
+
+async function pageDimensions(wgp) {
+  const actor = wgp.getActor("MixPageInfo");
+  if (!actor) {
+    throw new Error("the runtime cannot measure the page");
+  }
+  const size = await actor.sendQuery("dimensions");
+  if (!size || !(size.width > 0) || !(size.height > 0)) {
+    throw new Error("the page has no size");
+  }
+  return {
+    width: Math.min(Math.ceil(size.width), SCREENSHOT_MAX_WIDTH),
+    height: Math.min(Math.ceil(size.height), SCREENSHOT_MAX_HEIGHT),
+  };
+}
+
+async function screenshot(full) {
+  try {
+    const bc = browserEl.browsingContext;
+    const wgp = bc && bc.currentWindowGlobal;
+    if (!wgp || typeof wgp.drawSnapshot !== "function") {
+      throw new Error("the runtime cannot capture the page");
+    }
+    const dpr = window.devicePixelRatio || 1;
+    const zoom = browserEl.fullZoom || 1;
+    const background = "rgb(255, 255, 255)";
+    let page = null;
+    if (full) {
+      try {
+        page = await pageDimensions(wgp);
+      } catch (e) {
+        log(`cannot measure the page: ${e}`, "warn");
+      }
+    }
+    let canvas;
+    if (page) {
+      const scale = dpr * zoom;
+      canvas = new OffscreenCanvas(
+        Math.ceil(page.width * scale),
+        Math.ceil(page.height * scale)
+      );
+      const context = canvas.getContext("2d");
+      context.fillStyle = background;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      for (let top = 0; top < page.height; top += SCREENSHOT_CHUNK) {
+        const strip = Math.min(SCREENSHOT_CHUNK, page.height - top);
+        const rect = new DOMRect(0, top, page.width, strip);
+        const image = await wgp.drawSnapshot(rect, scale, background);
+        if (!image) {
+          throw new Error("the page did not render");
+        }
+        context.drawImage(image, 0, Math.round(top * scale));
+        if (typeof image.close === "function") {
+          image.close();
+        }
+      }
+    } else {
+      const image = await wgp.drawSnapshot(null, dpr * zoom, background);
+      if (!image) {
+        throw new Error("the page did not render");
+      }
+      canvas = new OffscreenCanvas(image.width, image.height);
+      canvas.getContext("2d").drawImage(image, 0, 0);
+      if (typeof image.close === "function") {
+        image.close();
+      }
+    }
+    const blob = await canvas.convertToBlob({ type: "image/png" });
+    const dir = PathUtils.join(PathUtils.profileDir, "screenshots");
+    await IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
+    const path = PathUtils.join(dir, `shot-${Date.now()}.png`);
+    await IOUtils.write(path, new Uint8Array(await blob.arrayBuffer()));
+    emit({ type: "screenshot", path });
+    log(`captured the page into ${path}`);
+  } catch (e) {
+    log(`cannot capture the page: ${e}`, "error");
+    emit({ type: "screenshot-failed", error: String(e) });
+  }
+}
+
+// A page that opens a window of its own (a target=_blank link, window.open) comes through
+// the window's browserDOMWindow. The host has one browser only, so the address is handed to
+// Mix to open in a tab of its own; the current window stays on its page. A refusal is an
+// error rather than a null answer, because a null answer lets the window watcher fall back
+// to opening a blank window of the runtime's own.
+function installBrowserDOMWindow() {
+  const refuse = () => {
+    throw Components.Exception("opened by Mix", Cr.NS_ERROR_ABORT);
+  };
+  const openFromPage = (uri, where) => {
+    try {
+      const spec = uri ? uri.spec : "";
+      if (where === Ci.nsIBrowserDOMWindow.OPEN_CURRENTWINDOW) {
+        if (spec) {
+          navigate(spec);
+        }
+        return browserEl.browsingContext;
+      }
+      if (spec && /^https?:/i.test(spec)) {
+        emit({ type: "popup", url: spec });
+      } else if (spec) {
+        log(`ignoring a popup for ${spec}`, "warn");
+      }
+    } catch (e) {
+      log(`popup failed: ${e}`, "error");
+    }
+    return refuse();
+  };
+  window.browserDOMWindow = {
+    QueryInterface: ChromeUtils.generateQI(["nsIBrowserDOMWindow"]),
+    openURI(uri, openWindowInfo, where) {
+      return openFromPage(uri, where);
+    },
+    createContentWindow(uri, openWindowInfo, where) {
+      return openFromPage(uri, where);
+    },
+    openURIInFrame(uri, params, where) {
+      return openFromPage(uri, where);
+    },
+    createContentWindowInFrame(uri, params, where) {
+      return openFromPage(uri, where);
+    },
+    canClose() {
+      return true;
+    },
+    get tabCount() {
+      return 1;
+    },
+  };
+}
+
+// The whole page is inside the host window and that window has no injected script, so the
+// combinations a reader bound are installed here as XUL keys. Firefox's own shortcuts work
+// the same way while a page has focus: the key is matched in the chrome process and its
+// command fires, and the combination is reported to Mix, which resolves what it does.
+const KEYCODES = {
+  space: "VK_SPACE",
+  escape: "VK_ESCAPE",
+  enter: "VK_RETURN",
+  tab: "VK_TAB",
+  backspace: "VK_BACK",
+  delete: "VK_DELETE",
+  insert: "VK_INSERT",
+  home: "VK_HOME",
+  end: "VK_END",
+  pageup: "VK_PAGE_UP",
+  pagedown: "VK_PAGE_DOWN",
+  up: "VK_UP",
+  down: "VK_DOWN",
+  left: "VK_LEFT",
+  right: "VK_RIGHT",
+};
+
+function keyElementsFor(combo) {
+  const parts = String(combo).split("+");
+  const name = parts.pop();
+  const modifiers = [];
+  for (const part of parts) {
+    if (part === "ctrl") modifiers.push("control");
+    else if (part === "alt") modifiers.push("alt");
+    else if (part === "shift") modifiers.push("shift");
+    else if (part === "meta") modifiers.push("meta");
+  }
+  const mods = modifiers.join(",");
+  const out = [];
+  if (Object.hasOwn(KEYCODES, name)) {
+    out.push({ keycode: KEYCODES[name], modifiers: mods });
+  } else if (/^f([1-9]|1[0-2])$/.test(name)) {
+    out.push({ keycode: "VK_" + name.toUpperCase(), modifiers: mods });
+  } else if (name.length === 1) {
+    const shifted = modifiers.includes("shift") && /[a-z]/.test(name);
+    out.push({ key: shifted ? name.toUpperCase() : name, modifiers: mods });
+    // Ctrl+Shift+= arrives as "+" and means the same as Ctrl+=, the way the injected script
+    // spells it.
+    if (name === "=") {
+      const plusMods = modifiers.includes("shift") ? modifiers : modifiers.concat("shift");
+      out.push({ key: "+", modifiers: plusMods.join(",") });
+    }
+  }
+  return out;
+}
+
+function bindShortcuts(combos) {
+  const existing = document.getElementById("mix-keyset");
+  if (existing) {
+    existing.remove();
+  }
+  if (!Array.isArray(combos) || combos.length === 0) {
+    return;
+  }
+  try {
+    const keyset = document.createXULElement("keyset");
+    keyset.id = "mix-keyset";
+    let count = 0;
+    for (const combo of combos) {
+      if (typeof combo !== "string") {
+        continue;
+      }
+      for (const attrs of keyElementsFor(combo)) {
+        const key = document.createXULElement("key");
+        for (const [attr, value] of Object.entries(attrs)) {
+          if (value) {
+            key.setAttribute(attr, value);
+          }
+        }
+        key.addEventListener("command", () => emit({ type: "shortcut", combo }));
+        keyset.appendChild(key);
+        count++;
+      }
+    }
+    document.documentElement.appendChild(keyset);
+    log(`bound ${count} shortcut keys`);
+  } catch (e) {
+    log(`cannot bind shortcuts: ${e}`, "error");
   }
 }
 
@@ -362,6 +748,7 @@ function makeTab(browser) {
 function installStandIn(browser) {
   const tab = makeTab(browser);
   const progressListeners = new Map();
+  let iconURL = "";
   window.gBrowser = {
     documentGlobal: window,
     tabs: [tab],
@@ -371,7 +758,18 @@ function installStandIn(browser) {
     tabContainer: { addEventListener() {}, removeEventListener() {} },
     getBrowserForTab: t => t.linkedBrowser,
     getTabForBrowser: b => (b === browser ? tab : null),
-    getIcon: () => null,
+    getIcon: () => iconURL || null,
+    setIcon(t, url) {
+      // The page's favicon arrives here through the runtime's link handler actor.
+      if (t !== tab) {
+        return;
+      }
+      iconURL = url ? String(url) : "";
+      tab.image = iconURL;
+      if (iconURL) {
+        emit({ type: "icon", url: iconURL });
+      }
+    },
     getSuccessor: () => null,
     getTabSharingState: () => ({ camera: false, microphone: false, screen: false }),
     // There is one browser only, so a tab an extension opens loads in it.
@@ -494,7 +892,13 @@ function watchConsole() {
     QueryInterface: ChromeUtils.generateQI(["nsIConsoleListener"]),
     observe(message) {
       const text = message.errorMessage || String(message);
-      if (seen.size >= MAX_CONSOLE_MESSAGES || text.includes("mix-gecko |")) {
+      if (
+        seen.size >= MAX_CONSOLE_MESSAGES ||
+        text.includes("mix-gecko |") ||
+        // A popup handed to Mix is refused with an abort so the runtime opens no window
+        // of its own; Mix already has the address from the popup event.
+        text.includes("NS_ERROR_ABORT: opened by Mix")
+      ) {
         return;
       }
       let where = "";
@@ -549,8 +953,10 @@ async function main() {
   }
   installStandIn(browserEl);
   watchPage();
+  watchAudio();
   watchConsole();
   watchApiCalls();
+  installFinder();
 
   if (config.url && config.token) {
     channelOpen = true;
@@ -577,6 +983,36 @@ async function main() {
   }
   reportState();
 }
+
+// The link handler that reports a page's favicon is registered by the Firefox front end,
+// which the host does not load, and a full-page capture needs the page's size from its
+// content process. Both run through the page info actor, registered here before the
+// <browser> element is parsed and the content process for the page starts.
+function registerActors() {
+  try {
+    ChromeUtils.registerWindowActor("MixPageInfo", {
+      parent: { esModuleURI: "chrome://app/content/MixPageInfoParent.sys.mjs" },
+      child: {
+        esModuleURI: "chrome://app/content/MixPageInfoChild.sys.mjs",
+        events: {
+          DOMHeadElementParsed: {},
+          DOMLinkAdded: {},
+          DOMLinkChanged: {},
+          pageshow: {},
+          pagehide: { createActor: false },
+        },
+      },
+    });
+  } catch (e) {
+    log(`the page info actor is not available: ${e}`, "warn");
+  }
+}
+
+// The remote browser is handed the window's browserDOMWindow when it is created, and the
+// script runs before the <browser> element is parsed, so the object has to be in place now
+// rather than in main(): one installed afterwards is never asked about a page's popups.
+registerActors();
+installBrowserDOMWindow();
 
 window.addEventListener("load", () => {
   main().catch(e => {

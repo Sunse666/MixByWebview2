@@ -392,6 +392,94 @@ fn sink(app: &AppHandle, closing: &Arc<AtomicBool>) -> Sink {
             Event::ExtensionError { path, error } => {
                 crate::logging::warn(&format!("gecko host: cannot load {path}: {error}"));
             }
+            Event::Shortcut { combo } => {
+                // The host window is the app's own runtime, not a remote page: what it
+                // reports is a key combination a person pressed, resolved the same way as a
+                // key forwarded by the injected script.
+                let app = app.clone();
+                let combo = combo.clone();
+                tauri::async_runtime::spawn(async move {
+                    crate::ipc::gecko_shortcut(&app, &combo).await;
+                });
+            }
+            Event::FindResult { found } => {
+                if let Some(state) = app.try_state::<crate::ipc::AppState>() {
+                    state.ui.write().find_hit = *found;
+                }
+            }
+            Event::Popup { url } => {
+                // A page asked for a window of its own. The host has one browser only, so
+                // the address opens as a tab of Mix's strip, where the reader expects links
+                // that ask for a new window to turn up.
+                let app = app.clone();
+                let url = url.clone();
+                tauri::async_runtime::spawn(async move {
+                    let Some(window) = app.get_window(crate::window::PRIMARY) else {
+                        return;
+                    };
+                    let state = app.state::<crate::ipc::AppState>();
+                    if let Err(err) = crate::ipc::tab_new(
+                        app.clone(),
+                        window,
+                        state,
+                        Some(url.clone()),
+                        None,
+                        None,
+                    )
+                    .await
+                    {
+                        crate::logging::warn(&format!(
+                            "gecko popup {url} could not open: {}",
+                            err.message
+                        ));
+                    }
+                });
+            }
+            Event::Audio { playing, muted } => {
+                // The host's page is the only tab it has; the state goes into the same cache
+                // the webview poller fills, so the strip's speaker and mute button follow it.
+                let id = crate::gecko::tab_id(crate::window::PRIMARY);
+                let audio = crate::audio::Audio {
+                    playing: *playing,
+                    muted: *muted,
+                };
+                if crate::audio::remember(&id, audio) {
+                    let _ = app.emit_to(
+                        crate::window::PRIMARY,
+                        "tab:audio",
+                        serde_json::json!({ "id": id, "playing": audio.playing, "muted": audio.muted }),
+                    );
+                }
+            }
+            Event::Icon { url } => {
+                if let Some(state) = app.try_state::<crate::ipc::AppState>() {
+                    let id = crate::gecko::tab_id(crate::window::PRIMARY);
+                    crate::ipc::record_icon(&app, &state, &id, url);
+                }
+            }
+            Event::Screenshot { path } => {
+                let result =
+                    std::fs::read(path).map_err(|err| format!("cannot read {}: {err}", path));
+                let _ = std::fs::remove_file(path);
+                crate::ipc::finish_shot(result);
+            }
+            Event::ScreenshotFailed { error } => {
+                crate::ipc::finish_shot(Err(error.clone()));
+            }
+            Event::Ready { .. } => {
+                // The host window has no injected script to tell it which combinations a
+                // reader bound, so the same table is pushed over the bridge once it answers.
+                let combos = app
+                    .try_state::<crate::ipc::AppState>()
+                    .map(|state| {
+                        let shortcuts = state.settings.read().shortcuts.clone();
+                        crate::tabs::bound_combos(&shortcuts)
+                    })
+                    .unwrap_or_default();
+                if let Err(err) = crate::gecko::bind_shortcuts(combos) {
+                    crate::logging::warn(&format!("gecko: cannot bind shortcuts: {err}"));
+                }
+            }
             _ => {}
         }
         // What the page and the extensions are doing is what the frontend draws from; a

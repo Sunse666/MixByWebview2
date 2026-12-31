@@ -32,7 +32,7 @@ const MAX_HEAD: usize = 16 * 1024;
 const MAX_BODY: usize = 1024 * 1024;
 
 /// What the host is asked to do. The names are the ones its window script switches on.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Command {
     Navigate {
@@ -45,6 +45,32 @@ pub enum Command {
     /// Load an unpacked extension from a directory, for this session of the host.
     InstallExtension {
         path: String,
+    },
+    /// Scale the page to this level (1.0 is 100%).
+    SetZoom {
+        level: f64,
+    },
+    /// Search the page for text: a fresh query when `restart`, else the next match in the
+    /// direction `backward`.
+    Find {
+        text: String,
+        backward: bool,
+        restart: bool,
+    },
+    /// Open the runtime's print preview for the page on screen.
+    Print,
+    /// Mute or unmute the page's audio.
+    SetMuted {
+        muted: bool,
+    },
+    /// Capture the page (the whole page when `full`) as a png in the host's profile.
+    Screenshot {
+        full: bool,
+    },
+    /// The key combinations to listen for in the host window. A combination the reader
+    /// presses is reported back as a `shortcut` event for Mix to resolve and run.
+    BindShortcuts {
+        combos: Vec<String>,
     },
     Quit,
 }
@@ -77,6 +103,34 @@ pub enum Event {
         #[serde(rename = "apiCalls")]
         api_calls: BTreeMap<String, Vec<String>>,
         extensions: Vec<Extension>,
+    },
+    /// The reader pressed a key combination bound to a shortcut inside the host window.
+    Shortcut {
+        combo: String,
+    },
+    /// The page's search found a match (or ran out of them).
+    FindResult {
+        found: bool,
+    },
+    /// The page asked for a new window; Mix opens its address in a tab of its own.
+    Popup {
+        url: String,
+    },
+    /// Whether the page is making sound, and whether its audio is muted.
+    Audio {
+        playing: bool,
+        muted: bool,
+    },
+    /// The favicon the page asked for.
+    Icon {
+        url: String,
+    },
+    /// The capture a `screenshot` command took, as a file the host wrote.
+    Screenshot {
+        path: String,
+    },
+    ScreenshotFailed {
+        error: String,
     },
     Log {
         level: String,
@@ -149,7 +203,14 @@ impl State {
                     error: error.clone(),
                 });
             }
-            Event::Log { .. } => {}
+            Event::Log { .. }
+            | Event::Shortcut { .. }
+            | Event::FindResult { .. }
+            | Event::Popup { .. }
+            | Event::Audio { .. }
+            | Event::Icon { .. }
+            | Event::Screenshot { .. }
+            | Event::ScreenshotFailed { .. } => {}
         }
     }
 }
@@ -785,6 +846,33 @@ mod tests {
             (Command::Reload, r#"{"type":"reload"}"#),
             (Command::Stop, r#"{"type":"stop"}"#),
             (Command::Quit, r#"{"type":"quit"}"#),
+            (
+                Command::SetZoom { level: 1.25 },
+                r#"{"type":"set-zoom","level":1.25}"#,
+            ),
+            (
+                Command::Find {
+                    text: "mix".into(),
+                    backward: true,
+                    restart: false,
+                },
+                r#"{"type":"find","text":"mix","backward":true,"restart":false}"#,
+            ),
+            (Command::Print, r#"{"type":"print"}"#),
+            (
+                Command::BindShortcuts {
+                    combos: vec!["ctrl+t".into()],
+                },
+                r#"{"type":"bind-shortcuts","combos":["ctrl+t"]}"#,
+            ),
+            (
+                Command::SetMuted { muted: true },
+                r#"{"type":"set-muted","muted":true}"#,
+            ),
+            (
+                Command::Screenshot { full: true },
+                r#"{"type":"screenshot","full":true}"#,
+            ),
         ];
         for (command, json) in commands {
             assert_eq!(serde_json::to_string(&command).unwrap(), json);
@@ -798,6 +886,13 @@ mod tests {
             r#"{"type":"extension-error","path":"p","error":"e"}"#,
             r#"{"type":"report","apiCalls":{"a@example":["tabs.create"]},"extensions":[]}"#,
             r#"{"type":"log","level":"warn","text":"t"}"#,
+            r#"{"type":"shortcut","combo":"ctrl+t"}"#,
+            r#"{"type":"find-result","found":true}"#,
+            r#"{"type":"popup","url":"https://example.org/"}"#,
+            r#"{"type":"audio","playing":true,"muted":false}"#,
+            r#"{"type":"icon","url":"https://example.org/favicon.ico"}"#,
+            r#"{"type":"screenshot","path":"C:/tmp/shot.png"}"#,
+            r#"{"type":"screenshot-failed","error":"e"}"#,
         ];
         for json in events {
             let event: Event = serde_json::from_str(json).unwrap();
@@ -810,6 +905,13 @@ mod tests {
                     format!("report {}", api_calls["a@example"][0])
                 }
                 Event::Log { level, text } => format!("log {level} {text}"),
+                Event::Shortcut { combo } => format!("shortcut {combo}"),
+                Event::FindResult { found } => format!("find {found}"),
+                Event::Popup { url } => format!("popup {url}"),
+                Event::Audio { playing, muted } => format!("audio {playing} {muted}"),
+                Event::Icon { url } => format!("icon {url}"),
+                Event::Screenshot { path } => format!("screenshot {path}"),
+                Event::ScreenshotFailed { error } => format!("screenshot-failed {error}"),
             };
             assert!(!back.is_empty(), "{json}");
         }

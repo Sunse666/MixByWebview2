@@ -94,7 +94,9 @@ pub(crate) fn set_zoom(
             tab.zoom = level;
         }
     }
-    if let Some(webview) = app.get_webview(id) {
+    if crate::gecko::is_tab(id) {
+        crate::gecko::set_zoom(level).map_err(|err| AppError::new("gecko", err))?;
+    } else if let Some(webview) = app.get_webview(id) {
         webview.set_zoom(level)?;
     }
 
@@ -118,7 +120,7 @@ pub(crate) fn set_zoom(
 
 /// Keeps an open zoom panel, and the toolbar's zoom button, in step with a zoom changed from
 /// the wheel or the keyboard.
-fn tell_zoom(app: &AppHandle, label: &str, level: f64) {
+pub(crate) fn tell_zoom(app: &AppHandle, label: &str, level: f64) {
     let overlay = {
         let state = app.state::<crate::ipc::AppState>();
         let slots = state.windows.overlay.read();
@@ -483,11 +485,17 @@ pub async fn find_in_page(
     restart: Option<bool>,
 ) -> Result<(), AppError> {
     let id = selected_label(&state, &window);
+    let back = forward.map(|value| !value).unwrap_or(false);
+    if crate::gecko::is_tab(&id) {
+        // The Gecko host has a finder of its own over its page; the outcome comes back as a
+        // find-result event and lands in the same `find_hit` the overlay polls.
+        return crate::gecko::find(&text, back, restart.unwrap_or(false))
+            .map_err(|err| AppError::new("gecko", err));
+    }
     let Some(webview) = app.get_webview(&id) else {
         return Ok(());
     };
     let query = serde_json::to_string(&text).unwrap_or_else(|_| "\"\"".into());
-    let back = forward.map(|value| !value).unwrap_or(false);
     let script = find_script(&query, back, restart.unwrap_or(false));
     let _ = webview.eval(&script);
     Ok(())

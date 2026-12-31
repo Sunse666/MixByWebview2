@@ -400,11 +400,16 @@ pub fn resolve_input(
 
 /// The key combinations the injected script should forward and swallow, as JSON.
 fn bound_combos_json(shortcuts: &std::collections::BTreeMap<String, String>) -> String {
-    let combos: Vec<String> = key_combos(shortcuts)
+    serde_json::to_string(&bound_combos(shortcuts)).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// The key combinations a reader's shortcuts answer to, in the spelling the injected script
+/// and the Gecko host both send back.
+pub fn bound_combos(shortcuts: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+    key_combos(shortcuts)
         .into_iter()
         .map(|(combo, _)| combo)
-        .collect();
-    serde_json::to_string(&combos).unwrap_or_else(|_| "[]".to_string())
+        .collect()
 }
 
 /// The mapping used until the user edits it.
