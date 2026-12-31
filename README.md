@@ -6,9 +6,9 @@
 
 1. 解压 `Mix-0.4.0-release.zip`（`dist/` 里按版本号命名）到任意目录
 2. 双击 `mix.exe`
-3. 首次启动会在同目录生成 `UserData/`、`crx/`、`javascript/`
+3. 首次启动会在同目录生成 `UserData/`、`crx/`、`gecko-extensions/`、`javascript/`
 
-程序目录不可写时（例如放在 `Program Files` 下），`UserData/`、`crx/` 与 `javascript/` 会整体回落到 `%LOCALAPPDATA%\Mix`。
+程序目录不可写时（例如放在 `Program Files` 下），`UserData/`、`crx/`、`gecko-extensions/` 与 `javascript/` 会整体回落到 `%LOCALAPPDATA%\Mix`。
 
 ## 目录结构
 
@@ -28,11 +28,12 @@ Mix/
 │   ├── permissions.json 站点权限决定
 │   ├── zoom.json       按站点缩放
 │   └── logs/mix.log    运行日志
-├── crx/                扩展文件夹
+├── crx/                扩展文件夹（Chrome 构建，给 WebView2）
+├── gecko-extensions/   Gecko 视图的扩展文件夹（Firefox 构建）
 └── javascript/         用户脚本
 ```
 
-**备份**：设置 → 备份 → 导出配置，把 `UserData/` 里除 `profile/`（WebView2 登录态与缓存）、`profile-ui/`（工具栏与浮层的 WebView2 配置）、`logs/`、`diag/`（诊断包）、`downloads/`（已下载文件）和 `extensions/`（扩展解包缓存）之外的文件打包——包含设置、历史、书签、会话、主题、自定义样式、图标、站点权限、缩放和下载记录——同时带上 `crx/`（扩展）和 `javascript/`（用户脚本），拷到新机器就能还原。
+**备份**：设置 → 备份 → 导出配置，把 `UserData/` 里除 `profile/`（WebView2 登录态与缓存）、`profile-ui/`（工具栏与浮层的 WebView2 配置）、`logs/`、`diag/`（诊断包）、`downloads/`（已下载文件）和 `extensions/`（扩展解包缓存）之外的文件打包——包含设置、历史、书签、会话、主题、自定义样式、图标、站点权限、缩放和下载记录——同时带上 `crx/`（扩展）、`gecko-extensions/`（Gecko 视图的扩展）和 `javascript/`（用户脚本），拷到新机器就能还原。
 
 ## 功能
 
@@ -52,7 +53,7 @@ Mix/
 **扩展**
 - 把解压好的扩展文件夹放进 `crx/`
 - 扩展页可查看 WebView2 真实的加载状态、启用/停用
-- Windows 上可在标题栏打开「Gecko 视图」：用本机的 Firefox ESR 运行时显示网页，扩展页可给它添加未打包的 Firefox 扩展
+- Windows 上可在标题栏打开「Gecko 视图」：用本机的 Firefox ESR 运行时显示网页；Firefox 构建的扩展放进 `gecko-extensions/`（与 `crx/` 里同名的 Chrome 构建按文件夹名配对，扩展页两边互相显示对方的状态）
 
 **界面**
 - 内部页面：新标签页、历史、书签、下载、扩展、设置、用户脚本
@@ -134,7 +135,7 @@ Mix/
 
 **扩展**：解压后的文件夹放进 `crx/`，扩展页会显示。支持 MV3。
 
-**Gecko 视图里的扩展（仅 Windows）**：标题栏标签列表旁的按钮打开 Gecko 视图，它把本机的 Firefox ESR 运行时嵌进 Mix 显示网页，Mix 不附带运行时——设置页的「Gecko 视图」一节填「Firefox ESR 目录」（留空则找程序旁的 `gecko/` 目录和环境变量 `MIX_GECKO_RUNTIME`）。扩展页的「Gecko 视图」卡片可添加未打包的扩展目录（目录里要有 `manifest.json`）：视图打开时加载，视图开着时添加的立即加载；每条显示已加载、已加载但未运行、无法加载（附运行时的原话）、目录不存在、视图打开时加载。移除只从列表里删掉，视图重新打开后才不再加载。
+**Gecko 视图里的扩展（仅 Windows）**：标题栏标签列表旁的按钮打开 Gecko 视图，它把本机的 Firefox ESR 运行时嵌进 Mix 显示网页，Mix 不附带运行时——设置页的「Gecko 视图」一节填「Firefox ESR 目录」（留空则找程序旁的 `gecko/` 目录和环境变量 `MIX_GECKO_RUNTIME`）。Firefox 构建的扩展放进程序旁的 `gecko-extensions/`（一个扩展一个文件夹，里面要有 `manifest.json`），和 `crx/` 里同名的 Chrome 构建按文件夹名配对：`crx/BewlyCat` 给 WebView2，`gecko-extensions/BewlyCat` 给 Gecko 视图，扩展页每张卡会显示另一个引擎里的状态（已加载 / 未安装等）。`gecko-extensions/` 里的文件夹在视图打开时加载；也可以用扩展页的「添加未打包的扩展」从别处添加（路径记在 `UserData/gecko/extensions.json`，视图开着时添加的立即加载）。每条显示已加载、已加载但未运行、无法加载（附运行时的原话，放错成 Chrome 构建——manifest 带 `background.service_worker`——会在这里被指出并跳过）、目录不存在、视图打开时加载。移除只从列表里删掉（`gecko-extensions/` 里的则删文件夹），视图重新打开后才不再加载。
 
 **用户脚本**：`javascript/` 里放 `*.user.js`，支持 `@name` / `@description` / `@version`（卡片显示）/ `@include` / `@exclude` / `@match`（端口不参与比较，`https://example.com/*` 也匹配 `https://example.com:8443/`）/ `@run-at`（`document-start` / `document-end` / `document-idle`）/ `@noframes`（不在子框架执行）。用户脚本页可新建、编辑、启用/停用或删除；脚本通过 `GM_registerMenuCommand` 注册的命令出现在网页右键菜单里。`GM_info` 暴露处理器名（`Mix`）、处理器版本与当前脚本的 `name` / `description` / `version` / `matches` / `includes` / `excludes` / `runAt` / `noframes`。`GM_xmlhttpRequest` 走应用自己的 HTTP 客户端发起跨域请求：只发 `http` / `https`，方法限 GET / HEAD / POST / PUT / PATCH / DELETE / OPTIONS，默认 30 秒超时（脚本可用 `timeout` 指定毫秒，最长 120 秒，超时触发 `ontimeout`），响应上限 4 MiB，不自动带浏览器的登录 Cookie（需要时用 `headers` 手动传），`responseType: "json"` 会解析到 `response`；`abort()` 会通知后端真正中断请求并触发 `onabort`，失败与结束分别走 `onerror` / `onloadend`。传入 `onprogress` 会在读取响应体时按块收到进度（`loaded` / `total`，有无 `Content-Length` 由 `lengthComputable` 标出）。
 
