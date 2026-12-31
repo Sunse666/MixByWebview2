@@ -11,3 +11,12 @@ category webextension-modules shell chrome://browser/content/ext-shell.json
 # The child side of the tabs API (tabs.connect and tabs.sendMessage) lives in a browser
 # module as well and is registered for add-on contexts in the parent and in content.
 category webextension-scripts-addon browser chrome://browser/content/child/ext-shell.js
+
+# The add-ons database reads the name and the description of the built-in themes from
+# Fluent (browser/appExtensionFields.ftl), which Firefox registers from its own omni.ja.
+category l10n-registry 5-browser resource://app/localization/{locale}/ backgroundtask=0
+
+# The runtime asks for the JSON viewer's content sniffer at the first top level load, whether
+# or not the viewer is on, and logs a failure when the module cannot be found. It is off in
+# the host's preferences; the module is here so that the runtime finds it.
+resource devtools file:chrome/devtools/modules/devtools/

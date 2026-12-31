@@ -38,3 +38,7 @@ pref("devtools.console.stdout.content", true);
 // throws when the pref it is given does not exist - an error in the host's log on every
 // start, and in Mix's log with it.
 pref("places.loglevel", "Error");
+
+// The JSON viewer is a devtools page the host does not carry: without this the runtime
+// still asks for its content sniffer at the first top level load and logs the failure.
+pref("devtools.jsonview.enabled", false);

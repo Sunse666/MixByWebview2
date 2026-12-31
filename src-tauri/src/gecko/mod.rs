@@ -92,6 +92,8 @@ pub const RUNTIME_FILES: &[&str] = &[
     "chrome/browser/content/browser/child/ext-tabs.js",
     "chrome/browser/content/browser/schemas/tabs.json",
     "chrome/browser/content/browser/schemas/windows.json",
+    "localization/en-US/browser/appExtensionFields.ftl",
+    "chrome/devtools/modules/devtools/client/jsonview/Sniffer.sys.mjs",
 ];
 
 /// A Firefox ESR build Mix can start.
