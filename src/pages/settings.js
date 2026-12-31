@@ -30,6 +30,7 @@ const SECTIONS = [
   buildStartup,
   buildBookmarks,
   buildBrowsing,
+  buildGecko,
   buildSearch,
   buildLanguage,
   buildAppearance,

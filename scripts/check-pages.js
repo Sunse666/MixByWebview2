@@ -114,7 +114,7 @@ const SETTINGS = {
   newtab_columns: 6, newtab_radius: 50, shortcuts: {}, hidden_extensions: [], disabled_extensions: [],
 };
 
-function installDom() {
+function installDom(os) {
   const roots = {};
   const getRoot = (id) => (roots[id] = roots[id] || new El("div"));
   const document = {
@@ -133,7 +133,7 @@ function installDom() {
     if (command === "favicon_map") return {};
     // The overlay's menu footer prints the build it is running; a null here is a throw, and
     // a throw inside a render is not a page that failed to build - it is the stub lying.
-    if (command === "app_info") return { version: "0.0.0", git: "check" };
+    if (command === "app_info") return os ? { version: "0.0.0", git: "check", os } : { version: "0.0.0", git: "check" };
     if (command === "zoom_get") return 1;
     if (command === "translate_state" || command === "translate_site_state") return false;
     if (command === "tab_closed_list") return [];
@@ -181,9 +181,16 @@ function describe(error) {
   return error && error.stack ? String(error.stack).split("\n").slice(0, 3).join(" | ") : String(error);
 }
 
-async function check(name) {
+// The settings page has a section that exists only on Windows, and it once imported the
+// builder of that section without listing it: the page built, every other section showed,
+// and nothing noticed that the one section a Windows reader looks for was not there.
+const hasGeckoSection = (roots) =>
+  roots.main.children.some((child) => child.dataset.key === "Gecko view");
+const lacksGeckoSection = (roots) => !hasGeckoSection(roots);
+
+async function check(name, { os, expect, label } = {}) {
   pageErrors = [];
-  installDom();
+  const roots = installDom(os);
   const file = path.join(__dirname, "..", "src", "pages", name + ".js");
   let failure = null;
   try {
@@ -195,11 +202,12 @@ async function check(name) {
     failure = describe(error);
   }
   if (!failure && pageErrors.length) failure = pageErrors[0];
+  if (!failure && expect && !expect(roots)) failure = "the page built without what it must show";
   if (failure) {
-    console.log("FAIL " + name + ": " + failure);
+    console.log("FAIL " + (label || name) + ": " + failure);
     return false;
   }
-  console.log("ok   " + name);
+  console.log("ok   " + (label || name));
   return true;
 }
 
@@ -244,7 +252,12 @@ async function checkOverlay() {
   const wanted = only ? [only] : PAGES;
   let failures = 0;
   for (const name of wanted) {
-    if (!(await check(name))) failures += 1;
+    if (name !== "settings") {
+      if (!(await check(name))) failures += 1;
+      continue;
+    }
+    if (!(await check(name, { os: "windows", expect: hasGeckoSection, label: "settings on windows has the gecko section" }))) failures += 1;
+    if (!(await check(name, { os: "linux", expect: lacksGeckoSection, label: "settings elsewhere has no gecko section" }))) failures += 1;
   }
   // Run once, with the whole list: the overlay is not one of the pages, and it needs the
   // default hash to reach the boot function that draws the most.
