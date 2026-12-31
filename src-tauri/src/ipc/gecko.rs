@@ -27,29 +27,52 @@ fn start_page(settings: &crate::state::Settings) -> String {
         .unwrap_or_else(|| "about:blank".to_string())
 }
 
+/// What the view loads when it is opened: the address the caller named; otherwise the page a
+/// new tab would use for a view that is not open yet, and nothing - the view keeps the page
+/// it is on - for one that is already open. The toolbar button names no address, so pressing
+/// it again to bring the view to the front must not send the page away to the start page.
+fn view_home(
+    requested: Option<&str>,
+    open: bool,
+    settings: &crate::state::Settings,
+) -> Option<String> {
+    if let Some(url) = requested.map(str::trim).filter(|url| !url.is_empty()) {
+        return Some(url.to_string());
+    }
+    if open {
+        return None;
+    }
+    Some(start_page(settings))
+}
+
 /// Opens the Gecko view in the main window, or brings it to the front when it is open.
 ///
 /// The tab goes in first, so the strip shows it while the runtime starts (about a second);
-/// a runtime that does not come up takes the tab back out again.
+/// a runtime that does not come up takes the tab back out again. A view that was already
+/// open keeps its tab and its page when the host fails to come forward.
 pub(crate) fn open_view(app: &AppHandle, label: &str, home: Option<&str>) -> Result<(), String> {
     if label != crate::window::PRIMARY {
         return Err("the Gecko view lives in the main window".to_string());
     }
-    let state = app.state::<AppState>();
-    // Settings come before the cores: the other order is the half of a deadlock with
-    // `tab_new`, which holds a core and then reads the settings.
-    let home = home
-        .map(str::trim)
-        .filter(|url| !url.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| start_page(&state.settings.read()));
     let id = crate::gecko::tab_id(label);
+    let state = app.state::<AppState>();
+    // Cores come before settings: the other order is half of a deadlock with `tab_new`,
+    // which holds a core and then reads the settings. So the core is read, its guard gone,
+    // before the settings guard is taken.
+    let existing = {
+        let core = state.read_core(label);
+        core.tabs.iter().any(|tab| tab.id == id)
+    };
+    let home = {
+        let settings = state.settings.read();
+        view_home(home, existing, &settings)
+    };
     let previous = {
         let mut core = state.write_core(label);
-        if !core.tabs.iter().any(|tab| tab.id == id) {
+        if !existing {
             core.tabs.push(Tab {
                 id: id.clone(),
-                url: home.clone(),
+                url: home.clone().unwrap_or_default(),
                 // Left empty on purpose: the ui names a tab that has not loaded yet, in the
                 // language it is running in.
                 title: String::new(),
@@ -69,10 +92,12 @@ pub(crate) fn open_view(app: &AppHandle, label: &str, home: Option<&str>) -> Res
         previous
     };
     emit_tabs(app, label);
-    if let Err(err) = crate::gecko::open(app, label, Some(&home)) {
+    if let Err(err) = crate::gecko::open(app, label, home.as_deref()) {
         let mut core = state.write_core(label);
-        core.tabs.retain(|tab| tab.id != id);
-        core.mru.retain(|entry| entry != &id);
+        if !existing {
+            core.tabs.retain(|tab| tab.id != id);
+            core.mru.retain(|entry| entry != &id);
+        }
         if core.selected.as_deref() == Some(id.as_str()) {
             core.selected = previous
                 .filter(|previous| core.tabs.iter().any(|tab| &tab.id == previous))
@@ -84,12 +109,16 @@ pub(crate) fn open_view(app: &AppHandle, label: &str, home: Option<&str>) -> Res
     }
     sync_visibility(app, label);
     emit_tabs(app, label);
-    crate::logging::info(&format!("gecko: view opened on {home}"));
+    match &home {
+        Some(home) => crate::logging::info(&format!("gecko: view opened on {home}")),
+        None => crate::logging::info("gecko: view brought to the front"),
+    }
     Ok(())
 }
 
 /// Opens the Gecko view, or brings it to the front when it is open. An address loads right
-/// away; without one the view opens on the page a new tab would use.
+/// away; without one a view that is not open yet opens on the page a new tab would use, and
+/// one that is already open keeps the page it is on.
 #[tauri::command]
 pub async fn gecko_open(
     app: AppHandle,
@@ -434,6 +463,35 @@ mod tests {
         assert_eq!(
             start_page(&settings("https://start.example/", "https://example.com")),
             "https://start.example/"
+        );
+    }
+
+    #[test]
+    fn a_view_that_is_already_open_keeps_its_page_when_no_address_is_named() {
+        let default = settings("", "https://start.example/");
+        // The toolbar button names no address: a view that is not open yet gets the start page,
+        // one that is already open stays where it is.
+        assert_eq!(
+            view_home(None, false, &default).as_deref(),
+            Some("https://start.example/")
+        );
+        assert_eq!(view_home(None, true, &default), None);
+        assert_eq!(view_home(Some("   "), true, &default), None);
+        // An address the caller named is loaded either way, trimmed.
+        assert_eq!(
+            view_home(Some(" https://named.example/ "), true, &default).as_deref(),
+            Some("https://named.example/")
+        );
+        assert_eq!(
+            view_home(Some("https://named.example/"), false, &default).as_deref(),
+            Some("https://named.example/")
+        );
+        // The start-page rules still apply to a view that is not open: an internal new tab is
+        // skipped for the first web address behind it.
+        let internal = settings(&crate::ipc::app_page("newtab"), "https://start.example/");
+        assert_eq!(
+            view_home(None, false, &internal).as_deref(),
+            Some("https://start.example/")
         );
     }
 
