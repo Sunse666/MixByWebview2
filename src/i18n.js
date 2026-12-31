@@ -543,8 +543,12 @@ const DICT = {
       "Gecko 视图嵌入的运行时所在目录；留空时在 Mix 旁边和 MIX_GECKO_RUNTIME 里找",
     "Runs pages in an official Firefox ESR build, so extensions WebView2 cannot load can run. Windows only.":
       "用官方 Firefox ESR 构建运行网页，可运行 WebView2 加载不了的扩展。仅 Windows 可用。",
-    "Extensions for the Gecko view, which runs pages in a Firefox ESR runtime. They load when the view opens; one added while it is open loads at once.":
-      "Gecko 视图的扩展。Gecko 视图用 Firefox ESR 运行时打开网页；扩展在视图打开时加载，视图已打开时添加的会立即加载。",
+    "Firefox builds go in gecko-extensions/ next to crx/, or can be added unpacked; they load when the view opens, and one added while it is open loads at once. A folder of the same name in crx/ is the Chrome build of the same extension for WebView2.":
+      "Firefox 构建放进 crx/ 旁边的 gecko-extensions/，也可以用「添加未打包的扩展」添加；扩展在视图打开时加载，视图已打开时添加的会立即加载。crx/ 里同名的文件夹就是同一个扩展给 WebView2 用的 Chrome 构建。",
+    "WebView2": "WebView2",
+    "Not installed": "未安装",
+    "Unsupported": "不支持",
+    "Error": "错误",
     "Add unpacked extension": "添加未打包的扩展",
     "Loaded": "已加载",
     "Loaded but not running": "已加载但未运行",

@@ -14,6 +14,8 @@ pub struct AppDirs {
     pub diag: PathBuf,
     pub theme_assets: PathBuf,
     pub crx: PathBuf,
+    /// The Gecko view's drop folder: Firefox builds of extensions, beside `crx/`.
+    pub gecko_extensions: PathBuf,
     pub favicons_file: PathBuf,
     pub favicons_dir: PathBuf,
     pub scripts: PathBuf,
@@ -79,6 +81,7 @@ impl AppDirs {
             permissions_file: user_data.join("permissions.json"),
             zoom_file: user_data.join("zoom.json"),
             crx: root.join("crx"),
+            gecko_extensions: root.join("gecko-extensions"),
             favicons_file: user_data.join("favicons.json"),
             favicons_dir: user_data.join("favicons"),
             scripts: root.join("javascript"),
@@ -87,7 +90,7 @@ impl AppDirs {
         }
     }
 
-    /// Create the tree and the two user facing drop folders.
+    /// Create the tree and the user facing drop folders.
     pub fn ensure(self) -> Self {
         for dir in [
             &self.user_data,
@@ -99,6 +102,7 @@ impl AppDirs {
             &self.diag,
             &self.theme_assets,
             &self.crx,
+            &self.gecko_extensions,
             &self.scripts,
         ] {
             if let Err(err) = std::fs::create_dir_all(dir) {
@@ -106,6 +110,7 @@ impl AppDirs {
             }
         }
         write_readme(&self.crx, CRX_README);
+        write_readme(&self.gecko_extensions, GECKO_EXTENSIONS_README);
         write_readme(&self.scripts, SCRIPT_README);
         self
     }
@@ -114,6 +119,12 @@ impl AppDirs {
 const CRX_README: &str = "Drop unpacked MV3 extensions or .crx files here.\n\
 Mix loads them on the next start. WebView2 requires an unpacked directory,\n\
 so .crx files get unpacked into UserData/extensions/ first.\n";
+
+const GECKO_EXTENSIONS_README: &str =
+    "Drop unpacked Firefox extensions (the Firefox build, not the Chrome one) here.\n\
+One folder per extension; a folder of the same name in crx/ is its Chrome build.\n\
+Mix loads them in the Gecko view when the view opens; the Chrome build of the same\n\
+extension goes in crx/ for WebView2.\n";
 
 const SCRIPT_README: &str = "Drop *.user.js files here.\n\
 Mix scans this folder on start and injects scripts by their @match rules.\n";

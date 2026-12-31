@@ -21,6 +21,15 @@ function acts(command, args) {
 const nav = document.getElementById("nav");
 const main = document.getElementById("main");
 
+/// The folder name an entry lives in, in the shape the Rust side gives the Chrome copy
+/// (`slug` in `extensions/mod.rs`): it is how a Chrome build in crx/ pairs with its Firefox
+/// build in gecko-extensions/ when the two folders carry the same name.
+function folderSlug(path) {
+  const base = String(path || "").split(/[\\/]/).filter(Boolean).pop() || "";
+  const out = base.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 64);
+  return (out.replace(/-/g, "") ? out : "extension").toLowerCase();
+}
+
 const PAGES = {
   history: internalPage("history"),
   bookmarks: internalPage("bookmarks"),
@@ -76,11 +85,24 @@ async function boot() {
     missing: "Folder not found",
     pending: "Loads when the view opens",
   };
+  const chromeWords = {
+    loaded: "Loaded",
+    off: "Off",
+    skipped: "Skipped",
+    unsupported: "Unsupported",
+    error: "Error",
+  };
 
   const paintGecko = async () => {
-    const info = (await invoke("app_info").catch(() => null)) || {};
+    const [rawInfo, list, chromeList] = await Promise.all([
+      invoke("app_info").catch(() => null),
+      invoke("gecko_extension_list").catch(() => []),
+      invoke("ext_list").catch(() => []),
+    ]);
+    const info = rawInfo || {};
     if (info.os !== "windows") return;
-    const list = (await invoke("gecko_extension_list").catch(() => [])) || [];
+    const chromeByKey = new Map();
+    for (const one of chromeList || []) chromeByKey.set(String(one.key || "").toLowerCase(), one);
 
     const geckoHead = document.createElement("h2");
     geckoHead.textContent = t("Gecko view");
@@ -94,7 +116,7 @@ async function boot() {
     const note = document.createElement("div");
     note.className = "card-note";
     note.textContent = t(
-      "Extensions for the Gecko view, which runs pages in a Firefox ESR runtime. They load when the view opens; one added while it is open loads at once.",
+      "Firefox builds go in gecko-extensions/ next to crx/, or can be added unpacked; they load when the view opens, and one added while it is open loads at once. A folder of the same name in crx/ is the Chrome build of the same extension for WebView2.",
     );
     card.append(note);
 
@@ -138,7 +160,18 @@ async function boot() {
         await paintGecko();
       });
 
-      line.append(name, where, state, remove);
+      // The Chrome build of the same extension, if its folder in crx/ has the same name.
+      const mate = chromeByKey.get(folderSlug(item.path));
+      const pair = document.createElement("span");
+      pair.className = "card-note gecko-pair";
+      pair.textContent =
+        t("WebView2") +
+        ": " +
+        (mate ? t(chromeWords[mate.status] || mate.status) : t("Not installed"));
+
+      line.append(name, where, state, pair);
+      // A folder in gecko-extensions/ is dropped by deleting it, not by this button.
+      if (!item.from_drop) line.append(remove);
       card.append(line);
     }
 
@@ -237,15 +270,19 @@ async function boot() {
 
   const paint = async () => {
     const seq = ++paintSeq;
-    const [latest, live, list] = await Promise.all([
+    const [latest, live, list, geckoList, info] = await Promise.all([
       invoke("settings_get").catch(() => null),
       invoke("extension_live_list").catch(() => []),
       invoke("ext_list").catch(() => []),
+      invoke("gecko_extension_list").catch(() => []),
+      invoke("app_info").catch(() => null),
     ]);
     if (seq !== paintSeq) return;
     if (latest) settings = latest;
     paintLive(live || []);
     grid.replaceChildren();
+    const geckoByKey = new Map();
+    for (const one of geckoList || []) geckoByKey.set(folderSlug(one.path), one);
 
     const loaded = (list || []).filter(
       (ext) =>
@@ -295,6 +332,20 @@ async function boot() {
       meta.className = "card-note";
       meta.textContent = "MV" + ext.manifest_version + " · " + ext.dir;
       card.append(meta);
+
+      // The Firefox build of the same extension for the Gecko view, paired by folder name.
+      if (info && info.os === "windows") {
+        const mate = geckoByKey.get(String(ext.key || "").toLowerCase());
+        const pair = document.createElement("div");
+        pair.className = "card-note gecko-pair";
+        pair.textContent =
+          t("Gecko view") +
+          ": " +
+          (mate
+            ? t(geckoWords[mate.state] || mate.state) + (mate.error ? ": " + mate.error : "")
+            : t("Not installed"));
+        card.append(pair);
+      }
 
       if (ext.permissions && ext.permissions.length) {
         const perms = document.createElement("div");
@@ -408,8 +459,12 @@ async function boot() {
     if (seen === geckoSeen) return;
     geckoSeen = seen;
     paintGecko().catch(() => {});
+    paint().catch(() => {});
   }).catch(() => {});
-  await listen("gecko:changed", () => paintGecko().catch(() => {})).catch(() => {});
+  await listen("gecko:changed", () => {
+    paintGecko().catch(() => {});
+    paint().catch(() => {});
+  }).catch(() => {});
   // A tab that is not on screen is frozen after a few seconds, so what the host said while it
   // was away is not there to act on: the list is painted again when its tab is selected again.
   const own = window.__TAURI_INTERNALS__?.metadata?.currentWebview?.label || "";

@@ -507,6 +507,9 @@ pub struct GeckoExtension {
     /// `loaded`, `inactive`, `failed`, `missing` or `pending`.
     state: &'static str,
     error: Option<String>,
+    /// True when the folder sits in the `gecko-extensions/` drop folder: the reader removes it
+    /// by deleting the folder, not with the list's button.
+    from_drop: bool,
 }
 
 /// Where the unpacked extensions are remembered: one directory each, so that they are there
@@ -515,11 +518,8 @@ fn extensions_file(dirs: &crate::paths::AppDirs) -> std::path::PathBuf {
     dirs.user_data.join("gecko").join("extensions.json")
 }
 
-/// The directories the Gecko view loads its extensions from.
-///
-/// A file that cannot be read is an empty list: nothing is lost by starting without
-/// extensions, and the next write puts a whole list back.
-pub(crate) fn stored_extensions(dirs: &crate::paths::AppDirs) -> Vec<String> {
+/// The folders picked by hand and remembered in the file, without the drop folder.
+fn picked_extensions(dirs: &crate::paths::AppDirs) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(extensions_file(dirs)) else {
         return Vec::new();
     };
@@ -527,6 +527,64 @@ pub(crate) fn stored_extensions(dirs: &crate::paths::AppDirs) -> Vec<String> {
         .unwrap_or_default()
         .into_iter()
         .filter(|path| !path.trim().is_empty())
+        .collect()
+}
+
+/// The folders that sit in the Gecko drop folder: one folder per extension, the way the
+/// WebView2 drop folder `crx/` works. Sorted by folder name so the list reads the same every
+/// time; a folder without a manifest is not an extension.
+fn dropped_extensions(dirs: &crate::paths::AppDirs) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(&dirs.gecko_extensions) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, String)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let source = entry.path();
+            if !(source.is_dir() && source.join("manifest.json").is_file()) {
+                return None;
+            }
+            let name = source.file_name()?.to_string_lossy().to_lowercase();
+            Some((name, plain_path(&source).ok()?))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, path)| path).collect()
+}
+
+/// Whether two paths name the same folder. Windows paths compare without case.
+fn same_path(a: &str, b: &str) -> bool {
+    #[cfg(windows)]
+    {
+        a.eq_ignore_ascii_case(b)
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+/// The directories the Gecko view loads its extensions from: the drop folder's folders first,
+/// then the ones picked by hand that are not already there.
+///
+/// A file that cannot be read leaves just the drop folder's list: nothing is lost by starting
+/// without the remembered picks, and the next write puts a whole list back.
+pub(crate) fn stored_extensions(dirs: &crate::paths::AppDirs) -> Vec<String> {
+    let mut list = dropped_extensions(dirs);
+    for path in picked_extensions(dirs) {
+        if !list.iter().any(|one| same_path(one, &path)) {
+            list.push(path);
+        }
+    }
+    list
+}
+
+/// What the runtime is actually asked to load: a Chrome build dropped in the Gecko folder is
+/// listed with its reason instead of being handed to a runtime that cannot run it.
+pub(crate) fn loadable_extensions(dirs: &crate::paths::AppDirs) -> Vec<String> {
+    stored_extensions(dirs)
+        .into_iter()
+        .filter(|path| firefox_manifest(std::path::Path::new(path)).is_ok())
         .collect()
 }
 
@@ -558,6 +616,9 @@ fn plain_path(dir: &std::path::Path) -> Result<String, String> {
 struct Manifest {
     name: String,
     version: String,
+    /// `background.service_worker` is set: Chrome's background, which official Firefox ESR
+    /// builds do not run.
+    service_worker: bool,
 }
 
 fn read_manifest(dir: &std::path::Path) -> Result<Manifest, String> {
@@ -585,7 +646,33 @@ fn read_manifest(dir: &std::path::Path) -> Result<Manifest, String> {
             .and_then(|version| version.as_str())
             .unwrap_or_default()
             .to_string(),
+        service_worker: value.pointer("/background/service_worker").is_some(),
     })
+}
+
+/// Why the folder's manifest is not a build the Firefox runtime can run, if it is one.
+///
+/// The Chrome and Firefox builds of an extension share a name and are often unpacked into
+/// folders of the same name; with the drop folder beside `crx/` the wrong one lands in it
+/// easily. A manifest with a background service worker is the clear sign: official Firefox
+/// ESR builds run the background as scripts or an event page, and refuse a service worker.
+fn chrome_build_reason(manifest: &Manifest) -> Option<String> {
+    manifest.service_worker.then(|| {
+        "its manifest starts a background service worker, which the Firefox ESR runtime does \
+not run; this looks like the Chrome build, which belongs in crx/ - put the Firefox build \
+here"
+            .to_string()
+    })
+}
+
+/// The manifest as the runtime will read it, or why this folder cannot be loaded as a
+/// Firefox extension.
+fn firefox_manifest(dir: &std::path::Path) -> Result<Manifest, String> {
+    let manifest = read_manifest(dir)?;
+    match chrome_build_reason(&manifest) {
+        Some(reason) => Err(reason),
+        None => Ok(manifest),
+    }
 }
 
 /// The list with what the running host knows about each entry: the one that loaded it, the
@@ -599,11 +686,13 @@ fn describe(list: &[String], status: &crate::gecko::Status) -> Vec<GeckoExtensio
                 .extension_errors
                 .iter()
                 .find(|failure| &failure.path == path);
-            let (state, error) = match (failed, loaded, &manifest) {
-                (Some(failure), _, _) => ("failed", Some(failure.error.clone())),
-                (None, Some(ext), _) => (if ext.active { "loaded" } else { "inactive" }, None),
-                (None, None, Ok(_)) => ("pending", None),
-                (None, None, Err(err)) => ("missing", Some(err.clone())),
+            let chrome_build = manifest.as_ref().ok().and_then(chrome_build_reason);
+            let (state, error) = match (failed, loaded, &manifest, &chrome_build) {
+                (Some(failure), _, _, _) => ("failed", Some(failure.error.clone())),
+                (None, Some(ext), _, _) => (if ext.active { "loaded" } else { "inactive" }, None),
+                (None, None, Ok(_), Some(reason)) => ("failed", Some(reason.clone())),
+                (None, None, Ok(_), None) => ("pending", None),
+                (None, None, Err(err), _) => ("missing", Some(err.clone())),
             };
             // What the host calls the extension is what the reader sees: a name in a manifest
             // may be a placeholder that is only resolved once the extension is loaded.
@@ -624,9 +713,28 @@ fn describe(list: &[String], status: &crate::gecko::Status) -> Vec<GeckoExtensio
                 version,
                 state,
                 error,
+                from_drop: false,
             }
         })
         .collect()
+}
+
+/// Marks the entries that came from the drop folder, so the page knows removing one is
+/// deleting the folder rather than a button.
+fn with_source(mut list: Vec<GeckoExtension>, dropped: &[String]) -> Vec<GeckoExtension> {
+    for entry in &mut list {
+        entry.from_drop = dropped.iter().any(|path| same_path(path, &entry.path));
+    }
+    list
+}
+
+/// The list the page paints: the drop folder's folders and the remembered picks, each with
+/// what the running host says about it.
+fn list_entries(dirs: &crate::paths::AppDirs) -> Vec<GeckoExtension> {
+    with_source(
+        describe(&stored_extensions(dirs), &crate::gecko::status()),
+        &dropped_extensions(dirs),
+    )
 }
 
 /// Tells the page that shows the list to paint it again.
@@ -641,10 +749,7 @@ fn changed(webview: &tauri::Webview) {
 pub async fn gecko_extension_list(
     state: State<'_, AppState>,
 ) -> Result<Vec<GeckoExtension>, AppError> {
-    Ok(describe(
-        &stored_extensions(&state.dirs),
-        &crate::gecko::status(),
-    ))
+    Ok(list_entries(&state.dirs))
 }
 
 /// Remembers an unpacked extension for the Gecko view, and loads it at once when the view is
@@ -669,25 +774,37 @@ pub async fn gecko_extension_add(
             } else {
                 "Choose the folder of an unpacked extension"
             };
-            match rfd::FileDialog::new().set_title(title).pick_folder() {
+            match rfd::FileDialog::new()
+                .set_title(title)
+                .set_directory(&state.dirs.gecko_extensions)
+                .pick_folder()
+            {
                 Some(folder) => folder,
                 None => return Ok(None),
             }
         }
     };
     let path = plain_path(&chosen).map_err(gecko)?;
-    read_manifest(std::path::Path::new(&path)).map_err(gecko)?;
-    let mut list = stored_extensions(&state.dirs);
-    if !list.contains(&path) {
-        list.push(path.clone());
-        store_extensions(&state.dirs, &list).map_err(gecko)?;
+    firefox_manifest(std::path::Path::new(&path)).map_err(gecko)?;
+    // A folder already in the drop folder is listed there already: nothing to remember.
+    let dropped = dropped_extensions(&state.dirs);
+    if !dropped.iter().any(|one| same_path(one, &path)) {
+        let mut list = picked_extensions(&state.dirs);
+        if !list.iter().any(|one| same_path(one, &path)) {
+            list.push(path.clone());
+            store_extensions(&state.dirs, &list).map_err(gecko)?;
+        }
     }
     // A view that is open loads it now; one that is not loads it when it starts.
     if let Err(err) = crate::gecko::install_extension(&path) {
         crate::logging::info(&format!("gecko: {path} waits for the next view ({err})"));
     }
     crate::logging::info(&format!("gecko: extension added {path}"));
-    let entry = describe(std::slice::from_ref(&path), &crate::gecko::status()).remove(0);
+    let entry = with_source(
+        describe(std::slice::from_ref(&path), &crate::gecko::status()),
+        &dropped,
+    )
+    .remove(0);
     changed(&webview);
     Ok(Some(entry))
 }
@@ -701,7 +818,16 @@ pub async fn gecko_extension_remove(
     path: String,
 ) -> Result<Vec<GeckoExtension>, AppError> {
     require_trusted(&webview)?;
-    let mut list = stored_extensions(&state.dirs);
+    // A drop-folder folder is removed by deleting it: there is nothing in the file to forget.
+    let dropped = dropped_extensions(&state.dirs);
+    if dropped.iter().any(|one| same_path(one, &path)) {
+        crate::logging::info(&format!(
+            "gecko: {path} is in gecko-extensions/; delete the folder to stop loading it"
+        ));
+        changed(&webview);
+        return Ok(list_entries(&state.dirs));
+    }
+    let mut list = picked_extensions(&state.dirs);
     let before = list.len();
     list.retain(|one| one != &path);
     if list.len() != before {
@@ -709,7 +835,7 @@ pub async fn gecko_extension_remove(
         crate::logging::info(&format!("gecko: extension removed {path}"));
     }
     changed(&webview);
-    Ok(describe(&list, &crate::gecko::status()))
+    Ok(list_entries(&state.dirs))
 }
 
 #[cfg(test)]
@@ -888,5 +1014,58 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(describe(&list, &nothing)[0].state, "missing");
+    }
+
+    #[test]
+    fn the_drop_folder_holds_firefox_builds_and_refuses_chrome_ones() {
+        let root = temp("drop");
+        let dirs = crate::paths::AppDirs::for_test(root.join("app"));
+        let alpha = dirs.gecko_extensions.join("Alpha");
+        std::fs::create_dir_all(&alpha).unwrap();
+        std::fs::write(alpha.join("manifest.json"), MANIFEST).unwrap();
+        // A folder without a manifest is not an extension.
+        std::fs::create_dir_all(dirs.gecko_extensions.join("Notes")).unwrap();
+        let chrome = dirs.gecko_extensions.join("BewlyCat");
+        std::fs::create_dir_all(&chrome).unwrap();
+        std::fs::write(
+            chrome.join("manifest.json"),
+            r#"{"manifest_version":3,"name":"Chrome build","version":"1","background":{"service_worker":"sw.js"}}"#,
+        )
+        .unwrap();
+
+        let list = list_entries(&dirs);
+        assert_eq!(list.len(), 2);
+        let first = list.iter().find(|entry| entry.name == "Probe").unwrap();
+        assert!(first.from_drop);
+        assert_eq!((first.state, first.error.as_deref()), ("pending", None));
+        let refused = list
+            .iter()
+            .find(|entry| entry.name == "Chrome build")
+            .unwrap();
+        assert!(refused.from_drop);
+        assert_eq!(refused.state, "failed");
+        assert!(refused.error.as_deref().unwrap().contains("crx/"));
+
+        // Only the Firefox build is handed to the runtime.
+        assert_eq!(
+            loadable_extensions(&dirs),
+            vec![plain_path(&alpha).unwrap()]
+        );
+
+        // A hand-picked folder already in the drop folder is not listed twice.
+        let picked = plain_path(&extension_dir("picked", MANIFEST)).unwrap();
+        store_extensions(&dirs, &[first.path.clone(), picked.clone()]).unwrap();
+        let paths: Vec<String> = list_entries(&dirs)
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect();
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|path| same_path(path, &first.path))
+                .count(),
+            1
+        );
+        assert!(paths.iter().any(|path| same_path(path, &picked)));
     }
 }

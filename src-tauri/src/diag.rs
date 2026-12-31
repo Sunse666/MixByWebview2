@@ -114,6 +114,7 @@ pub fn export(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         "root": dirs.root.display().to_string(),
         "user_data": dirs.user_data.display().to_string(),
         "crx": dirs.crx.display().to_string(),
+        "gecko_extensions": dirs.gecko_extensions.display().to_string(),
         "scripts": dirs.scripts.display().to_string(),
         "fell_back": dirs.fell_back,
     })

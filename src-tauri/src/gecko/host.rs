@@ -99,7 +99,7 @@ pub fn open(app: &AppHandle, label: &str, home: Option<&str>) -> Result<(), Stri
     let parent = window_hwnd(app, label).ok_or_else(|| format!("window {label} has no handle"))?;
     // The extensions the view is to load are the ones remembered from the last time. A
     // directory that is gone is reported by the host, and the list says it failed.
-    let extensions = serde_json::to_string(&crate::ipc::stored_extensions(&dirs))
+    let extensions = serde_json::to_string(&crate::ipc::loadable_extensions(&dirs))
         .unwrap_or_else(|_| "[]".to_string());
 
     let (started, closing) = start(app, &runtime, &app_dir, &profile, home, &extensions)?;

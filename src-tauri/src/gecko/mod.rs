@@ -521,8 +521,7 @@ mod tests {
             ("ext-commands.js", "this.commands = class"),
         ] {
             let glue = std::fs::read_to_string(
-                app.join("chrome/browser/content/browser/parent")
-                    .join(name),
+                app.join("chrome/browser/content/browser/parent").join(name),
             )
             .unwrap();
             assert!(

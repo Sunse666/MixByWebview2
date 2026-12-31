@@ -205,10 +205,14 @@ pub async fn backup_export(
 
     // The drop folders live beside UserData rather than inside it, so a backup that only
     // walked UserData produced a package that restored a browser with no extensions and
-    // no userscripts - the two things the folder layout exists to make portable. They are
+    // no userscripts - the things the folder layout exists to make portable. They are
     // stored under their own names at the top of the archive, which is how the import
     // tells them apart from the profile.
-    for extra in [&state.dirs.crx, &state.dirs.scripts] {
+    for extra in [
+        &state.dirs.crx,
+        &state.dirs.gecko_extensions,
+        &state.dirs.scripts,
+    ] {
         count += add_tree(&mut zip, &state.dirs.root, extra, options);
     }
 
@@ -339,7 +343,7 @@ pub async fn backup_import(
         // Extension and userscript folders are stored under their own names, because they
         // live beside UserData rather than inside it. Everything else is profile data and
         // goes back where it came from. `enclosed_name` has already refused any path that
-        // tried to climb out, so a name can only start with one of these two.
+        // tried to climb out, so a name can only start with one of these drop folders.
         let landed = |first: &str, dir: &std::path::Path| -> std::path::PathBuf {
             match name.strip_prefix(first) {
                 Ok(rest) => dir.join(rest),
@@ -348,6 +352,7 @@ pub async fn backup_import(
         };
         let target = match name.iter().next().and_then(|part| part.to_str()) {
             Some("crx") => landed("crx", &state.dirs.crx),
+            Some("gecko-extensions") => landed("gecko-extensions", &state.dirs.gecko_extensions),
             Some("javascript") => landed("javascript", &state.dirs.scripts),
             _ => state.dirs.user_data.join(&name),
         };
