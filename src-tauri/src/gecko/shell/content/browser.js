@@ -251,7 +251,12 @@ function watchPage() {
     onRefreshAttempted() {},
   };
   browserEl.addProgressListener(listener, Ci.nsIWebProgress.NOTIFY_ALL);
-  browserEl.addEventListener("DOMTitleChanged", () => reportState());
+  // The page is in another process, and its title reaches the element as `pagetitlechanged`,
+  // which is what Firefox's own tab strip listens for. `DOMTitleChanged` is the event of a
+  // document in this process and never comes here: a title the page sets after it has loaded
+  // - from its own script, from a content script, from a single page app - used to go
+  // unnoticed, and the tab kept the title the page had when it finished loading.
+  browserEl.addEventListener("pagetitlechanged", () => reportState());
 }
 
 function navigate(url) {

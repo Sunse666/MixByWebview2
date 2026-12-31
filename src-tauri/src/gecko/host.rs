@@ -686,12 +686,12 @@ mod tests {
         let profile = profile_dir(&dirs);
         std::fs::create_dir_all(&profile).unwrap();
 
-        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
         let sink: Sink = {
             let seen = Arc::clone(&seen);
             Arc::new(move |event, _| {
-                if let Event::State { url, .. } = event {
-                    seen.lock().push(url.clone());
+                if let Event::State { url, title, .. } = event {
+                    seen.lock().push((url.clone(), title.clone()));
                 }
             })
         };
@@ -740,7 +740,7 @@ mod tests {
 
         // The host reports the page it was started on, then loads the one Mix asks for.
         assert!(
-            wait_until(|| seen.lock().iter().any(|url| url == first)),
+            wait_until(|| seen.lock().iter().any(|(url, _)| url == first)),
             "the host never reported its first page: {:?}",
             seen.lock()
         );
@@ -749,11 +749,27 @@ mod tests {
             url: second.to_string(),
         });
         assert!(
-            wait_until(|| seen.lock().iter().any(|url| url == second)),
+            wait_until(|| seen.lock().iter().any(|(url, _)| url == second)),
             "the host did not load what it was asked for: {:?}",
             seen.lock()
         );
         assert_eq!(channel.status().url, second);
+
+        // A title the page sets after it has loaded reaches Mix as well: the host listens for
+        // what a page in another process sends, which is not what an in-process document fires.
+        let late =
+            "data:text/html,<title>early</title><script>setTimeout(function(){document.title='late'},400)</script>";
+        channel.send(bridge::Command::Navigate {
+            url: late.to_string(),
+        });
+        assert!(
+            wait_until(|| seen
+                .lock()
+                .iter()
+                .any(|(url, title)| url == late && title == "late")),
+            "the host did not report the title the page set after it had loaded: {:?}",
+            seen.lock()
+        );
 
         let pid = started.pid;
         stop_job(started.job);
