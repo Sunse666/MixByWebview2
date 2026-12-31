@@ -54,6 +54,15 @@ pub struct Core {
     pub tick: u64,
 }
 
+/// A tab the window closed lately, kept so the menu can offer it back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosedTab {
+    pub url: String,
+    pub title: String,
+    /// The Gecko view: bringing it back opens the view again, not the address in a webview.
+    pub gecko: bool,
+}
+
 /// Everything the app tracks per window: overlay panel, suggestion query, closed tabs
 /// and the rest of the address bar and hover state.
 #[derive(Default)]
@@ -80,7 +89,7 @@ pub struct WindowMaps {
     /// What is typed in each window's address bar, by window label.
     pub suggest_text: parking_lot::RwLock<std::collections::HashMap<String, String>>,
     /// Recently closed tabs per window, oldest first.
-    pub closed_tabs: parking_lot::RwLock<std::collections::HashMap<String, Vec<(String, String)>>>,
+    pub closed_tabs: parking_lot::RwLock<std::collections::HashMap<String, Vec<ClosedTab>>>,
     /// Windows whose address bar currently has the keyboard.
     pub url_edit: parking_lot::RwLock<std::collections::HashMap<String, String>>,
     /// Windows showing a fullscreen page.
@@ -870,19 +879,17 @@ fn write_session(app: &AppHandle, closed_at: u64) {
         Vec<crate::session::SessionGroup>,
     )> = Vec::new();
     for (label, core) in state.cores.read().iter() {
-        // The Gecko view is not restored: it is a runtime that has to be started again, and
-        // a session that asked for it would open the browser on a tab nothing can fill.
-        let kept: Vec<&Tab> = core
-            .tabs
-            .iter()
-            .filter(|tab| !tab.incognito && !crate::gecko::is_tab(&tab.id))
-            .collect();
+        // The Gecko view is saved too, marked so that restoring brings the view back instead
+        // of opening its address in a webview. Its page is a runtime that starts again on the
+        // address it was showing.
+        let kept: Vec<&Tab> = core.tabs.iter().filter(|tab| !tab.incognito).collect();
         let tabs: Vec<crate::session::SessionTab> = kept
             .iter()
             .map(|tab| crate::session::SessionTab::Full {
                 url: tab.url.clone(),
                 scroll: tab.scroll,
                 pinned: tab.pinned,
+                gecko: crate::gecko::is_tab(&tab.id),
             })
             .collect();
         if tabs.is_empty() {

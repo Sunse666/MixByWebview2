@@ -307,15 +307,62 @@ pub(crate) fn open_view(app: &AppHandle, label: &str, home: Option<&str>) -> Res
         }
         drop(core);
         emit_tabs(app, label);
+        save_sessions(app);
         return Err(err);
     }
     sync_visibility(app, label);
     emit_tabs(app, label);
+    save_sessions(app);
     match &home {
         Some(home) => crate::logging::info(&format!("gecko: view opened on {home}")),
         None => crate::logging::info("gecko: view brought to the front"),
     }
     Ok(())
+}
+
+/// Starts the runtime for the Gecko tab a restored window already has in its strip.
+///
+/// A restored window puts the tab row in place like any other, and this fills it. Unlike
+/// [`open_view`] the tab is already there and the session has already decided whether it is
+/// selected. A runtime that does not come up takes the tab out again, the same way opening
+/// the view does; a runtime that does come up while the user has already closed the tab
+/// stays hidden, ready for the next time the view is opened.
+pub(crate) fn restore_gecko_view(app: &AppHandle, label: &str, url: &str) {
+    let id = crate::gecko::tab_id(label);
+    let state = app.state::<AppState>();
+    let present = state.read_core(label).tabs.iter().any(|tab| tab.id == id);
+    if !present {
+        return;
+    }
+    crate::logging::info(&format!("gecko: restoring the view on {url}"));
+    if let Err(err) = crate::gecko::open(app, label, (!url.is_empty()).then_some(url)) {
+        crate::logging::warn(&format!("gecko: the restored view did not start: {err}"));
+        let mut core = state.write_core(label);
+        if let Some(index) = core.tabs.iter().position(|tab| tab.id == id) {
+            core.tabs.remove(index);
+            core.mru.retain(|entry| entry != &id);
+            if core.selected.as_deref() == Some(id.as_str()) {
+                core.selected = core
+                    .tabs
+                    .get(index)
+                    .or_else(|| core.tabs.last())
+                    .map(|tab| tab.id.clone());
+            }
+        }
+        drop(core);
+        sync_visibility(app, label);
+        emit_tabs(app, label);
+        save_sessions(app);
+        return;
+    }
+    let still_there = state.read_core(label).tabs.iter().any(|tab| tab.id == id);
+    if !still_there {
+        crate::gecko::set_visible(false);
+        return;
+    }
+    sync_visibility(app, label);
+    emit_tabs(app, label);
+    save_sessions(app);
 }
 
 /// Opens the Gecko view, or brings it to the front when it is open. An address loads right

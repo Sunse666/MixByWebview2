@@ -24,6 +24,9 @@ pub enum SessionTab {
         scroll: f64,
         #[serde(default)]
         pinned: bool,
+        /// The Gecko view: restored as the view again - one runtime, not a webview tab.
+        #[serde(default)]
+        gecko: bool,
     },
 }
 
@@ -48,6 +51,7 @@ impl SessionTab {
             url,
             scroll,
             pinned: false,
+            gecko: false,
         }
     }
 
@@ -55,6 +59,14 @@ impl SessionTab {
         match self {
             SessionTab::Url(_) => false,
             SessionTab::Full { pinned, .. } => *pinned,
+        }
+    }
+
+    /// Whether this tab was the Gecko view when the session was written.
+    pub fn gecko(&self) -> bool {
+        match self {
+            SessionTab::Url(_) => false,
+            SessionTab::Full { gecko, .. } => *gecko,
         }
     }
 }
@@ -256,6 +268,54 @@ mod tests {
         let loaded = Session::load(&path).expect("load");
         assert_eq!(loaded.windows[0].tabs[0].url(), "https://a.test");
         assert_eq!(loaded.windows[0].tabs[0].scroll(), 0.0);
+    }
+
+    #[test]
+    fn a_saved_gecko_tab_keeps_its_kind() {
+        let dir = std::env::temp_dir().join("mix-session-gecko");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("session.json");
+        let session = Session {
+            schema_version: SCHEMA,
+            windows: vec![WindowSession {
+                tabs: vec![
+                    SessionTab::new("https://a.test".into(), 0.0),
+                    SessionTab::Full {
+                        url: "https://b.test".into(),
+                        scroll: 0.0,
+                        pinned: false,
+                        gecko: true,
+                    },
+                ],
+                selected: 1,
+                window: None,
+                groups: Vec::new(),
+            }],
+        };
+        session.save(&path).expect("save");
+        let loaded = Session::load(&path).expect("load");
+        assert!(!loaded.windows[0].tabs[0].gecko());
+        assert!(loaded.windows[0].tabs[1].gecko());
+        assert_eq!(loaded.windows[0].tabs[1].url(), "https://b.test");
+    }
+
+    #[test]
+    fn full_tabs_from_before_the_gecko_flag_still_load() {
+        let dir = std::env::temp_dir().join("mix-session-gecko-legacy");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.json");
+        std::fs::write(
+            &path,
+            "{\"schema_version\":3,\"windows\":[{\"tabs\":[{\"url\":\"https://a.test\",\
+             \"scroll\":12.0,\"pinned\":true}],\"selected\":0}]}",
+        )
+        .unwrap();
+        let loaded = Session::load(&path).expect("load");
+        let tab = &loaded.windows[0].tabs[0];
+        assert_eq!(tab.url(), "https://a.test");
+        assert_eq!(tab.scroll(), 12.0);
+        assert!(tab.pinned());
+        assert!(!tab.gecko());
     }
 
     #[test]

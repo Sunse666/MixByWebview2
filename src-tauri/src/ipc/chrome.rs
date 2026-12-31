@@ -641,6 +641,14 @@ pub async fn tab_pop_out(
     y: f64,
 ) -> Result<(), AppError> {
     require_trusted(&webview)?;
+    // The Gecko view is a runtime of its own and only the main window has one; popping the
+    // tab out would open the same address in a webview, without its extensions.
+    if crate::gecko::is_tab(&id) {
+        crate::logging::info(&format!(
+            "tab {id} stays: the Gecko view cannot leave the main window"
+        ));
+        return Ok(());
+    }
     let (url, scroll, pinned, only_tab) = {
         let core = state.read_core(window.label());
         match core.tabs.iter().find(|tab| tab.id == id) {

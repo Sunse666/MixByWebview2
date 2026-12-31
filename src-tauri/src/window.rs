@@ -320,10 +320,15 @@ pub fn bootstrap(app: &mut tauri::App) -> tauri::Result<()> {
             }
             let keep = &session.windows[0];
             let selected = keep.selected.min(keep.tabs.len().saturating_sub(1));
-            let tabs: Vec<(String, f64, bool)> = keep
+            let tabs: Vec<WindowTab> = keep
                 .tabs
                 .iter()
-                .map(|tab| (tab.url().to_string(), tab.scroll(), tab.pinned()))
+                .map(|tab| WindowTab {
+                    url: tab.url().to_string(),
+                    scroll: tab.scroll(),
+                    pinned: tab.pinned(),
+                    gecko: tab.gecko(),
+                })
                 .collect();
             open_window(app.handle(), PRIMARY, tabs, selected, keep.window.clone())?;
             apply_groups(app.handle(), PRIMARY, &keep.groups);
@@ -380,14 +385,39 @@ pub fn initial_urls() -> Vec<String> {
         .collect()
 }
 
-/// Creates a window with its chrome strip and one webview per url.
-pub fn open_window(
+/// One tab a window is opened with.
+#[derive(Clone, Debug)]
+pub struct WindowTab {
+    pub url: String,
+    pub scroll: f64,
+    pub pinned: bool,
+    /// The Gecko view: no webview is built for it, and only the main window has it.
+    pub gecko: bool,
+}
+
+impl From<(String, f64, bool)> for WindowTab {
+    fn from((url, scroll, pinned): (String, f64, bool)) -> Self {
+        Self {
+            url,
+            scroll,
+            pinned,
+            gecko: false,
+        }
+    }
+}
+
+/// Creates a window with its chrome strip and one tab per entry.
+///
+/// Entries may be plain `(url, scroll, pinned)` tuples or [`WindowTab`]s; a tuple is a page
+/// tab, and only a [`WindowTab`] with `gecko` set asks for the Gecko view.
+pub fn open_window<T: Into<WindowTab>>(
     app: &tauri::AppHandle,
     label: &str,
-    urls: Vec<(String, f64, bool)>,
+    urls: impl IntoIterator<Item = T>,
     selected: usize,
     geometry: Option<crate::session::WindowGeometry>,
 ) -> tauri::Result<Window> {
+    let urls: Vec<WindowTab> = urls.into_iter().map(Into::into).collect();
     let state = app.state::<AppState>();
     state.add_window(label);
     let opts = state.opts.clone();
@@ -496,6 +526,17 @@ pub fn open_window(
     // webview per restored tab before showing anything made the first paint wait for all of
     // them, and the baseline says that is about 60 ms each.
     let opening = selected.min(urls.len().saturating_sub(1));
+    // The Gecko view is one tab of the main window: the runtime is one host, and no webview
+    // stands behind the tab. A session that names one in another window is treated as the
+    // page it points at.
+    let gecko_index = urls.iter().position(|tab| tab.gecko && label == PRIMARY);
+    let tab_id = |index: usize| -> String {
+        if gecko_index == Some(index) {
+            crate::gecko::tab_id(label)
+        } else {
+            crate::ipc::tab_label(label, index + 1)
+        }
+    };
 
     {
         let state = app.state::<AppState>();
@@ -505,25 +546,25 @@ pub fn open_window(
         core.tabs = urls
             .iter()
             .enumerate()
-            .map(|(index, (url, scroll, pinned))| tabs::Tab {
-                id: crate::ipc::tab_label(label, index + 1),
-                url: url.clone(),
+            .map(|(index, tab)| tabs::Tab {
+                id: tab_id(index),
+                url: tab.url.clone(),
                 title: String::new(),
                 zoom: 1.0,
-                pinned: *pinned,
+                pinned: tab.pinned,
                 incognito: false,
                 icon: None,
-                loading: false,
-                scroll: *scroll,
+                loading: gecko_index == Some(index),
+                scroll: tab.scroll,
                 // The saved offset was measured on this address, which is what a restored
                 // session is: the reader left the page at that depth, and the same address
                 // loading again is the same document.
-                scroll_url: url.clone(),
+                scroll_url: tab.url.clone(),
                 alive: true,
                 last_active: index as u64,
             })
             .collect();
-        core.selected = Some(crate::ipc::tab_label(label, opening + 1));
+        core.selected = Some(tab_id(opening));
         core.mru = core.tabs.iter().map(|tab| tab.id.clone()).collect();
         if let Some(id) = core.selected.clone() {
             core.mru.retain(|entry| entry != &id);
@@ -587,10 +628,15 @@ pub fn open_window(
     // every scale, and `CHROME_H` can be the height the stylesheet actually draws.
 
     let mut later: Vec<String> = Vec::new();
-    for (index, (url, _scroll, _pinned)) in urls.iter().enumerate() {
-        let id = crate::ipc::tab_label(label, index + 1);
+    for (index, tab) in urls.iter().enumerate() {
+        if gecko_index == Some(index) {
+            // The runtime is started after the window is on screen, the same as the webviews
+            // of the other restored tabs.
+            continue;
+        }
+        let id = tab_id(index);
         if index == opening {
-            tabs::create(&win, &id, url, width, height - chrome_h, &opts, false)?;
+            tabs::create(&win, &id, &tab.url, width, height - chrome_h, &opts, false)?;
             crate::tabs::apply_default_zoom(app, &id);
         } else {
             later.push(id);
@@ -651,6 +697,14 @@ pub fn open_window(
     crate::ipc::save_sessions(app);
     crate::logging::info(&format!("window {label} ready"));
 
+    if let Some(index) = gecko_index {
+        let app = app.clone();
+        let label = label.to_string();
+        let url = urls[index].url.clone();
+        std::thread::spawn(move || {
+            crate::ipc::restore_gecko_view(&app, &label, &url);
+        });
+    }
     if !later.is_empty() {
         restore_later(app.clone(), label.to_string(), later);
     }

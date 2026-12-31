@@ -341,8 +341,12 @@ pub async fn tab_close(
         }
     }
     if crate::gecko::is_tab(&id) {
-        // What this tab shows is a runtime of its own, and closing the tab ends it.
-        crate::gecko::close();
+        // The runtime outlives its tab: only its window is hidden, so opening the view (or
+        // bringing the tab back from the closed list) finds the same profile, extensions and
+        // page without starting it again. It still ends with Mix, or when it quits by itself.
+        let _ = crate::gecko::exit_fullscreen();
+        crate::gecko::set_visible(false);
+        crate::ipc::gecko_page_fullscreen(&app, false);
     }
     if let Some(webview) = app.get_webview(&id) {
         let _ = webview.close();
@@ -382,12 +386,16 @@ pub async fn tab_close(
         let mut core = state.write_core(window.label());
         if let Some(index) = core.tabs.iter().position(|tab| tab.id == id) {
             let closed = core.tabs[index].clone();
-            // The Gecko view is not a page of this browser: its address belongs to another
-            // runtime's history, and reopening it here would open it in a webview.
-            if !closed.incognito && !crate::gecko::is_tab(&closed.id) {
+            // The Gecko view is kept too, marked: bringing it back reopens the view instead
+            // of opening its address in a webview.
+            if !closed.incognito {
                 let mut history = state.windows.closed_tabs.write();
                 let list = history.entry(window.label().to_string()).or_default();
-                list.push((closed.url, closed.title));
+                list.push(ClosedTab {
+                    gecko: crate::gecko::is_tab(&closed.id),
+                    url: closed.url,
+                    title: closed.title,
+                });
                 if list.len() > 20 {
                     list.remove(0);
                 }
@@ -1003,7 +1011,7 @@ pub(crate) fn record_icon(app: &AppHandle, state: &AppState, id: &str, url: &str
 /// The stack is oldest first, so the entry at menu position 0 - the top row - is the last
 /// one in it. `checked_sub` rather than an index calculation so a stale menu cannot panic
 /// the process: the list shrinks while it is open (the shortcut reopens one too).
-fn take_closed(list: &mut Vec<(String, String)>, index: Option<usize>) -> Option<(String, String)> {
+fn take_closed(list: &mut Vec<ClosedTab>, index: Option<usize>) -> Option<ClosedTab> {
     match index {
         Some(index) => {
             // `index` is whatever the menu sent, and `1 + index` would wrap on the largest
@@ -1034,7 +1042,7 @@ pub async fn tab_closed_list(
         .unwrap_or_default();
     Ok(entries
         .into_iter()
-        .map(|(url, title)| serde_json::json!({ "url": url, "title": title }))
+        .map(|entry| serde_json::json!({ "url": entry.url, "title": entry.title }))
         .collect())
 }
 
@@ -1053,10 +1061,17 @@ pub async fn tab_reopen(
             None => None,
         }
     };
-    let Some((url, _title)) = entry else {
+    let Some(entry) = entry else {
         return Ok(false);
     };
-    tab_new(app, window, state, Some(url), None, None).await?;
+    if entry.gecko && window.label() == crate::window::PRIMARY {
+        // The address was the runtime's last page, not a webview page: bring the view back
+        // and let it load there again.
+        super::gecko::open_view(&app, window.label(), Some(&entry.url))
+            .map_err(|err| AppError::new("gecko", err))?;
+        return Ok(true);
+    }
+    tab_new(app, window, state, Some(entry.url), None, None).await?;
     Ok(true)
 }
 
@@ -1532,10 +1547,14 @@ pub(crate) fn enforce_live_limit(app: &AppHandle, label: &str) {
 mod tests {
     use super::take_closed;
 
-    fn stack() -> Vec<(String, String)> {
+    fn stack() -> Vec<crate::ipc::ClosedTab> {
         ["a", "b", "c"]
             .iter()
-            .map(|name| (name.to_string(), name.to_uppercase()))
+            .map(|name| crate::ipc::ClosedTab {
+                url: name.to_string(),
+                title: name.to_uppercase(),
+                gecko: false,
+            })
             .collect()
     }
 
@@ -1594,18 +1613,31 @@ mod tests {
     fn the_menu_counts_from_the_newest() {
         let mut list = stack();
         assert_eq!(
-            take_closed(&mut list, Some(0)).map(|entry| entry.0),
+            take_closed(&mut list, Some(0)).map(|entry| entry.url),
             Some("c".to_string())
         );
         // One entry is gone, so the second row is now the oldest.
         assert_eq!(
-            take_closed(&mut list, Some(1)).map(|entry| entry.0),
+            take_closed(&mut list, Some(1)).map(|entry| entry.url),
             Some("a".to_string())
         );
         assert_eq!(
-            take_closed(&mut list, None).map(|entry| entry.0),
+            take_closed(&mut list, None).map(|entry| entry.url),
             Some("b".to_string())
         );
+    }
+
+    #[test]
+    fn reopening_a_gecko_entry_keeps_its_kind() {
+        let mut list = vec![crate::ipc::ClosedTab {
+            url: "https://a.test".to_string(),
+            title: "a".to_string(),
+            gecko: true,
+        }];
+        let entry = take_closed(&mut list, None).expect("entry");
+        assert!(entry.gecko);
+        assert_eq!(entry.url, "https://a.test");
+        assert!(list.is_empty());
     }
 
     #[test]

@@ -69,10 +69,14 @@ struct Started {
 unsafe impl Send for Started {}
 
 static HOST: Mutex<Option<Host>> = Mutex::new(None);
+/// Serializes a start: a restored window and the view's own button can both ask for the
+/// runtime before it is up, and one profile can only be open once.
+static OPENING: Mutex<()> = Mutex::new(());
 
 /// Starts the host if it is not running, embeds its window into the page area of a Mix
 /// window and shows it.
 pub fn open(app: &AppHandle, label: &str, home: Option<&str>) -> Result<(), String> {
+    let _starting = OPENING.lock();
     if HOST.lock().is_some() {
         set_visible(true);
         if let Some(home) = home {
