@@ -21,8 +21,13 @@ if (-not $version) { $version = "0.0.0" }
 $stamp = Get-Date -Format "yyyyMMdd"
 
 $stage = Join-Path $repo "$OutDir\Mix-$version-$Target"
-if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-New-Item -ItemType Directory -Path $stage | Out-Null
+# The folder itself cannot be removed while a terminal sits in it, although everything inside
+# it can go; clearing the contents packs the new build either way. A file that is still in
+# use (a Mix running from here) still fails the package, as it should.
+if (Test-Path $stage) {
+    Get-ChildItem -LiteralPath $stage -Force | Remove-Item -Recurse -Force
+}
+New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
 Copy-Item $exe (Join-Path $stage "mix.exe")
 
@@ -51,8 +56,19 @@ $leak = Get-ChildItem $stage -Recurse -Force | Where-Object { $_.FullName -match
 if ($leak) { throw "user data leaked into the package: $($leak[0].FullName)" }
 
 $zip = "$stage.zip"
-if (Test-Path $zip) { Remove-Item -Force $zip }
-Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
+# A file the system is still scanning right after the copy is refused for a moment, and
+# Compress-Archive then skips it; pack again a moment later rather than fail the run or ship
+# a package without the readme.
+for ($attempt = 1; ; $attempt++) {
+    if (Test-Path $zip) { Remove-Item -Force $zip }
+    try {
+        Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal -ErrorAction Stop
+        break
+    } catch {
+        if ($attempt -ge 5) { throw }
+        Start-Sleep -Seconds 2
+    }
+}
 
 $exeMb = [math]::Round((Get-Item $exe).Length / 1MB, 2)
 $zipMb = [math]::Round((Get-Item $zip).Length / 1MB, 2)
