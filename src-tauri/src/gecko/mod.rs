@@ -143,14 +143,20 @@ use crate::state::Settings;
 /// The files of the runtime's app omni.ja that the host's chrome.manifest registers.
 ///
 /// They have to come from the build the runtime binary belongs to: the extension host loads
-/// them into its own module graph and reads the schema of the tabs API from them.
+/// them into its own module graph and reads the schema of the desktop APIs from them.
 pub const RUNTIME_FILES: &[&str] = &[
     "chrome/browser/content/browser/parent/ext-browser.js",
     "chrome/browser/content/browser/parent/ext-tabs.js",
     "chrome/browser/content/browser/parent/ext-windows.js",
+    "chrome/browser/content/browser/parent/ext-bookmarks.js",
+    "chrome/browser/content/browser/parent/ext-history.js",
+    "chrome/browser/content/browser/parent/ext-commands.js",
     "chrome/browser/content/browser/child/ext-tabs.js",
     "chrome/browser/content/browser/schemas/tabs.json",
     "chrome/browser/content/browser/schemas/windows.json",
+    "chrome/browser/content/browser/schemas/bookmarks.json",
+    "chrome/browser/content/browser/schemas/history.json",
+    "chrome/browser/content/browser/schemas/commands.json",
     "localization/en-US/browser/appExtensionFields.ftl",
     "chrome/devtools/modules/devtools/client/jsonview/Sniffer.sys.mjs",
 ];
@@ -366,7 +372,7 @@ mod tests {
         std::fs::write(root.join("browser").join("omni.ja"), fake_jar(files, "")).unwrap();
     }
 
-    /// A runtime whose omni.ja holds the eight glue files, each with its own name as content.
+    /// A runtime whose omni.ja holds the glue files, each with its own name as content.
     fn fake_runtime(name: &str) -> (PathBuf, Runtime) {
         let root = temp(name);
         write_runtime(&root, RUNTIME_FILES);
@@ -475,13 +481,25 @@ mod tests {
             let bytes = std::fs::read(app.join(name)).unwrap();
             assert!(bytes.len() > 100, "{name} is {} bytes", bytes.len());
         }
-        // The schemas are what the tabs and windows APIs are generated from: a list of
-        // namespaces, one of them the API's own.
+        // The schemas are what the desktop APIs are generated from: a list of namespaces,
+        // one of them the API's own.
         for (name, key) in [
             ("chrome/browser/content/browser/schemas/tabs.json", "tabs"),
             (
                 "chrome/browser/content/browser/schemas/windows.json",
                 "windows",
+            ),
+            (
+                "chrome/browser/content/browser/schemas/bookmarks.json",
+                "bookmarks",
+            ),
+            (
+                "chrome/browser/content/browser/schemas/history.json",
+                "history",
+            ),
+            (
+                "chrome/browser/content/browser/schemas/commands.json",
+                "commands",
             ),
         ] {
             let schema: serde_json::Value =
@@ -496,12 +514,21 @@ mod tests {
                 .unwrap_or_default();
             assert!(namespaces.contains(&key), "{name} has no {key} namespace");
         }
-        let glue =
-            std::fs::read_to_string(app.join("chrome/browser/content/browser/parent/ext-tabs.js"))
-                .unwrap();
-        assert!(
-            glue.contains("this.tabs = class") && glue.contains("getAPI(context)"),
-            "ext-tabs.js is not the tabs API"
-        );
+        for (name, api) in [
+            ("ext-tabs.js", "this.tabs = class"),
+            ("ext-bookmarks.js", "this.bookmarks = class"),
+            ("ext-history.js", "this.history = class"),
+            ("ext-commands.js", "this.commands = class"),
+        ] {
+            let glue = std::fs::read_to_string(
+                app.join("chrome/browser/content/browser/parent")
+                    .join(name),
+            )
+            .unwrap();
+            assert!(
+                glue.contains(api) && glue.contains("getAPI(context)"),
+                "{name} is not the {api} API"
+            );
+        }
     }
 }

@@ -14,9 +14,15 @@ pref("toolkit.telemetry.reportingpolicy.firstRun", false);
 pref("app.update.enabled", false);
 pref("app.update.auto", false);
 
-// Extensions are loaded from unpacked directories by the host itself.
+// Extensions are loaded from unpacked directories by the host itself, so the runtime has
+// nothing to update or check against the blocklist. Left on, the add-on manager runs its
+// background update and blocklist requests the first time an extension is installed; on a
+// machine without a working connection to Mozilla's services that wait ended in a minute
+// long pause before the first extension loaded.
 pref("extensions.autoDisableScopes", 0);
 pref("xpinstall.signatures.required", false);
+pref("extensions.update.enabled", false);
+pref("extensions.blocklist.enabled", false);
 
 // Firefox sets this in its own default preferences. Without it the policy service does
 // not treat a content process as the extension process, and an extension page loaded in

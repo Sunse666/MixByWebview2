@@ -273,6 +273,9 @@ function watchPage() {
         return;
       }
       reportState();
+      if (!loading) {
+        notePageStopped();
+      }
     },
     onProgressChange() {},
     onStatusChange() {},
@@ -286,7 +289,103 @@ function watchPage() {
   // document in this process and never comes here: a title the page sets after it has loaded
   // - from its own script, from a content script, from a single page app - used to go
   // unnoticed, and the tab kept the title the page had when it finished loading.
-  browserEl.addEventListener("pagetitlechanged", () => reportState());
+  browserEl.addEventListener("pagetitlechanged", () => {
+    reportState();
+    noteTitleChanged();
+  });
+}
+
+// ---------------------------------------------------------------------------------------
+// The extensions' history
+// ---------------------------------------------------------------------------------------
+
+// The page runs in another process. Firefox turns on the docShell history integration
+// (browsingContext.useGlobalHistory), which is what records visits in Places, only for a
+// local browser (browser-custom-element.mjs), so nothing records what the view loads: an
+// extension's history.search and onVisited would only see pages the extension adds itself.
+// Every finished top-level http(s) load is written to Places here instead. The title is
+// taken when the load finishes; a page that sets its title afterwards is written when the
+// title shows up, waiting at most a few seconds for it.
+const HISTORY_TITLE_WAIT_MS = 3000;
+let pendingVisit = null;
+let historyWrites = Promise.resolve();
+
+function queueVisit(url, title) {
+  historyWrites = historyWrites.then(async () => {
+    try {
+      const { History } = ChromeUtils.importESModule(
+        "resource://gre/modules/History.sys.mjs"
+      );
+      await History.insert({
+        url,
+        title,
+        visits: [
+          { date: new Date(), transition: Ci.nsINavHistoryService.TRANSITION_LINK },
+        ],
+      });
+    } catch (e) {
+      log(`history visit not recorded for ${url}: ${e}`, "warn");
+    }
+  });
+}
+
+function settlePendingVisit(title) {
+  if (!pendingVisit) {
+    return;
+  }
+  const visit = pendingVisit;
+  pendingVisit = null;
+  clearTimeout(visit.timer);
+  queueVisit(visit.url, title || "");
+}
+
+function notePageStopped() {
+  let url = "";
+  let title = "";
+  try {
+    url = browserEl.currentURI ? browserEl.currentURI.spec : "";
+    title = browserEl.contentTitle || "";
+  } catch (e) {
+    return;
+  }
+  // A page still waiting for its title has been left behind by this load.
+  if (pendingVisit && pendingVisit.url !== url) {
+    settlePendingVisit("");
+  }
+  if (!/^https?:/i.test(url) || pendingVisit) {
+    return;
+  }
+  if (title) {
+    queueVisit(url, title);
+    return;
+  }
+  pendingVisit = { url, timer: 0 };
+  pendingVisit.timer = setTimeout(() => {
+    if (pendingVisit && pendingVisit.url === url) {
+      let late = "";
+      try {
+        late = browserEl.contentTitle || "";
+      } catch (e) {
+        // the page is gone
+      }
+      settlePendingVisit(late);
+    }
+  }, HISTORY_TITLE_WAIT_MS);
+}
+
+function noteTitleChanged() {
+  if (!pendingVisit) {
+    return;
+  }
+  let title = "";
+  try {
+    title = browserEl.contentTitle || "";
+  } catch (e) {
+    return;
+  }
+  if (title) {
+    settlePendingVisit(title);
+  }
 }
 
 function navigate(url) {

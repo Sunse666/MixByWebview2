@@ -11,5 +11,25 @@
     "schema": "chrome://browser/content/schemas/windows.json",
     "scopes": ["addon_parent"],
     "paths": [["windows"]]
+  },
+  "bookmarks": {
+    "url": "chrome://browser/content/parent/ext-bookmarks.js",
+    "schema": "chrome://browser/content/schemas/bookmarks.json",
+    "scopes": ["addon_parent"],
+    "paths": [["bookmarks"]]
+  },
+  "history": {
+    "url": "chrome://browser/content/parent/ext-history.js",
+    "schema": "chrome://browser/content/schemas/history.json",
+    "scopes": ["addon_parent"],
+    "paths": [["history"]]
+  },
+  "commands": {
+    "url": "chrome://browser/content/parent/ext-commands.js",
+    "schema": "chrome://browser/content/schemas/commands.json",
+    "scopes": ["addon_parent"],
+    "events": ["uninstall"],
+    "manifest": ["commands"],
+    "paths": [["commands"]]
   }
 }
