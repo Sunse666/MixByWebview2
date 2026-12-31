@@ -371,6 +371,23 @@ fn retire(host: Host, graceful: bool) {
     }
     stop_job(job);
     bridge::stop();
+    // A host that goes away while its page was fullscreen would leave the strip hidden
+    // behind a view that is no longer there.
+    let label = crate::window::PRIMARY;
+    let was_fullscreen = host
+        .app
+        .try_state::<crate::ipc::AppState>()
+        .is_some_and(|state| {
+            state
+                .windows
+                .fullscreen_tab
+                .read()
+                .get(label)
+                .is_some_and(|tab| crate::gecko::is_tab(tab))
+        });
+    if was_fullscreen {
+        crate::ipc::gecko_page_fullscreen(&host.app, false);
+    }
     let _ = host.app.emit("gecko-state", Status::default());
 }
 
@@ -465,6 +482,37 @@ fn sink(app: &AppHandle, closing: &Arc<AtomicBool>) -> Sink {
             }
             Event::ScreenshotFailed { error } => {
                 crate::ipc::finish_shot(Err(error.clone()));
+            }
+            Event::Download { id, url, name } => {
+                // Where the file goes is Mix's decision, made in the downloads folder and
+                // announced on the downloads list; the host gets the answer as a command.
+                let app = app.clone();
+                let (id, url, name) = (*id, url.clone(), name.clone());
+                tauri::async_runtime::spawn(async move {
+                    crate::ipc::gecko_download(&app, id, &url, &name);
+                });
+            }
+            Event::DownloadDone { id } => {
+                crate::ipc::gecko_download_done(&app, *id);
+            }
+            Event::DownloadFailed { id, error } => {
+                crate::ipc::gecko_download_failed(*id, error);
+            }
+            Event::PermissionRequest { id, origin, kind } => {
+                // The overlay and the remembered answers belong to Mix; the answer goes
+                // back to the host as a command once it is known.
+                let app = app.clone();
+                let (id, origin, kind) = (*id, origin.clone(), kind.clone());
+                tauri::async_runtime::spawn(async move {
+                    crate::ipc::gecko_permission_request(&app, id, &origin, &kind);
+                });
+            }
+            Event::Fullscreen { on } => {
+                let app = app.clone();
+                let on = *on;
+                tauri::async_runtime::spawn(async move {
+                    crate::ipc::gecko_page_fullscreen(&app, on);
+                });
             }
             Event::Ready { .. } => {
                 // The host window has no injected script to tell it which combinations a

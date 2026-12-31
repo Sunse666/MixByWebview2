@@ -206,6 +206,18 @@ async function handleCommand(command) {
     case "bind-shortcuts":
       bindShortcuts(command.combos);
       break;
+    case "download-to":
+      saveDownload(command.id, command.path);
+      break;
+    case "download-cancel":
+      cancelDownload(command.id);
+      break;
+    case "permission-answer":
+      answerPermission(command.id, !!command.allow);
+      break;
+    case "exit-fullscreen":
+      leavePageFullscreen();
+      break;
     case "report":
       reportDiagnostics();
       break;
@@ -570,6 +582,318 @@ function installBrowserDOMWindow() {
       return 1;
     },
   };
+}
+
+// ---------------------------------------------------------------------------------------
+// Downloads
+// ---------------------------------------------------------------------------------------
+
+// A page download reaches the runtime's helper-app dialog. The host hands the request to
+// Mix, which picks the file name and the folder the same way it does for a webview tab;
+// the runtime's own transfer is cancelled so the file is not written twice. The one
+// exception is a url the internal engine cannot fetch - a blob: or data: document the page
+// made - which the runtime itself writes to the path Mix names.
+const pendingDownloads = new Map();
+const hostDownloads = new Map();
+let nextDownloadId = 1;
+
+function registerDownloadHandler() {
+  try {
+    const registrar = Components.manager.QueryInterface(Ci.nsIComponentRegistrar);
+    const cid = Services.uuid.generateUUID();
+    const factory = {
+      createInstance(iid) {
+        const dialog = {
+          show(aLauncher) {
+            beginDownload(aLauncher);
+          },
+          promptForSaveToFileAsync(aLauncher, aContext, aDefaultFileName) {
+            beginDownload(aLauncher, aDefaultFileName);
+          },
+          QueryInterface: ChromeUtils.generateQI(["nsIHelperAppLauncherDialog"]),
+        };
+        return dialog.QueryInterface(iid);
+      },
+      QueryInterface: ChromeUtils.generateQI(["nsIFactory"]),
+    };
+    registrar.registerFactory(
+      cid,
+      "Mix download dialog",
+      "@mozilla.org/helperapplauncherdialog;1",
+      factory
+    );
+  } catch (e) {
+    log(`download handler is not available: ${e}`, "warn");
+  }
+}
+
+function beginDownload(launcher, defaultName) {
+  let url = "";
+  try {
+    url = launcher.source ? launcher.source.spec : "";
+  } catch (e) {
+    // a launcher without a source has nothing to name the download by
+  }
+  let name = typeof defaultName === "string" ? defaultName : "";
+  if (!name) {
+    try {
+      name = launcher.suggestedFileName || "";
+    } catch (e) {
+      name = "";
+    }
+  }
+  const id = nextDownloadId++;
+  pendingDownloads.set(id, { launcher, url, name, target: "" });
+  emit({ type: "download", id, url, name });
+}
+
+// Windows paths compare without case; the runtime may spell a separator either way.
+function pathKey(path) {
+  return String(path).replace(/\//g, "\\").toLowerCase();
+}
+
+function saveDownload(id, path) {
+  const entry = pendingDownloads.get(id);
+  if (!entry) {
+    return;
+  }
+  try {
+    const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
+    file.initWithPath(path);
+    entry.target = path;
+    hostDownloads.set(pathKey(path), id);
+    entry.launcher.saveDestinationAvailable(file);
+    log(`download ${id} saved by the runtime to ${path}`);
+  } catch (e) {
+    pendingDownloads.delete(id);
+    emit({ type: "download-failed", id, error: String(e) });
+  }
+}
+
+function cancelDownload(id) {
+  const entry = pendingDownloads.get(id);
+  pendingDownloads.delete(id);
+  if (!entry) {
+    return;
+  }
+  if (entry.target) {
+    hostDownloads.delete(pathKey(entry.target));
+  }
+  try {
+    entry.launcher.cancel(Cr.NS_BINDING_ABORTED);
+  } catch (e) {
+    log(`download ${id} could not be cancelled: ${e}`, "warn");
+  }
+}
+
+// A download the runtime writes itself is announced through the runtime's downloads list;
+// the target path ties it back to the request Mix named the file for.
+async function watchHostDownloads() {
+  try {
+    const { Downloads } = ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs");
+    const list = await Downloads.getList(Downloads.ALL);
+    await list.addView({
+      onDownloadAdded(download) {
+        reportHostDownload(download);
+      },
+      onDownloadChanged(download) {
+        reportHostDownload(download);
+      },
+      onDownloadRemoved() {},
+    });
+  } catch (e) {
+    log(`download watcher is not available: ${e}`, "warn");
+  }
+}
+
+function reportHostDownload(download) {
+  let path = "";
+  try {
+    path = download.target ? download.target.path : "";
+  } catch (e) {
+    return;
+  }
+  if (!path) {
+    return;
+  }
+  const key = pathKey(path);
+  const id = hostDownloads.get(key);
+  if (id === undefined) {
+    return;
+  }
+  if (download.succeeded) {
+    hostDownloads.delete(key);
+    pendingDownloads.delete(id);
+    emit({ type: "download-done", id });
+  } else if (download.error || download.canceled) {
+    hostDownloads.delete(key);
+    pendingDownloads.delete(id);
+    emit({ type: "download-failed", id, error: String(download.error || "canceled") });
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Permissions
+// ---------------------------------------------------------------------------------------
+
+// Firefox asks for geolocation and notifications through the content permission prompt.
+// The host hands the question to Mix, which decides from what it remembers and otherwise
+// shows the same overlay a webview tab gets; the answer comes back as a command.
+const PERMISSION_KINDS = {
+  geolocation: "geolocation",
+  "desktop-notification": "notifications",
+  camera: "camera",
+  microphone: "microphone",
+};
+const pendingPermits = new Map();
+let nextPermitId = 1;
+
+function registerPermissionPrompt() {
+  try {
+    const registrar = Components.manager.QueryInterface(Ci.nsIComponentRegistrar);
+    const cid = Services.uuid.generateUUID();
+    const factory = {
+      createInstance(iid) {
+        const prompt = {
+          prompt(request) {
+            beginPermission(request);
+          },
+          QueryInterface: ChromeUtils.generateQI(["nsIContentPermissionPrompt"]),
+        };
+        return prompt.QueryInterface(iid);
+      },
+      QueryInterface: ChromeUtils.generateQI(["nsIFactory"]),
+    };
+    registrar.registerFactory(
+      cid,
+      "Mix permission prompt",
+      "@mozilla.org/content-permission/prompt;1",
+      factory
+    );
+  } catch (e) {
+    log(`permission prompt is not available: ${e}`, "warn");
+  }
+}
+
+function beginPermission(request) {
+  const types = [];
+  try {
+    const list = request.types.QueryInterface(Ci.nsIArray);
+    for (let i = 0; i < list.length; i++) {
+      types.push(list.queryElementAt(i, Ci.nsIContentPermissionType).type);
+    }
+  } catch (e) {
+    log(`cannot read a permission request: ${e}`, "warn");
+    request.cancel();
+    return;
+  }
+  // Mix's prompt names one kind for one origin: a request bundling several kinds is
+  // refused rather than shown with only its first kind answered.
+  if (types.length !== 1 || !Object.hasOwn(PERMISSION_KINDS, types[0])) {
+    log(`unsupported permission request: ${types.join(", ") || "none"}`, "warn");
+    request.cancel();
+    return;
+  }
+  let origin = "";
+  try {
+    origin = request.principal ? request.principal.origin : "";
+  } catch (e) {
+    origin = "";
+  }
+  if (!/^https?:\/\//i.test(origin)) {
+    log(`permission request from an origin Mix cannot prompt for: ${origin || "(none)"}`, "warn");
+    request.cancel();
+    return;
+  }
+  const kind = PERMISSION_KINDS[types[0]];
+  const id = nextPermitId++;
+  pendingPermits.set(id, { request, origin, kind });
+  emit({ type: "permission-request", id, origin, kind });
+}
+
+function answerPermission(id, allow) {
+  const entry = pendingPermits.get(id);
+  if (!entry) {
+    return;
+  }
+  pendingPermits.delete(id);
+  try {
+    if (allow) {
+      entry.request.allow();
+    } else {
+      entry.request.cancel();
+    }
+  } catch (e) {
+    log(`permission ${id} could not be answered: ${e}`, "warn");
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Fullscreen
+// ---------------------------------------------------------------------------------------
+
+// The host has one remote browser and none of Firefox's tabbrowser, so a page's
+// requestFullscreen is carried by the MixFullscreen actor pair: the parent turns it into
+// the runtime's remote-frame fullscreen state, the window's own fullscreen events tell the
+// content document to enter or leave, and Mix is told so it can hide its strip and give
+// the page the whole window.
+let fullscreenActive = false;
+
+function fullscreenActor() {
+  const bc = browserEl && browserEl.browsingContext;
+  const global = bc && bc.currentWindowGlobal;
+  if (!global || typeof global.getActor !== "function") {
+    return null;
+  }
+  return global.getActor("MixFullscreen");
+}
+
+function watchFullscreen() {
+  window.addEventListener(
+    "MozDOMFullscreen:Entered",
+    event => {
+      if (event.target !== browserEl) {
+        return;
+      }
+      const actor = fullscreenActor();
+      if (!actor) {
+        document.exitFullscreen().catch(() => {});
+        return;
+      }
+      actor.sendAsyncMessage("MixFullscreen:Entered", {});
+      if (!fullscreenActive) {
+        fullscreenActive = true;
+        emit({ type: "fullscreen", on: true });
+      }
+    },
+    true
+  );
+  window.addEventListener(
+    "MozDOMFullscreen:Exited",
+    () => {
+      if (!fullscreenActive) {
+        return;
+      }
+      fullscreenActive = false;
+      const actor = fullscreenActor();
+      if (actor) {
+        actor.sendAsyncMessage("MixFullscreen:Exited", {});
+      }
+      emit({ type: "fullscreen", on: false });
+    },
+    true
+  );
+}
+
+function leavePageFullscreen() {
+  if (!fullscreenActive) {
+    return;
+  }
+  try {
+    document.exitFullscreen().catch(e => log(`cannot leave fullscreen: ${e}`, "warn"));
+  } catch (e) {
+    log(`cannot leave fullscreen: ${e}`, "warn");
+  }
 }
 
 // The whole page is inside the host window and that window has no injected script, so the
@@ -951,8 +1275,18 @@ async function main() {
   if (!browserEl.isRemoteBrowser) {
     browserEl.remote = true;
   }
+  // Firefox only lets the active tab enter fullscreen. The host has no tab strip to mark
+  // its one browser as the tab on screen, and without this a page's requestFullscreen is
+  // refused before it reaches the actor.
+  try {
+    browserEl.browsingContext.isActive = true;
+  } catch (e) {
+    log(`cannot activate the view: ${e}`, "warn");
+  }
   installStandIn(browserEl);
   watchPage();
+  watchFullscreen();
+  watchHostDownloads();
   watchAudio();
   watchConsole();
   watchApiCalls();
@@ -1006,13 +1340,34 @@ function registerActors() {
   } catch (e) {
     log(`the page info actor is not available: ${e}`, "warn");
   }
+  try {
+    ChromeUtils.registerWindowActor("MixFullscreen", {
+      parent: { esModuleURI: "chrome://app/content/MixFullscreenParent.sys.mjs" },
+      child: {
+        esModuleURI: "chrome://app/content/MixFullscreenChild.sys.mjs",
+        events: {
+          "MozDOMFullscreen:Request": {},
+          "MozDOMFullscreen:Entered": {},
+          "MozDOMFullscreen:Exited": {},
+          "MozDOMFullscreen:Exit": {},
+        },
+      },
+      messageManagerGroups: ["browsers"],
+      allFrames: true,
+    });
+  } catch (e) {
+    log(`the fullscreen actor is not available: ${e}`, "warn");
+  }
 }
 
 // The remote browser is handed the window's browserDOMWindow when it is created, and the
 // script runs before the <browser> element is parsed, so the object has to be in place now
 // rather than in main(): one installed afterwards is never asked about a page's popups.
 registerActors();
+registerDownloadHandler();
+registerPermissionPrompt();
 window.__mixShortcut = combo => emit({ type: "shortcut", combo });
+window.__mixLog = (text, level) => log(String(text), level || "warn");
 installBrowserDOMWindow();
 
 window.addEventListener("load", () => {

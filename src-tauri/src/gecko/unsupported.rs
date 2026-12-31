@@ -79,3 +79,19 @@ pub fn set_muted(_muted: bool) -> Result<(), String> {
 pub fn screenshot(_full: bool) -> Result<(), String> {
     Err(WHY.to_string())
 }
+
+pub fn download_to(_id: u64, _path: &str) -> Result<(), String> {
+    Err(WHY.to_string())
+}
+
+pub fn download_cancel(_id: u64) -> Result<(), String> {
+    Err(WHY.to_string())
+}
+
+pub fn permission_answer(_id: u64, _allow: bool) -> Result<(), String> {
+    Err(WHY.to_string())
+}
+
+pub fn exit_fullscreen() -> Result<(), String> {
+    Err(WHY.to_string())
+}

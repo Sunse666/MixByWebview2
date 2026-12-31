@@ -102,6 +102,29 @@ pub fn screenshot(full: bool) -> Result<(), String> {
     bridge::send(bridge::Command::Screenshot { full })
 }
 
+/// Tells the host to write a download it handles itself (a blob: or data: url) to `path`.
+pub fn download_to(id: u64, path: &str) -> Result<(), String> {
+    bridge::send(bridge::Command::DownloadTo {
+        id,
+        path: path.to_string(),
+    })
+}
+
+/// Tells the host to stop the runtime's own copy of a download.
+pub fn download_cancel(id: u64) -> Result<(), String> {
+    bridge::send(bridge::Command::DownloadCancel { id })
+}
+
+/// Hands the answer to the page's permission question back to the host.
+pub fn permission_answer(id: u64, allow: bool) -> Result<(), String> {
+    bridge::send(bridge::Command::PermissionAnswer { id, allow })
+}
+
+/// Tells the host to leave the page's fullscreen mode.
+pub fn exit_fullscreen() -> Result<(), String> {
+    bridge::send(bridge::Command::ExitFullscreen)
+}
+
 /// `count` random bytes as hex, for the values that have to be unguessable.
 fn random_hex(count: usize) -> String {
     let mut bytes = vec![0u8; count];

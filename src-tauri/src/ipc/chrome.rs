@@ -243,33 +243,42 @@ pub async fn permission_request(
     }
 
     let id = crate::permissions::open_prompt(&app, window.label(), &key, webview.label());
-    let win = window_of(&window);
-    let (width, _) = crate::window::logical_size(&win)?;
-    let (prompt_w, prompt_h) = crate::overlay::initial_size("permission");
-    let x = ((width - prompt_w) / 2.0).max(0.0);
-    let hash = format!(
-        "permission&id={id}&origin={}&kind={}",
-        crate::permissions::encode(&origin),
-        crate::permissions::encode(&kind)
-    );
-    let url = format!("overlay.html#{hash}");
-
-    crate::overlay::open_url(
-        &app,
-        &window,
-        &url,
-        x,
-        crate::window::chrome_height_px(&app) + 48.0,
-        prompt_w,
-        prompt_h,
-    )
-    .map_err(|err| AppError::new("overlay", err))?;
-
+    open_permission_overlay(&app, &window, id, &origin, &kind)?;
     crate::logging::info(&format!("permission prompt {key}"));
     Ok(PermissionAsk {
         allow: None,
         id: Some(id),
     })
+}
+
+/// Shows the permission prompt overlay for a prompt that is already recorded.
+pub(crate) fn open_permission_overlay(
+    app: &AppHandle,
+    window: &tauri::Window,
+    id: u64,
+    origin: &str,
+    kind: &str,
+) -> Result<(), AppError> {
+    let win = window_of(window);
+    let (width, _) = crate::window::logical_size(&win)?;
+    let (prompt_w, prompt_h) = crate::overlay::initial_size("permission");
+    let x = ((width - prompt_w) / 2.0).max(0.0);
+    let hash = format!(
+        "permission&id={id}&origin={}&kind={}",
+        crate::permissions::encode(origin),
+        crate::permissions::encode(kind)
+    );
+    let url = format!("overlay.html#{hash}");
+    crate::overlay::open_url(
+        app,
+        window,
+        &url,
+        x,
+        crate::window::chrome_height_px(app) + 48.0,
+        prompt_w,
+        prompt_h,
+    )
+    .map_err(|err| AppError::new("overlay", err))
 }
 
 #[tauri::command]
@@ -285,6 +294,9 @@ pub async fn permission_reply(
         crate::logging::warn(&format!("permission reply for unknown prompt {id}"));
     }
     crate::overlay::close(&app, window.label());
+    // A prompt asked by the Gecko view's page is not polled by a page of Mix: its answer
+    // goes back to the host from here.
+    crate::ipc::settle_gecko_permissions(&app);
     Ok(())
 }
 

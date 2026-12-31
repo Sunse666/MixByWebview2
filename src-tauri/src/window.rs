@@ -891,17 +891,22 @@ pub fn reconcile_page_fullscreen(app: &AppHandle, label: &str) {
         .try_read_core(label)
         .and_then(|core| core.selected.clone())
         .unwrap_or_default();
-    let stale = {
+    let (was_marked, old) = {
         let mut set = state.windows.fullscreen.write();
         let mut marked = state.windows.fullscreen_tab.write();
         if !marked.get(label).is_some_and(|tab| *tab != selected) {
             return;
         }
-        marked.remove(label);
-        set.remove(label)
+        let old = marked.remove(label).unwrap_or_default();
+        (set.remove(label), old)
     };
-    if !stale {
+    if !was_marked {
         return;
+    }
+    if crate::gecko::is_tab(&old) {
+        // Firefox leaves fullscreen when the tab changes; the Gecko host keeps its own
+        // fullscreen state, so it is told to leave it.
+        let _ = crate::gecko::exit_fullscreen();
     }
     let _ = relayout(app, label);
     if let Some(webview) = app.get_webview(&selected) {

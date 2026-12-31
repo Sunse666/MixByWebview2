@@ -8,6 +8,16 @@
 
 use super::*;
 
+/// Permission prompts the Gecko host asked for: prompt id -> the host's request id.
+static GECKO_PERMITS: parking_lot::Mutex<std::collections::BTreeMap<u64, u64>> =
+    parking_lot::Mutex::new(std::collections::BTreeMap::new());
+
+/// Downloads the runtime writes itself (a blob: or data: url), by the host's request id:
+/// the url recorded on the row and the path in the downloads folder it writes to.
+static HOST_DOWNLOADS: parking_lot::Mutex<
+    std::collections::BTreeMap<u64, (String, std::path::PathBuf)>,
+> = parking_lot::Mutex::new(std::collections::BTreeMap::new());
+
 /// Where the capture of a screenshot in flight is delivered: the host writes the png to a
 /// file and reports its path, the sink reads it and sends the bytes through here.
 type ShotSender = std::sync::mpsc::Sender<Result<Vec<u8>, String>>;
@@ -58,6 +68,150 @@ pub(crate) async fn take_screenshot(
 
 fn gecko(error: String) -> AppError {
     AppError::new("gecko", error)
+}
+
+/// A download started inside the Gecko view.
+///
+/// http(s) urls go through the app's download engine like every other download, so the row
+/// gets the downloads list's pause, cancel and retry; the runtime's own copy is cancelled
+/// and writes nothing. Anything else - a blob: document the page made, a data: url - is
+/// written by the runtime itself to a path Mix picks in the downloads folder, and recorded
+/// once the host reports it is there.
+pub(crate) fn gecko_download(app: &AppHandle, id: u64, url: &str, name: &str) {
+    let state = app.state::<AppState>();
+    let target = crate::downloads::target_for(&crate::downloads::dir(&state), url, name);
+    if url.starts_with("http://") || url.starts_with("https://") {
+        crate::logging::info(&format!("gecko download via engine: {}", target.display()));
+        let source = crate::gecko::tab_id(crate::window::PRIMARY);
+        crate::downloads::start_with_engine_from(app, url, &target, &source);
+        if let Err(err) = crate::gecko::download_cancel(id) {
+            crate::logging::warn(&format!("gecko: cannot cancel the runtime's copy: {err}"));
+        }
+        return;
+    }
+    HOST_DOWNLOADS
+        .lock()
+        .insert(id, (url.to_string(), target.clone()));
+    if let Err(err) = crate::gecko::download_to(id, &target.display().to_string()) {
+        HOST_DOWNLOADS.lock().remove(&id);
+        crate::logging::warn(&format!("gecko: cannot download {url}: {err}"));
+    }
+}
+
+/// The runtime finished writing a download it handled itself.
+pub(crate) fn gecko_download_done(app: &AppHandle, id: u64) {
+    let Some((url, path)) = HOST_DOWNLOADS.lock().remove(&id) else {
+        return;
+    };
+    crate::downloads::record_done(app, &url, &path);
+    crate::logging::info(&format!("download {}", path.display()));
+}
+
+/// The runtime could not write a download it handled itself.
+pub(crate) fn gecko_download_failed(id: u64, error: &str) {
+    if let Some((url, path)) = HOST_DOWNLOADS.lock().remove(&id) {
+        crate::logging::warn(&format!(
+            "gecko download {url} to {} failed: {error}",
+            path.display()
+        ));
+    }
+}
+
+/// The page of the Gecko view asked for a permission.
+///
+/// The answer is remembered from earlier prompts the same way it is for a webview page, and
+/// otherwise shown in the same overlay. There is no page of Mix that polls for the answer,
+/// so the prompt id is paired with the host's request id here and
+/// [`settle_gecko_permissions`] hands the answer back.
+pub(crate) fn gecko_permission_request(app: &AppHandle, id: u64, origin: &str, kind: &str) {
+    if !crate::permissions::is_known_kind(kind) {
+        crate::logging::warn(&format!(
+            "gecko permission request for unknown kind {kind:?}"
+        ));
+        let _ = crate::gecko::permission_answer(id, false);
+        return;
+    }
+    if !(origin.starts_with("http://") || origin.starts_with("https://")) {
+        crate::logging::warn(&format!(
+            "gecko permission request from {origin:?} is refused"
+        ));
+        let _ = crate::gecko::permission_answer(id, false);
+        return;
+    }
+    let key = crate::permissions::key(origin, kind);
+    if let Some(allow) = crate::permissions::remembered(app, &key) {
+        if let Err(err) = crate::gecko::permission_answer(id, allow) {
+            crate::logging::warn(&format!("gecko: cannot answer permission: {err}"));
+        }
+        return;
+    }
+    let Some(window) = app.get_window(crate::window::PRIMARY) else {
+        let _ = crate::gecko::permission_answer(id, false);
+        return;
+    };
+    let caller = crate::gecko::tab_id(crate::window::PRIMARY);
+    // Take the id before opening the overlay: opening it closes an earlier overlay, which
+    // cancels every pending prompt of the window, so this prompt must not be recorded yet.
+    let prompt = crate::permissions::next_id();
+    if let Err(err) = crate::ipc::open_permission_overlay(app, &window, prompt, origin, kind) {
+        crate::logging::warn(&format!("gecko permission prompt failed: {}", err.message));
+        let _ = crate::gecko::permission_answer(id, false);
+        return;
+    }
+    crate::permissions::open_prompt_with_id(app, prompt, window.label(), &key, &caller);
+    GECKO_PERMITS.lock().insert(prompt, id);
+    crate::logging::info(&format!("permission prompt {key}"));
+}
+
+/// Hands the record answer of every Gecko permission prompt back to the host.
+///
+/// Called after the permission overlay records an answer and after it is dismissed (which
+/// records a denial): a prompt without an answer yet is left alone.
+pub(crate) fn settle_gecko_permissions(app: &AppHandle) {
+    let prompts: Vec<u64> = GECKO_PERMITS.lock().keys().copied().collect();
+    for prompt in prompts {
+        let Some(caller) = crate::permissions::caller_of(app, prompt) else {
+            if let Some(request) = GECKO_PERMITS.lock().remove(&prompt) {
+                let _ = crate::gecko::permission_answer(request, false);
+            }
+            continue;
+        };
+        let Some(allow) = crate::permissions::poll(app, prompt, &caller) else {
+            continue;
+        };
+        if let Some(request) = GECKO_PERMITS.lock().remove(&prompt) {
+            if let Err(err) = crate::gecko::permission_answer(request, allow) {
+                crate::logging::warn(&format!("gecko: cannot answer permission: {err}"));
+            }
+        }
+    }
+}
+
+/// Shows or hides the strip while a page of the Gecko view is fullscreen.
+///
+/// The page reported its own fullscreen change from the host's window script, which Mix
+/// started; there is no webview with an injected script whose gesture proof could be
+/// checked. The mark belongs to the Gecko tab, so switching away brings the strip back
+/// (see [`crate::window::reconcile_page_fullscreen`]).
+pub(crate) fn gecko_page_fullscreen(app: &AppHandle, on: bool) {
+    let state = app.state::<AppState>();
+    let label = crate::window::PRIMARY;
+    let tab = crate::gecko::tab_id(label);
+    {
+        let mut set = state.windows.fullscreen.write();
+        let mut marked = state.windows.fullscreen_tab.write();
+        if on {
+            set.insert(label.to_string());
+            marked.insert(label.to_string(), tab);
+        } else {
+            set.remove(label);
+            marked.remove(label);
+        }
+    }
+    if on && state.settings.read().fullscreen_hint {
+        let _ = app.emit_to(label, "page:fullscreen", true);
+    }
+    let _ = crate::window::relayout(app, label);
 }
 
 /// The address a Gecko view opens on when it is given none: the first of the pages a new tab

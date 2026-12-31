@@ -602,12 +602,18 @@ pub fn close(app: &AppHandle, window_label: &str) {
             }
             crate::logging::info(&format!("overlay closed ({label})"));
         }
-        let from_page = {
+        let (from_page, was_permission) = {
             let state = app.state::<crate::ipc::AppState>();
             state.windows.overlay_frame.write().remove(window_label);
-            state.windows.overlay_kind.write().remove(window_label);
+            let was_permission = state
+                .windows
+                .overlay_kind
+                .write()
+                .remove(window_label)
+                .as_deref()
+                == Some("permission");
             let flag = state.windows.overlay_from_page.write().remove(window_label);
-            flag.unwrap_or(false)
+            (flag.unwrap_or(false), was_permission)
         };
         let page = if from_page {
             app.try_state::<crate::ipc::AppState>().and_then(|state| {
@@ -626,6 +632,11 @@ pub fn close(app: &AppHandle, window_label: &str) {
         let cancelled = crate::permissions::cancel_window(app, window_label);
         if cancelled > 0 {
             crate::logging::info(&format!("{cancelled} permission prompt(s) dismissed"));
+        }
+        if was_permission {
+            // A dismissed prompt asked by the Gecko view's page is a denial the page waits
+            // for.
+            crate::ipc::settle_gecko_permissions(app);
         }
         // Whatever was changed behind the panel shows up now, unless the panel was the
         // tab card: a card opening and closing is not a settings change.

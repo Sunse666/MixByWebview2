@@ -72,6 +72,23 @@ pub enum Command {
     BindShortcuts {
         combos: Vec<String>,
     },
+    /// Have the runtime write a download it handles itself (a blob: or data: url) to this
+    /// path, which Mix picked in its downloads folder.
+    DownloadTo {
+        id: u64,
+        path: String,
+    },
+    /// Stop the runtime's own copy of a download: Mix fetches the url itself instead.
+    DownloadCancel {
+        id: u64,
+    },
+    /// Answer the page's permission question with this id.
+    PermissionAnswer {
+        id: u64,
+        allow: bool,
+    },
+    /// Leave the page's fullscreen mode.
+    ExitFullscreen,
     Quit,
 }
 
@@ -131,6 +148,30 @@ pub enum Event {
     },
     ScreenshotFailed {
         error: String,
+    },
+    /// The page started a download; Mix decides where the file goes and how it is fetched.
+    Download {
+        id: u64,
+        url: String,
+        name: String,
+    },
+    /// A download the runtime wrote itself reached its target.
+    DownloadDone {
+        id: u64,
+    },
+    DownloadFailed {
+        id: u64,
+        error: String,
+    },
+    /// The page asked for a permission, named the way Mix's prompt names it.
+    PermissionRequest {
+        id: u64,
+        origin: String,
+        kind: String,
+    },
+    /// The page entered (`on`) or left fullscreen.
+    Fullscreen {
+        on: bool,
     },
     Log {
         level: String,
@@ -210,7 +251,12 @@ impl State {
             | Event::Audio { .. }
             | Event::Icon { .. }
             | Event::Screenshot { .. }
-            | Event::ScreenshotFailed { .. } => {}
+            | Event::ScreenshotFailed { .. }
+            | Event::Download { .. }
+            | Event::DownloadDone { .. }
+            | Event::DownloadFailed { .. }
+            | Event::PermissionRequest { .. }
+            | Event::Fullscreen { .. } => {}
         }
     }
 }
@@ -873,6 +919,22 @@ mod tests {
                 Command::Screenshot { full: true },
                 r#"{"type":"screenshot","full":true}"#,
             ),
+            (
+                Command::DownloadTo {
+                    id: 3,
+                    path: "C:/d/a.txt".into(),
+                },
+                r#"{"type":"download-to","id":3,"path":"C:/d/a.txt"}"#,
+            ),
+            (
+                Command::DownloadCancel { id: 3 },
+                r#"{"type":"download-cancel","id":3}"#,
+            ),
+            (
+                Command::PermissionAnswer { id: 4, allow: true },
+                r#"{"type":"permission-answer","id":4,"allow":true}"#,
+            ),
+            (Command::ExitFullscreen, r#"{"type":"exit-fullscreen"}"#),
         ];
         for (command, json) in commands {
             assert_eq!(serde_json::to_string(&command).unwrap(), json);
@@ -893,6 +955,11 @@ mod tests {
             r#"{"type":"icon","url":"https://example.org/favicon.ico"}"#,
             r#"{"type":"screenshot","path":"C:/tmp/shot.png"}"#,
             r#"{"type":"screenshot-failed","error":"e"}"#,
+            r#"{"type":"download","id":1,"url":"https://example.org/f.zip","name":"f.zip"}"#,
+            r#"{"type":"download-done","id":2}"#,
+            r#"{"type":"download-failed","id":2,"error":"e"}"#,
+            r#"{"type":"permission-request","id":3,"origin":"https://example.org","kind":"notifications"}"#,
+            r#"{"type":"fullscreen","on":true}"#,
         ];
         for json in events {
             let event: Event = serde_json::from_str(json).unwrap();
@@ -912,6 +979,13 @@ mod tests {
                 Event::Icon { url } => format!("icon {url}"),
                 Event::Screenshot { path } => format!("screenshot {path}"),
                 Event::ScreenshotFailed { error } => format!("screenshot-failed {error}"),
+                Event::Download { id, name, .. } => format!("download {id} {name}"),
+                Event::DownloadDone { id } => format!("download-done {id}"),
+                Event::DownloadFailed { id, error } => format!("download-failed {id} {error}"),
+                Event::PermissionRequest { id, origin, kind } => {
+                    format!("permission {id} {origin} {kind}")
+                }
+                Event::Fullscreen { on } => format!("fullscreen {on}"),
             };
             assert!(!back.is_empty(), "{json}");
         }

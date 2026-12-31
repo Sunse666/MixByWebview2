@@ -206,8 +206,20 @@ pub fn forget(app: &AppHandle, key: Option<&str>) {
     ));
 }
 
+/// The id the next prompt will get. Taken first by a caller that has to name the prompt in
+/// the overlay before the prompt itself is recorded.
+pub fn next_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 pub fn open_prompt(app: &AppHandle, window: &str, key: &str, caller: &str) -> u64 {
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let id = next_id();
+    open_prompt_with_id(app, id, window, key, caller);
+    id
+}
+
+/// Records a pending prompt under an id the caller already used to open its overlay.
+pub fn open_prompt_with_id(app: &AppHandle, id: u64, window: &str, key: &str, caller: &str) {
     let state = app.state::<AppState>();
     let mut pending = state.permissions.pending.lock();
     pending.retain(|_, prompt| prompt.at.elapsed() < PROMPT_TTL);
@@ -221,7 +233,6 @@ pub fn open_prompt(app: &AppHandle, window: &str, key: &str, caller: &str) -> u6
             at: Instant::now(),
         },
     );
-    id
 }
 
 /// Records the answer; the page collects it on its next poll.
@@ -235,6 +246,13 @@ pub fn answer(app: &AppHandle, id: u64, allow: bool) -> bool {
         }
         None => false,
     }
+}
+
+/// The caller that asked prompt `id`, while the prompt is pending.
+pub fn caller_of(app: &AppHandle, id: u64) -> Option<String> {
+    let state = app.state::<AppState>();
+    let pending = state.permissions.pending.lock();
+    pending.get(&id).map(|prompt| prompt.caller.clone())
 }
 
 /// The answer, once; None means the user has not decided yet.

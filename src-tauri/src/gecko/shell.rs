@@ -59,6 +59,14 @@ pub const ASSETS: &[Asset] = &[
         content: include_str!("shell/content/MixPageInfoChild.sys.mjs"),
     },
     Asset {
+        path: "content/MixFullscreenParent.sys.mjs",
+        content: include_str!("shell/content/MixFullscreenParent.sys.mjs"),
+    },
+    Asset {
+        path: "content/MixFullscreenChild.sys.mjs",
+        content: include_str!("shell/content/MixFullscreenChild.sys.mjs"),
+    },
+    Asset {
         path: "chrome/browser/content/browser/ext-shell.json",
         content: include_str!("shell/chrome/browser/content/browser/ext-shell.json"),
     },
