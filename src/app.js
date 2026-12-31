@@ -5,7 +5,7 @@ import { applyStatic, setLanguage, t } from "./i18n.js";
 // What the address bar does with what was typed into it lives in `address.js`: the new tab
 // page asks the same question, and answering it differently is what made a search typed
 // there replace the tab with the "not a web address" page.
-import { APP_ORIGIN, commitPlan, isOpenableUrl } from "./address.js";
+import { APP_ORIGIN, commitPlan, isAppUrl, isOpenableUrl } from "./address.js";
 // What a key combination means is the backend's answer, from the settings: the strip only
 // has to know which keys are bound at all, and spell them the way the table does.
 import { boundCombos, comboOf } from "./shortcuts.js";
@@ -44,6 +44,9 @@ let urlEditActive = false;
 let lastBookmarks = [];
 const downloadPill = document.getElementById("download");
 let announcedDownload = 0;
+
+/// The tab that shows the Gecko view: what it holds is a runtime's window, not a webview.
+const isGecko = (id) => String(id || "").endsWith("-tab-gecko");
 
 /// The site a url belongs to, for the fallback letter an icon-less bookmark shows.
 ///
@@ -635,6 +638,7 @@ function fillTab(el, tab) {
   if (!tab.alive && settings.mark_suspended !== false) classes.push("suspended");
   if (tab.incognito) classes.push("incognito");
   if (tab.pinned) classes.push("pinned");
+  if (isGecko(tab.id)) classes.push("gecko");
   el.className = classes.join(" ");
   const group = groupOf(tab.id);
   el.style.setProperty("--group", group ? group.color || "#4c8dff" : "transparent");
@@ -651,7 +655,7 @@ function fillTab(el, tab) {
     label = document.createElement("span");
     label.className = "tab-title";
   }
-  const wanted = tab.title || t(tab.incognito ? "Incognito" : "New tab");
+  const wanted = tab.title || t(tab.incognito ? "Incognito" : isGecko(tab.id) ? "Gecko view" : "New tab");
   if (label.textContent !== wanted) label.textContent = wanted;
 
   // --- the close button --------------------------------------------------
@@ -729,7 +733,7 @@ function fillTab(el, tab) {
   }
   icon.className = wantedIconClass;
   if (hasIcon && icon.src !== tab.icon) icon.src = tab.icon;
-  if (!hasIcon) icon.textContent = "";
+  if (!hasIcon) icon.textContent = isGecko(tab.id) && !tab.loading ? "G" : "";
 
   // --- the pin -----------------------------------------------------------
   let pin = el.querySelector(".tab-pin");
@@ -1626,6 +1630,9 @@ function setTabs(payload) {
   document.body.classList.toggle("incognito", Boolean(active && active.incognito));
   syncAddressIcon(active);
   syncUrl();
+  // The Gecko view reports its page through the tab list rather than through `tab:loading`,
+  // and the progress bar has to follow whichever of the two says the selected tab is loading.
+  syncLoading();
 }
 
 const report = (message) => invoke("ui_log", { message }).catch(() => {});
@@ -1948,6 +1955,22 @@ async function boot() {
   if (reopen) {
     reopen.addEventListener("click", () => act("tab_reopen", {}));
   }
+  const geckoButton = document.getElementById("gecko-open");
+  if (geckoButton) {
+    // The view embeds a Windows program; everywhere else there is nothing to open, and a
+    // button that can only fail is worse than none.
+    const info = await invoke("app_info").catch(() => null);
+    geckoButton.hidden = !(info && info.os === "windows");
+    geckoButton.addEventListener("click", () => {
+      invoke("gecko_open").catch((error) => {
+        // What the backend says is the reason it could not start (no runtime, a runtime of
+        // the wrong kind, a profile in use); the reader needs the sentence, not a code.
+        const reason = (error && (error.message || error.code)) || String(error);
+        report("gecko open failed: " + reason);
+        showToast(`${t("The Gecko view could not start")}: ${reason}`);
+      });
+    });
+  }
   for (const handle of document.querySelectorAll("[data-resize]")) {
     handle.addEventListener("mousedown", (event) => {
       event.preventDefault();
@@ -2179,7 +2202,12 @@ async function boot() {
   // the other. The decision itself lives in `address.js`, which the overlay asks too when a
   // suggestion is clicked.
   const commitAddress = (text) => {
-    const plan = commitPlan(text, settings);
+    let plan = commitPlan(text, settings);
+    // The app's own pages are served to this browser's webviews and mean nothing to the
+    // runtime behind the Gecko view, so one typed there opens a tab of this browser instead.
+    if (isGecko(selected) && plan.command === "tab_navigate" && isAppUrl(plan.args.url)) {
+      plan = { command: "tab_new", args: { url: plan.args.url } };
+    }
     invoke(plan.command, plan.args).catch(flagBadUrl);
   };
 

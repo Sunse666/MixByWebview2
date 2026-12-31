@@ -9,6 +9,17 @@ pub use types::Status;
 
 const WHY: &str = "the Gecko view is available on Windows only";
 
+/// The id of the tab that shows the Gecko view in a window. Nothing opens it off Windows,
+/// so no tab ever carries it; the shape is the same there so callers need no `cfg`.
+pub fn tab_id(window: &str) -> String {
+    format!("{window}-tab-gecko")
+}
+
+/// Whether an id is the Gecko tab of some window.
+pub fn is_tab(id: &str) -> bool {
+    id.ends_with("-tab-gecko")
+}
+
 pub fn open(_app: &tauri::AppHandle, _label: &str, _home: Option<&str>) -> Result<(), String> {
     Err(WHY.to_string())
 }
@@ -16,10 +27,6 @@ pub fn open(_app: &tauri::AppHandle, _label: &str, _home: Option<&str>) -> Resul
 pub fn close() {}
 
 pub fn set_visible(_visible: bool) {}
-
-pub fn status() -> Status {
-    Status::default()
-}
 
 pub fn navigate(_url: &str) -> Result<(), String> {
     Err(WHY.to_string())

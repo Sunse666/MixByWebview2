@@ -11,6 +11,7 @@ const PREFERRED = [
   "New tab page",
   "Bookmarks",
   "Browsing",
+  "Gecko view",
   "Site permissions",
   "Tab settings",
   "Super drag",

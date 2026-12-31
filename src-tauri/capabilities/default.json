@@ -159,14 +159,6 @@
     "allow-download-clear",
     "allow-custom-css-open",
     "allow-open-dir",
-    "allow-gecko-status",
-    "allow-gecko-open",
-    "allow-gecko-close",
-    "allow-gecko-show",
-    "allow-gecko-navigate",
-    "allow-gecko-go-back",
-    "allow-gecko-go-forward",
-    "allow-gecko-reload",
-    "allow-gecko-stop"
+    "allow-gecko-open"
   ]
 }

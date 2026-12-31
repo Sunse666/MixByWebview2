@@ -171,12 +171,6 @@ pub fn send(command: Command) -> Result<(), String> {
     }
 }
 
-/// What the view is doing: empty when no host is running.
-pub fn status() -> Status {
-    let guard = CHANNEL.lock();
-    guard.as_ref().map(Channel::status).unwrap_or_default()
-}
-
 impl Channel {
     /// Opens a channel on a port the system picks.
     pub fn bind(sink: Sink, hold: Duration) -> Result<Self, String> {
@@ -234,6 +228,7 @@ impl Channel {
         self.shared.wake.notify_all();
     }
 
+    #[cfg(test)]
     pub fn status(&self) -> Status {
         self.shared.state.lock().status.clone()
     }

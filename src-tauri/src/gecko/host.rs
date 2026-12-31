@@ -11,6 +11,7 @@ use std::ffi::c_void;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -44,12 +45,16 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a host that is asked to quit gets before the job object ends it.
 const QUIT_GRACE: Duration = Duration::from_millis(1500);
 const POLL: Duration = Duration::from_millis(100);
+/// How often the host's job object is asked whether anything is still running in it.
+const WATCH_POLL: Duration = Duration::from_millis(250);
 
 /// A host that is running.
 struct Host {
     started: Started,
     /// Where the status goes when the host is gone.
     app: AppHandle,
+    /// Set once Mix has asked the host to quit.
+    closing: Arc<AtomicBool>,
 }
 
 /// The runtime process and the window it opened.
@@ -89,18 +94,21 @@ pub fn open(app: &AppHandle, label: &str, home: Option<&str>) -> Result<(), Stri
     let profile = super::profile_dir(&dirs);
     let parent = window_hwnd(app, label).ok_or_else(|| format!("window {label} has no handle"))?;
 
-    let started = start(app, &runtime, &app_dir, &profile, home)?;
+    let (started, closing) = start(app, &runtime, &app_dir, &profile, home)?;
     unsafe { embed(started.hwnd, parent) };
     let (hwnd, pid) = (started.hwnd.0 as isize, started.pid);
-    let alive = active_processes(started.job) > 0;
+    let job = started.job;
+    let alive = active_processes(job) > 0;
     *HOST.lock() = Some(Host {
         started,
         app: app.clone(),
+        closing,
     });
     if !alive {
         close();
         return Err("the host exited while Mix was embedding its window".to_string());
     }
+    watch(job);
     set_visible(true);
     let placed = relayout(app, label);
     crate::logging::info(&format!(
@@ -213,11 +221,12 @@ fn start(
     app_dir: &Path,
     profile: &Path,
     home: Option<&str>,
-) -> Result<Started, String> {
+) -> Result<(Started, Arc<AtomicBool>), String> {
     std::fs::create_dir_all(profile)
         .map_err(|err| format!("cannot create {}: {err}", profile.display()))?;
     let log = profile.join("host.log");
-    let (url, token) = bridge::start(sink(app))?;
+    let closing = Arc::new(AtomicBool::new(false));
+    let (url, token) = bridge::start(sink(app, &closing))?;
     let setup = Setup {
         app_dir,
         profile,
@@ -230,7 +239,7 @@ fn start(
     if started.is_err() {
         bridge::stop();
     }
-    started
+    started.map(|started| (started, closing))
 }
 
 /// Starts a runtime and waits for its window.
@@ -240,7 +249,7 @@ fn start(
 fn launch(runtime: &super::Runtime, setup: &Setup) -> Result<Started, String> {
     let title = window_title();
     let job = create_job()?;
-    let mut child = match spawn(runtime, setup, &title) {
+    let child = match spawn(runtime, setup, &title) {
         Ok(child) => child,
         Err(err) => {
             stop_job(job);
@@ -250,12 +259,12 @@ fn launch(runtime: &super::Runtime, setup: &Setup) -> Result<Started, String> {
     let assigned = unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())) };
     if let Err(err) = assigned {
         // Not in the job, so the job cannot end it.
+        let mut child = child;
         let _ = child.kill();
         let _ = child.wait();
         stop_job(job);
         return Err(format!("cannot put the runtime into the job object: {err}"));
     }
-    watch(child);
     match wait_for_window(job, &title, setup.log) {
         Ok((hwnd, pid)) => Ok(Started { job, hwnd, pid }),
         Err(err) => {
@@ -289,29 +298,51 @@ fn spawn(runtime: &super::Runtime, setup: &Setup, title: &str) -> Result<Child, 
         .map_err(|err| format!("cannot start {}: {err}", runtime.exe.display()))
 }
 
-/// Waits for the runtime to exit. A host that quits on its own (the channel broke, or the
+/// Waits for the host to end. A host that quits on its own (the channel broke, or the
 /// runtime was closed by hand) must not leave Mix with a window that is gone and a channel
 /// nobody answers.
-fn watch(mut child: Child) {
-    let pid = child.id();
+///
+/// The process Mix starts is not the one to wait on: the runtime hands over to a process of
+/// its own and the first one is gone before the window is even up. The job object holds every
+/// process of the host, so an empty job is what "the host is gone" really means. The handle
+/// is only read while the lock that owns it is held, so a retired host's thread never looks
+/// at a closed handle.
+fn watch(job: HANDLE) {
+    // Carried as the number it is, because a pointer to the void is not something a thread
+    // may be given; turned back into a handle only inside the lock that owns it.
+    let job = job.0 as isize;
     let spawned = std::thread::Builder::new()
         .name("gecko-watch".to_string())
-        .spawn(move || {
-            let _ = child.wait();
-            exited(pid);
+        .spawn(move || loop {
+            std::thread::sleep(WATCH_POLL);
+            let job = HANDLE(job as *mut c_void);
+            let guard = HOST.lock();
+            let Some(host) = guard.as_ref() else {
+                break;
+            };
+            if host.started.job != job {
+                break;
+            }
+            if active_processes(job) == 0 {
+                drop(guard);
+                exited();
+                break;
+            }
         });
     if spawned.is_err() {
         crate::logging::warn("gecko: cannot watch the runtime process");
     }
 }
 
-fn exited(pid: u32) {
-    let mut guard = HOST.lock();
-    if guard.as_ref().is_some_and(|host| host.started.pid == pid) {
-        let host = guard.take().expect("checked above");
-        drop(guard);
+fn exited() {
+    let host = HOST.lock().take();
+    if let Some(host) = host {
+        let app = host.app.clone();
+        let pid = host.started.pid;
         retire(host, false);
         crate::logging::warn(&format!("gecko: the host (pid {pid}) exited by itself"));
+        // The tab showed that window; with the host gone there is nothing behind it.
+        crate::ipc::close_tab(&app);
     }
 }
 
@@ -323,6 +354,7 @@ fn exited(pid: u32) {
 fn retire(host: Host, graceful: bool) {
     let job = host.started.job;
     if graceful {
+        host.closing.store(true, Ordering::Relaxed);
         let _ = bridge::send(bridge::Command::Quit);
         let deadline = Instant::now() + QUIT_GRACE;
         while active_processes(job) > 0 && Instant::now() < deadline {
@@ -335,12 +367,19 @@ fn retire(host: Host, graceful: bool) {
 }
 
 /// Where the host's events go: into Mix's log, and the status to the frontend.
-fn sink(app: &AppHandle) -> Sink {
+fn sink(app: &AppHandle, closing: &Arc<AtomicBool>) -> Sink {
     let app = app.clone();
+    let closing = Arc::clone(closing);
     Arc::new(move |event: &Event, status: &Status| {
         match event {
             Event::Log { level, text } if level == "error" || level == "warn" => {
-                crate::logging::warn(&format!("gecko host: {text}"));
+                // A runtime on its way out complains about its own shutdown - an add-on
+                // database read after the add-ons are gone, telemetry that is already
+                // closed - and none of it can be acted on. The host's log file keeps every
+                // line; Mix's log keeps the ones that happened while it was still running.
+                if !closing.load(Ordering::Relaxed) {
+                    crate::logging::warn(&format!("gecko host: {text}"));
+                }
             }
             Event::ExtensionError { path, error } => {
                 crate::logging::warn(&format!("gecko host: cannot load {path}: {error}"));
@@ -358,6 +397,10 @@ fn sink(app: &AppHandle) -> Sink {
         );
         if visible {
             let _ = app.emit("gecko-state", status.clone());
+        }
+        if let Event::State { .. } = event {
+            // The strip shows the address and title of the page that is really on screen.
+            crate::ipc::apply_status(&app, status);
         }
     })
 }

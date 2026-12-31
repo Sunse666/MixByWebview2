@@ -870,10 +870,15 @@ fn write_session(app: &AppHandle, closed_at: u64) {
         Vec<crate::session::SessionGroup>,
     )> = Vec::new();
     for (label, core) in state.cores.read().iter() {
-        let tabs: Vec<crate::session::SessionTab> = core
+        // The Gecko view is not restored: it is a runtime that has to be started again, and
+        // a session that asked for it would open the browser on a tab nothing can fill.
+        let kept: Vec<&Tab> = core
             .tabs
             .iter()
-            .filter(|tab| !tab.incognito)
+            .filter(|tab| !tab.incognito && !crate::gecko::is_tab(&tab.id))
+            .collect();
+        let tabs: Vec<crate::session::SessionTab> = kept
+            .iter()
             .map(|tab| crate::session::SessionTab::Full {
                 url: tab.url.clone(),
                 scroll: tab.scroll,
@@ -883,12 +888,12 @@ fn write_session(app: &AppHandle, closed_at: u64) {
         if tabs.is_empty() {
             continue;
         }
+        // An index into what is saved, which is what is restored.
         let selected = core
             .selected
             .as_ref()
-            .and_then(|id| core.tabs.iter().position(|tab| &tab.id == id))
+            .and_then(|id| kept.iter().position(|tab| &tab.id == id))
             .unwrap_or(0);
-        let kept: Vec<&Tab> = core.tabs.iter().filter(|tab| !tab.incognito).collect();
         let groups: Vec<crate::session::SessionGroup> = core
             .groups
             .iter()

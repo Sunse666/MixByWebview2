@@ -206,6 +206,31 @@ button {
 
 .icon:hover { opacity: 1; background: var(--border); }
 
+/* The Gecko view's button carries an svg, so it centres it the way the navigation buttons
+   do; `display: grid` would otherwise beat the `hidden` attribute the script sets. */
+#gecko-open { display: grid; place-items: center; }
+#gecko-open[hidden] { display: none; }
+
+#gecko-open svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* A tab with no favicon of its own: the Gecko view is marked by a letter, because what it
+   shows is another browser's window and not a page of this one. */
+.tab.gecko .tab-icon {
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
 .win-buttons { display: flex; align-items: center; gap: 2px; }
 
 .win {

@@ -187,15 +187,7 @@ fn main() {
         "download_clear",
         "custom_css_open",
         "open_dir",
-        "gecko_status",
         "gecko_open",
-        "gecko_close",
-        "gecko_show",
-        "gecko_navigate",
-        "gecko_go_back",
-        "gecko_go_forward",
-        "gecko_reload",
-        "gecko_stop",
     ];
 
     tauri_build::try_build(

@@ -297,7 +297,7 @@ fn main() {
                 } else {
                     Some(url.as_str())
                 };
-                if let Err(err) = crate::gecko::open(app.handle(), window::PRIMARY, home) {
+                if let Err(err) = crate::ipc::open_view(app.handle(), window::PRIMARY, home) {
                     logging::warn(&format!("gecko: {err}"));
                 }
             }
@@ -455,15 +455,7 @@ fn main() {
             ipc::download_clear,
             ipc::custom_css_open,
             ipc::open_dir,
-            ipc::gecko_status,
             ipc::gecko_open,
-            ipc::gecko_close,
-            ipc::gecko_show,
-            ipc::gecko_navigate,
-            ipc::gecko_go_back,
-            ipc::gecko_go_forward,
-            ipc::gecko_reload,
-            ipc::gecko_stop,
         ])
         .build(tauri::generate_context!())
         .expect("mix failed to start")

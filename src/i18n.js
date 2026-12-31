@@ -536,6 +536,13 @@ const DICT = {
     "New script": "新建脚本",
     "Edit script": "编辑脚本",
     "Your code here": "在这里写代码",
+    "Gecko view": "Gecko 视图",
+    "The Gecko view could not start": "Gecko 视图无法启动",
+    "Firefox ESR folder": "Firefox ESR 目录",
+    "Where the runtime the Gecko view embeds is installed; empty looks next to Mix and in MIX_GECKO_RUNTIME":
+      "Gecko 视图嵌入的运行时所在目录；留空时在 Mix 旁边和 MIX_GECKO_RUNTIME 里找",
+    "Runs pages in an official Firefox ESR build, so extensions WebView2 cannot load can run. Windows only.":
+      "用官方 Firefox ESR 构建运行网页，可运行 WebView2 加载不了的扩展。仅 Windows 可用。",
   },
 };
 

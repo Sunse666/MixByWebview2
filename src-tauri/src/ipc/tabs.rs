@@ -42,6 +42,10 @@ fn spawn_tab(
 /// into it updated the strip and went nowhere. Returns whether the tab has a webview
 /// afterwards.
 pub(crate) fn ensure_live(app: &AppHandle, label: &str, id: &str) -> bool {
+    // The Gecko tab never had a webview: what it shows is a runtime of its own.
+    if crate::gecko::is_tab(id) {
+        return false;
+    }
     if app.get_webview(id).is_some() {
         return true;
     }
@@ -336,6 +340,10 @@ pub async fn tab_close(
             return Ok(());
         }
     }
+    if crate::gecko::is_tab(&id) {
+        // What this tab shows is a runtime of its own, and closing the tab ends it.
+        crate::gecko::close();
+    }
     if let Some(webview) = app.get_webview(&id) {
         let _ = webview.close();
     }
@@ -374,7 +382,9 @@ pub async fn tab_close(
         let mut core = state.write_core(window.label());
         if let Some(index) = core.tabs.iter().position(|tab| tab.id == id) {
             let closed = core.tabs[index].clone();
-            if !closed.incognito {
+            // The Gecko view is not a page of this browser: its address belongs to another
+            // runtime's history, and reopening it here would open it in a webview.
+            if !closed.incognito && !crate::gecko::is_tab(&closed.id) {
                 let mut history = state.windows.closed_tabs.write();
                 let list = history.entry(window.label().to_string()).or_default();
                 list.push((closed.url, closed.title));
@@ -701,6 +711,10 @@ pub async fn tab_navigate(
     state: State<'_, AppState>,
     url: String,
 ) -> Result<(), AppError> {
+    let selected = selected_label(&state, &window);
+    if crate::gecko::is_tab(&selected) {
+        return crate::ipc::gecko::navigate(&app, &state, &selected, &url);
+    }
     // A new attempt clears what the last failure recorded, and it has to happen before the
     // reachability probe because that probe is where the error page is shown from.
     //
@@ -777,6 +791,9 @@ pub async fn tab_nav(
 
 /// History navigation for one tab.
 pub(crate) fn nav_tab(app: &AppHandle, id: &str, action: &str) -> Result<(), AppError> {
+    if crate::gecko::is_tab(id) {
+        return crate::ipc::gecko::nav(action);
+    }
     let Some(webview) = app.get_webview(id) else {
         return Ok(());
     };
@@ -1344,13 +1361,16 @@ pub async fn tab_focus_any(
 
 /// Only the selected tab is visible; the rest keep running underneath.
 pub(crate) fn sync_visibility(app: &AppHandle, label: &str) {
-    let pairs: Vec<(String, Option<String>)> = {
+    let (pairs, gecko_on): (Vec<(String, Option<String>)>, bool) = {
         let state = app.state::<AppState>();
         let core = state.read_core(label);
-        core.tabs
+        let pairs = core
+            .tabs
             .iter()
             .map(|tab| (tab.id.clone(), core.selected.clone()))
-            .collect()
+            .collect();
+        let gecko_on = core.selected.as_deref().is_some_and(crate::gecko::is_tab);
+        (pairs, gecko_on)
     };
     let freeze_background = app
         .try_state::<AppState>()
@@ -1376,6 +1396,9 @@ pub(crate) fn sync_visibility(app: &AppHandle, label: &str) {
             }
         }
     }
+    // The Gecko view is a window of its own: it is on screen exactly when its tab is the
+    // selected one, and a host that is not running is nothing to show.
+    crate::gecko::set_visible(gecko_on);
     // Which tab is on screen has just been settled, so a fullscreen mark that belongs to
     // another tab has to go with it.
     crate::window::reconcile_page_fullscreen(app, label);
@@ -1423,6 +1446,10 @@ pub(crate) fn enforce_live_limit(app: &AppHandle, label: &str) {
                 return;
             }
             core.suspension_candidates(core.selected.as_deref(), |tab| {
+                // The Gecko tab has no webview to drop; its runtime is the content.
+                if crate::gecko::is_tab(&tab.id) {
+                    return false;
+                }
                 if keep_alive.is_empty() {
                     return true;
                 }

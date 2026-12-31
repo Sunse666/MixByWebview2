@@ -14,9 +14,21 @@ mod omni;
 mod shell;
 mod types;
 
-pub use bridge::status;
 pub use host::{close, open, place, set_visible};
 pub use types::{Extension, Status};
+
+/// The id of the tab that shows the Gecko view in a window.
+///
+/// It is a tab like any other except that it has no webview behind it. The id has the shape
+/// of a tab label, so everything that finds a tab's window from its id keeps working.
+pub fn tab_id(window: &str) -> String {
+    format!("{window}-tab-gecko")
+}
+
+/// Whether an id is the Gecko tab of some window.
+pub fn is_tab(id: &str) -> bool {
+    id.ends_with("-tab-gecko")
+}
 
 /// Asks the page of the running host to load an address.
 pub fn navigate(url: &str) -> Result<(), String> {

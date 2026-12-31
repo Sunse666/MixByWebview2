@@ -7,6 +7,7 @@ import { buildClearData } from "./settings/sections/clear-data.js";
 import { buildStartup } from "./settings/sections/startup.js";
 import { buildBookmarks } from "./settings/sections/bookmarks.js";
 import { buildBrowsing } from "./settings/sections/browsing.js";
+import { buildGecko } from "./settings/sections/gecko.js";
 import { buildSearch } from "./settings/sections/search.js";
 import { buildLanguage } from "./settings/sections/language.js";
 import { buildAppearance } from "./settings/sections/appearance.js";
@@ -63,7 +64,10 @@ async function boot() {
   addNavItem(nav, "⚙", "Settings", true, null);
 
   const ctx = { settings, invoke };
+  const info = (await invoke("app_info").catch(() => null)) || {};
   for (const build of SECTIONS) {
+    // The Gecko view embeds a Windows program; there is nothing to configure elsewhere.
+    if (build === buildGecko && info.os !== "windows") continue;
     main.append(...build(ctx));
   }
 }

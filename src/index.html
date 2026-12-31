@@ -13,6 +13,11 @@
       <button class="icon" id="tab-new" title="New tab" data-i18n-title="New tab">+</button>
       <!-- Every open tab as one list, which is what a strip too narrow to read needs. -->
       <button class="icon" id="tab-list" title="All tabs" data-i18n-title="All tabs">≣</button>
+    <!-- The Gecko view: a tab whose pages run in a Firefox ESR runtime. Only Windows has a
+         runtime to embed, so the script shows the button there and leaves it hidden here. -->
+    <button class="icon" id="gecko-open" title="Gecko view" data-i18n-title="Gecko view" hidden>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="M3.5 10h13M10 3.5c2.4 2 2.4 11 0 13M10 3.5c-2.4 2-2.4 11 0 13"/></svg>
+    </button>
     </div>
     <div class="win-buttons">
       <button class="win" data-window="min" title="Minimize" data-i18n-title="Minimize">-</button>

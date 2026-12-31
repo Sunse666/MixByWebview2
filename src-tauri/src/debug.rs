@@ -26,6 +26,7 @@ pub fn install(app: &mut tauri::App) {
     frame_test(app.handle());
     retry_credentials_test(app.handle());
     quit_test(app.handle());
+    chrome_script(app.handle());
     if armed() {
         if let Ok(kind) = std::env::var("MIX_OPEN_ON_START") {
             let handle = app.handle().clone();
@@ -624,6 +625,36 @@ fn quit_test(app: &tauri::AppHandle) {
         }
         crate::logging::info("quit test: exiting through the app's own exit path");
         handle.exit(0);
+    });
+}
+
+/// Debug hook: runs a script in the chrome page once the window is up.
+///
+/// `MIX_CHROME_SCRIPT` names the file the script is read from. The strip is a page like any
+/// other, and a click on it is the one thing this machine cannot do from outside; the script
+/// makes the same calls the page's own handlers make, and reports through `ui_log`, which is
+/// what the page does with anything else worth knowing.
+fn chrome_script(app: &tauri::AppHandle) {
+    let Ok(path) = std::env::var("MIX_CHROME_SCRIPT") else {
+        return;
+    };
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        let script = match std::fs::read_to_string(&path) {
+            Ok(script) => script,
+            Err(err) => {
+                crate::logging::warn(&format!("debug chrome script {path}: {err}"));
+                return;
+            }
+        };
+        let Some(webview) = handle.get_webview(&format!("{PRIMARY}-chrome")) else {
+            crate::logging::warn("debug chrome script: the chrome page is not there");
+            return;
+        };
+        if let Err(err) = webview.eval(script) {
+            crate::logging::warn(&format!("debug chrome script failed: {err}"));
+        }
     });
 }
 
