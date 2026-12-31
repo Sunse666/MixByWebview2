@@ -867,6 +867,13 @@ pub fn relayout(app: &AppHandle, label: &str) -> Result<(), tauri::Error> {
 
     crate::sidebar::apply(app, label, &plan, width, chrome_h, tab_height)?;
 
+    // The Gecko view is a child window of this one, placed with physical pixels.
+    #[cfg(windows)]
+    {
+        let scale = win.scale_factor().unwrap_or(1.0);
+        crate::gecko::place((page_x, chrome_h, page_w, tab_height), scale);
+    }
+
     Ok(())
 }
 

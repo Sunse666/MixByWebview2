@@ -7,8 +7,11 @@
 //! omni.ja of the same build. [`prepare`] writes both into `<UserData>/gecko/app`, which is
 //! the directory `-app` is then pointed at.
 
+mod host;
 mod omni;
 mod shell;
+
+pub use host::{close, open, place};
 
 use std::path::{Path, PathBuf};
 

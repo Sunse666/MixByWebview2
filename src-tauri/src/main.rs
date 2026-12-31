@@ -284,6 +284,18 @@ fn main() {
                 scripts,
             ));
             window::bootstrap(app)?;
+            // Developer switch: open the Gecko view on this address at startup.
+            #[cfg(windows)]
+            if let Ok(url) = std::env::var("MIX_GECKO_OPEN") {
+                let home = if url.is_empty() {
+                    None
+                } else {
+                    Some(url.as_str())
+                };
+                if let Err(err) = crate::gecko::open(app.handle(), window::PRIMARY, home) {
+                    logging::warn(&format!("gecko: {err}"));
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -445,6 +457,8 @@ fn main() {
             // The last state of this process is written on the way out, with a
             // timestamp, so the next launch restores the window closed last.
             if let tauri::RunEvent::Exit = event {
+                #[cfg(windows)]
+                crate::gecko::close();
                 ipc::finalize_session(app);
             }
         });

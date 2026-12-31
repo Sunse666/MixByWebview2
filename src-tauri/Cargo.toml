@@ -55,6 +55,11 @@ windows = { version = "0.62", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
+    # The Gecko host runs its runtime in a job object, so that no process of it outlives
+    # Mix, and asks the system where a child window ended up.
+    "Win32_System_JobObjects",
+    "Win32_Security",
+    "Win32_Graphics_Gdi",
     # The font list: DirectWrite is the only way to ask Windows for the family names a
     # page can actually use. The registry lists every style as its own entry ("Arial Bold
     # Italic"), and a css font-family cannot name those.
