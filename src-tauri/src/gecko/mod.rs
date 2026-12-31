@@ -1,0 +1,380 @@
+//! The Gecko host: a Firefox ESR runtime that Mix starts with `-app` and embeds as a child
+//! window, so that pages can run the extensions WebView2 cannot load.
+//!
+//! An official Firefox build registers its default command-line handler from its own app
+//! omni.ja. An app started with `-app` supplies that module itself - the files under
+//! `shell/` - and the desktop extension glue the toolkit does not carry comes from the
+//! omni.ja of the same build. [`prepare`] writes both into `<UserData>/gecko/app`, which is
+//! the directory `-app` is then pointed at.
+
+mod omni;
+mod shell;
+
+use std::path::{Path, PathBuf};
+
+use crate::paths::AppDirs;
+use crate::state::Settings;
+
+/// The files of the runtime's app omni.ja that the host's chrome.manifest registers.
+///
+/// They have to come from the build the runtime binary belongs to: the extension host loads
+/// them into its own module graph and reads the schema of the tabs API from them.
+pub const RUNTIME_FILES: &[&str] = &[
+    "chrome/browser/content/browser/parent/ext-browser.js",
+    "chrome/browser/content/browser/parent/ext-tabs.js",
+    "chrome/browser/content/browser/parent/ext-windows.js",
+    "chrome/browser/content/browser/child/ext-tabs.js",
+    "chrome/browser/content/browser/schemas/tabs.json",
+    "chrome/browser/content/browser/schemas/windows.json",
+];
+
+/// A Firefox ESR build Mix can start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Runtime {
+    /// The directory that holds `firefox.exe`.
+    pub root: PathBuf,
+    pub exe: PathBuf,
+    /// The runtime's app omni.ja.
+    pub omni: PathBuf,
+    /// The version the runtime's own `application.ini` reports; empty when it has none.
+    pub version: String,
+}
+
+impl Runtime {
+    /// Checks that a directory holds a runtime and reads what the host needs to know about it.
+    pub fn probe(root: &Path) -> Result<Self, String> {
+        if !root.is_dir() {
+            return Err(format!("{} is not a directory", root.display()));
+        }
+        let exe = root.join("firefox.exe");
+        if !exe.is_file() {
+            return Err(format!("{} has no firefox.exe", root.display()));
+        }
+        let omni = root.join("browser").join("omni.ja");
+        if !omni.is_file() {
+            return Err(format!("{} has no browser/omni.ja", root.display()));
+        }
+        Ok(Self {
+            root: root.to_path_buf(),
+            exe,
+            omni,
+            version: read_version(root),
+        })
+    }
+}
+
+/// Finds the runtime: the configured directory, else `MIX_GECKO_RUNTIME`, else `gecko` next
+/// to the executable, which is where the portable package expects it.
+pub fn locate(configured: &str) -> Result<Runtime, String> {
+    let configured = configured.trim();
+    if !configured.is_empty() {
+        return Runtime::probe(&runtime_root(Path::new(configured)));
+    }
+    if let Some(value) = std::env::var_os("MIX_GECKO_RUNTIME") {
+        if !value.is_empty() {
+            return Runtime::probe(&runtime_root(Path::new(&value)));
+        }
+    }
+    let default = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("gecko")))
+        .ok_or_else(|| "the executable has no directory".to_string())?;
+    Runtime::probe(&default)
+}
+
+/// A configured path may name the directory or the `firefox.exe` inside it.
+fn runtime_root(configured: &Path) -> PathBuf {
+    let names_the_exe = configured
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("firefox.exe"));
+    if names_the_exe {
+        configured.parent().unwrap_or(configured).to_path_buf()
+    } else {
+        configured.to_path_buf()
+    }
+}
+
+/// The `Version` of the runtime's own `application.ini`, which needs no ini parser.
+fn read_version(root: &Path) -> String {
+    let Ok(text) = std::fs::read_to_string(root.join("application.ini")) else {
+        return String::new();
+    };
+    let mut in_app = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_app = line.eq_ignore_ascii_case("[App]");
+        } else if in_app {
+            if let Some(value) = line.strip_prefix("Version=") {
+                return value.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// The profile the host runs with.
+pub fn profile_dir(dirs: &AppDirs) -> PathBuf {
+    dirs.user_data.join("gecko").join("profile")
+}
+
+/// The directory `-app` is pointed at.
+///
+/// It sits under the profile's `chrome` directory because that is one of the few places a
+/// content process may read from. The Windows content sandbox
+/// (`SetSecurityLevelForContentProcess` in security/sandbox/win) allows the installation
+/// directory, `<profile>\chrome` and `<profile>\extensions`, and nothing else below the
+/// user's profile. An app directory anywhere else there loads in the parent and is
+/// invisible to the content processes, which then lose every module they load from
+/// `chrome://browser/content/child/` - the tabs API among them.
+pub fn app_dir(dirs: &AppDirs) -> PathBuf {
+    profile_dir(dirs).join("chrome").join("mix-host")
+}
+
+/// Writes the host app directory for a runtime and returns its path.
+///
+/// The directory is written again only when the runtime or this build changed (the stamp),
+/// so an ordinary start does no more than read one small file.
+pub fn prepare(dirs: &AppDirs, runtime: &Runtime) -> Result<PathBuf, String> {
+    let app = app_dir(dirs);
+    let stamp = stamp(runtime);
+    let current = std::fs::read_to_string(app.join("runtime.stamp")).unwrap_or_default();
+    let complete = RUNTIME_FILES.iter().all(|name| app.join(name).is_file());
+    if current == stamp && complete {
+        return Ok(app);
+    }
+
+    let jar = omni::Jar::open(&runtime.omni)?;
+    for asset in shell::ASSETS {
+        write(&app.join(asset.path), asset.content.as_bytes())?;
+    }
+    write(
+        &app.join("application.ini"),
+        shell::application_ini().as_bytes(),
+    )?;
+    for name in RUNTIME_FILES {
+        write(&app.join(name), jar.read(name)?)?;
+    }
+    write(&app.join("runtime.stamp"), stamp.as_bytes())?;
+    Ok(app)
+}
+
+fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
+    }
+    std::fs::write(path, bytes).map_err(|err| format!("cannot write {}: {err}", path.display()))
+}
+
+/// What makes a prepared directory stale: the runtime, the file the glue comes from and
+/// this build, because the shell files are compiled into it.
+fn stamp(runtime: &Runtime) -> String {
+    let meta = std::fs::metadata(&runtime.omni).ok();
+    let len = meta.as_ref().map(|meta| meta.len()).unwrap_or(0);
+    let modified = meta
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| since.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "{}\n{len}\n{modified}\n{}\n{}",
+        runtime.exe.display(),
+        env!("CARGO_PKG_VERSION"),
+        env!("MIX_GIT")
+    )
+}
+
+/// Called once at startup: prepares the host app when a runtime is there, and says in the log
+/// what it found either way.
+pub fn prepare_startup(dirs: &AppDirs, settings: &Settings) {
+    match locate(&settings.gecko_runtime) {
+        Ok(runtime) => match prepare(dirs, &runtime) {
+            Ok(app) => crate::logging::info(&format!(
+                "gecko: host app ready in {} (Firefox {})",
+                app.display(),
+                runtime.version
+            )),
+            Err(err) => crate::logging::warn(&format!("gecko: cannot prepare the host app: {err}")),
+        },
+        Err(err) => crate::logging::info(&format!("gecko: no runtime ({err})")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mix-gecko-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A jar in the optimized layout holding one stored entry per file, whose content is
+    /// the name of the file with `suffix` behind it.
+    fn fake_jar(files: &[&str], suffix: &str) -> Vec<u8> {
+        let contents = files
+            .iter()
+            .map(|file| format!("// {file}{suffix}\n"))
+            .collect::<Vec<_>>();
+        let entries = files
+            .iter()
+            .zip(&contents)
+            .map(|(file, content)| omni::Entry::Stored(file, content.as_bytes()))
+            .collect::<Vec<_>>();
+        omni::build_jar(&entries)
+    }
+
+    fn write_runtime(root: &Path, files: &[&str]) {
+        std::fs::write(root.join("firefox.exe"), b"not a browser").unwrap();
+        std::fs::write(
+            root.join("application.ini"),
+            "[App]\nVendor=Mozilla\nVersion=153.9.0\n\n[Gecko]\nMinVersion=128.0\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("browser")).unwrap();
+        std::fs::write(root.join("browser").join("omni.ja"), fake_jar(files, "")).unwrap();
+    }
+
+    /// A runtime whose omni.ja holds the six glue files, each with its own name as content.
+    fn fake_runtime(name: &str) -> (PathBuf, Runtime) {
+        let root = temp(name);
+        write_runtime(&root, RUNTIME_FILES);
+        let runtime = Runtime::probe(&root).unwrap();
+        (root, runtime)
+    }
+
+    #[test]
+    fn prepare_writes_the_shell_and_the_runtime_glue() {
+        let (root, runtime) = fake_runtime("prepare");
+        let dirs = AppDirs::for_test(root.join("data"));
+        let app = prepare(&dirs, &runtime).unwrap();
+        assert_eq!(app, app_dir(&dirs));
+        assert_eq!(
+            app,
+            dirs.user_data
+                .join("gecko")
+                .join("profile")
+                .join("chrome")
+                .join("mix-host")
+        );
+        for file in RUNTIME_FILES {
+            assert_eq!(
+                std::fs::read_to_string(app.join(file)).unwrap(),
+                format!("// {file}\n")
+            );
+        }
+        for asset in shell::ASSETS {
+            assert_eq!(
+                std::fs::read_to_string(app.join(asset.path)).unwrap(),
+                asset.content
+            );
+        }
+        let ini = std::fs::read_to_string(app.join("application.ini")).unwrap();
+        assert!(ini.contains(&format!("Version={}", env!("CARGO_PKG_VERSION"))));
+    }
+
+    #[test]
+    fn a_prepared_directory_is_kept_until_the_runtime_changes() {
+        let (root, runtime) = fake_runtime("stamp");
+        let dirs = AppDirs::for_test(root.join("data"));
+        let app = prepare(&dirs, &runtime).unwrap();
+        let marker = app.join(RUNTIME_FILES[0]);
+        std::fs::write(&marker, "// left alone\n").unwrap();
+        prepare(&dirs, &runtime).unwrap();
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "// left alone\n");
+
+        // Another build: the jar is bigger, so the stamp no longer matches.
+        let jar = fake_jar(RUNTIME_FILES, " of another build");
+        std::fs::write(root.join("browser").join("omni.ja"), jar).unwrap();
+        prepare(&dirs, &runtime).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap(),
+            format!("// {} of another build\n", RUNTIME_FILES[0])
+        );
+    }
+
+    #[test]
+    fn a_runtime_without_the_desktop_glue_is_refused() {
+        let root = temp("incomplete");
+        let without = RUNTIME_FILES
+            .iter()
+            .filter(|file| **file != "chrome/browser/content/browser/schemas/windows.json")
+            .copied()
+            .collect::<Vec<_>>();
+        write_runtime(&root, &without);
+        let runtime = Runtime::probe(&root).unwrap();
+        let err = prepare(&AppDirs::for_test(root.join("data")), &runtime).unwrap_err();
+        assert!(err.contains("schemas/windows.json"), "{err}");
+    }
+
+    #[test]
+    fn probe_reads_the_version_of_the_runtime() {
+        let (_, runtime) = fake_runtime("version");
+        assert_eq!(runtime.version, "153.9.0");
+        assert_eq!(runtime.exe, runtime.root.join("firefox.exe"));
+    }
+
+    #[test]
+    fn a_directory_without_the_binary_is_not_a_runtime() {
+        let root = temp("empty");
+        let err = Runtime::probe(&root).unwrap_err();
+        assert!(err.contains("firefox.exe"), "{err}");
+    }
+
+    #[test]
+    fn a_path_that_names_the_executable_stands_for_its_directory() {
+        let (root, _) = fake_runtime("exe-path");
+        assert_eq!(runtime_root(&root.join("FIREFOX.EXE")), root);
+        assert_eq!(runtime_root(&root), root);
+    }
+
+    /// Runs against a real runtime when `MIX_GECKO_RUNTIME` names one, and does nothing
+    /// otherwise: the synthetic jars above prove the reader, this proves the jars Firefox
+    /// ships are the ones it was written for.
+    #[test]
+    fn a_real_runtime_prepares_the_host_app() {
+        let Ok(configured) = std::env::var("MIX_GECKO_RUNTIME") else {
+            return;
+        };
+        let runtime = Runtime::probe(&runtime_root(Path::new(&configured))).unwrap();
+        let root = temp("real-runtime");
+        let dirs = AppDirs::for_test(root.join("data"));
+        let app = prepare(&dirs, &runtime).unwrap();
+        for name in RUNTIME_FILES {
+            let bytes = std::fs::read(app.join(name)).unwrap();
+            assert!(bytes.len() > 100, "{name} is {} bytes", bytes.len());
+        }
+        // The schemas are what the tabs and windows APIs are generated from: a list of
+        // namespaces, one of them the API's own.
+        for (name, key) in [
+            ("chrome/browser/content/browser/schemas/tabs.json", "tabs"),
+            (
+                "chrome/browser/content/browser/schemas/windows.json",
+                "windows",
+            ),
+        ] {
+            let schema: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(app.join(name)).unwrap()).unwrap();
+            let namespaces = schema
+                .as_array()
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|part| part["namespace"].as_str())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            assert!(namespaces.contains(&key), "{name} has no {key} namespace");
+        }
+        let glue =
+            std::fs::read_to_string(app.join("chrome/browser/content/browser/parent/ext-tabs.js"))
+                .unwrap();
+        assert!(
+            glue.contains("this.tabs = class") && glue.contains("getAPI(context)"),
+            "ext-tabs.js is not the tabs API"
+        );
+    }
+}

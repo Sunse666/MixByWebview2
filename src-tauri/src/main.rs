@@ -14,6 +14,8 @@ mod favicons;
 mod fetch;
 mod fonts;
 mod freeze;
+#[cfg(windows)]
+mod gecko;
 mod gesture;
 mod ipc;
 mod library;
@@ -272,6 +274,8 @@ fn main() {
             }
             let scripts = userscripts::scan(&dirs.scripts);
             crate::tabs::apply_settings(&dirs, &settings);
+            #[cfg(windows)]
+            crate::gecko::prepare_startup(&dirs, &settings);
             app.manage(ipc::AppState::new(
                 dirs.clone(),
                 settings,

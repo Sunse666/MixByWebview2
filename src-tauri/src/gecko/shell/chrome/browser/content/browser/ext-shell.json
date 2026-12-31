@@ -1,0 +1,15 @@
+{
+  "tabs": {
+    "url": "chrome://browser/content/parent/ext-tabs.js",
+    "schema": "chrome://browser/content/schemas/tabs.json",
+    "scopes": ["addon_parent"],
+    "events": ["update", "disable"],
+    "paths": [["tabs"]]
+  },
+  "windows": {
+    "url": "chrome://browser/content/parent/ext-windows.js",
+    "schema": "chrome://browser/content/schemas/windows.json",
+    "scopes": ["addon_parent"],
+    "paths": [["windows"]]
+  }
+}

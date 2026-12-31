@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<?xml-stylesheet href="chrome://global/skin"?>
+<window id="mix-gecko-host"
+        windowtype="navigator:browser"
+        title="Mix Gecko"
+        width="1100"
+        height="760"
+        style="background-color: #fff"
+        xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul">
+  <!-- The tabbrowser widget belongs to the Firefox front end and is not part of the
+       toolkit, so the host has one remote <browser> and gives the extension APIs a small
+       gBrowser stand-in in browser.js. The message manager group matters: the policy
+       service only injects content scripts into browsing contexts whose top is in the
+       "browsers" group. -->
+  <browser id="content" flex="1" remote="true" remoteType="extension" type="content"
+           messagemanagergroup="browsers"/>
+  <script src="chrome://app/content/browser.js"/>
+</window>

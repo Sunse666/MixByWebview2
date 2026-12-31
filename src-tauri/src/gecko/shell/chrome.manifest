@@ -1,0 +1,13 @@
+# Package of the host window.
+content app file:content/
+
+# Desktop extension glue extracted from the app omni.ja of the runtime build
+# (gecko::prepare in the Mix backend). The extension host needs the tab tracker of
+# ext-browser.js even for extensions that never call the tabs API.
+content browser file:chrome/browser/content/browser/
+category webextension-scripts c-browser chrome://browser/content/parent/ext-browser.js
+category webextension-modules shell chrome://browser/content/ext-shell.json
+
+# The child side of the tabs API (tabs.connect and tabs.sendMessage) lives in a browser
+# module as well and is registered for add-on contexts in the parent and in content.
+category webextension-scripts-addon browser chrome://browser/content/child/ext-shell.js

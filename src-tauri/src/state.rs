@@ -413,6 +413,10 @@ pub struct Settings {
     /// Schemes a page may hand to the system without being asked.
     #[serde(default = "default_external_schemes")]
     pub external_schemes: String,
+    /// Where the Firefox ESR runtime of the Gecko host lives; empty looks next to the
+    /// executable.
+    #[serde(default)]
+    pub gecko_runtime: String,
 }
 
 fn default_eye_color() -> String {
@@ -545,6 +549,7 @@ impl Default for Settings {
             eye_comfort: false,
             eye_comfort_color: default_eye_color(),
             external_schemes: default_external_schemes(),
+            gecko_runtime: String::new(),
         }
     }
 }
@@ -798,6 +803,9 @@ impl Settings {
         }
         self.max_live_tabs = self.max_live_tabs.clamp(1, 64);
         self.chrome_height = finite(self.chrome_height, 0.0).clamp(0.0, 400.0);
+        // A path pasted from the file manager's "copy as path" comes with quotes. Whether
+        // the directory still holds a runtime is for the host to report, not for here.
+        self.gecko_runtime = self.gecko_runtime.trim().trim_matches('"').to_string();
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
