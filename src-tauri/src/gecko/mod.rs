@@ -5,13 +5,55 @@
 //! omni.ja. An app started with `-app` supplies that module itself - the files under
 //! `shell/` - and the desktop extension glue the toolkit does not carry comes from the
 //! omni.ja of the same build. [`prepare`] writes both into `<UserData>/gecko/app`, which is
-//! the directory `-app` is then pointed at.
+//! the directory `-app` is then pointed at. [`host`] starts the runtime and embeds its
+//! window, and [`bridge`] is the channel Mix drives its page over.
 
+mod bridge;
 mod host;
 mod omni;
 mod shell;
+mod types;
 
-pub use host::{close, open, place};
+pub use bridge::status;
+pub use host::{close, open, place, set_visible};
+pub use types::{Extension, Status};
+
+/// Asks the page of the running host to load an address.
+pub fn navigate(url: &str) -> Result<(), String> {
+    bridge::send(bridge::Command::Navigate {
+        url: url.to_string(),
+    })
+}
+
+/// Asks the page to go back one step in its history.
+pub fn go_back() -> Result<(), String> {
+    bridge::send(bridge::Command::GoBack)
+}
+
+/// Asks the page to go forward one step in its history.
+pub fn go_forward() -> Result<(), String> {
+    bridge::send(bridge::Command::GoForward)
+}
+
+/// Asks the page to load again what it shows.
+pub fn reload() -> Result<(), String> {
+    bridge::send(bridge::Command::Reload)
+}
+
+/// Asks the page to stop loading.
+pub fn stop() -> Result<(), String> {
+    bridge::send(bridge::Command::Stop)
+}
+
+/// `count` random bytes as hex, for the values that have to be unguessable.
+fn random_hex(count: usize) -> String {
+    let mut bytes = vec![0u8; count];
+    getrandom::fill(&mut bytes).expect("the operating system must provide randomness");
+    bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
+}
 
 use std::path::{Path, PathBuf};
 

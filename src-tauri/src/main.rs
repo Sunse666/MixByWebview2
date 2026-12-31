@@ -16,6 +16,11 @@ mod fonts;
 mod freeze;
 #[cfg(windows)]
 mod gecko;
+// Everywhere else the Gecko view has no runtime to embed: the same module, with every
+// command saying so.
+#[cfg(not(windows))]
+#[path = "gecko/unsupported.rs"]
+mod gecko;
 mod gesture;
 mod ipc;
 mod library;
@@ -450,6 +455,15 @@ fn main() {
             ipc::download_clear,
             ipc::custom_css_open,
             ipc::open_dir,
+            ipc::gecko_status,
+            ipc::gecko_open,
+            ipc::gecko_close,
+            ipc::gecko_show,
+            ipc::gecko_navigate,
+            ipc::gecko_go_back,
+            ipc::gecko_go_forward,
+            ipc::gecko_reload,
+            ipc::gecko_stop,
         ])
         .build(tauri::generate_context!())
         .expect("mix failed to start")

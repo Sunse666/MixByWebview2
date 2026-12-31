@@ -11,11 +11,12 @@ use std::ffi::c_void;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{CloseHandle, FALSE, HANDLE, HWND, LPARAM, TRUE};
 use windows::Win32::System::JobObjects::{
@@ -35,12 +36,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_VISIBLE,
 };
 
+use super::bridge::{self, Event, Sink};
+use super::Status;
+
 /// How long the runtime gets to open its window.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a host that is asked to quit gets before the job object ends it.
+const QUIT_GRACE: Duration = Duration::from_millis(1500);
 const POLL: Duration = Duration::from_millis(100);
 
 /// A host that is running.
 struct Host {
+    started: Started,
+    /// Where the status goes when the host is gone.
+    app: AppHandle,
+}
+
+/// The runtime process and the window it opened.
+struct Started {
     job: HANDLE,
     hwnd: HWND,
     pid: u32,
@@ -48,7 +61,7 @@ struct Host {
 
 // A window handle may be used from any thread and the job handle belongs to this process;
 // both are only ever touched under the lock.
-unsafe impl Send for Host {}
+unsafe impl Send for Started {}
 
 static HOST: Mutex<Option<Host>> = Mutex::new(None);
 
@@ -57,6 +70,13 @@ static HOST: Mutex<Option<Host>> = Mutex::new(None);
 pub fn open(app: &AppHandle, label: &str, home: Option<&str>) -> Result<(), String> {
     if HOST.lock().is_some() {
         set_visible(true);
+        if let Some(home) = home {
+            // A host that is already running has a page of its own; the address it is asked
+            // to open now is what the view has to show.
+            let _ = bridge::send(bridge::Command::Navigate {
+                url: home.to_string(),
+            });
+        }
         return relayout(app, label);
     }
     let state = app
@@ -69,10 +89,18 @@ pub fn open(app: &AppHandle, label: &str, home: Option<&str>) -> Result<(), Stri
     let profile = super::profile_dir(&dirs);
     let parent = window_hwnd(app, label).ok_or_else(|| format!("window {label} has no handle"))?;
 
-    let host = start(&runtime, &app_dir, &profile, home)?;
-    unsafe { embed(host.hwnd, parent) };
-    let (hwnd, pid) = (host.hwnd.0 as isize, host.pid);
-    *HOST.lock() = Some(host);
+    let started = start(app, &runtime, &app_dir, &profile, home)?;
+    unsafe { embed(started.hwnd, parent) };
+    let (hwnd, pid) = (started.hwnd.0 as isize, started.pid);
+    let alive = active_processes(started.job) > 0;
+    *HOST.lock() = Some(Host {
+        started,
+        app: app.clone(),
+    });
+    if !alive {
+        close();
+        return Err("the host exited while Mix was embedding its window".to_string());
+    }
     set_visible(true);
     let placed = relayout(app, label);
     crate::logging::info(&format!(
@@ -85,7 +113,7 @@ pub fn open(app: &AppHandle, label: &str, home: Option<&str>) -> Result<(), Stri
 pub fn close() {
     let host = HOST.lock().take();
     if let Some(host) = host {
-        stop(host);
+        retire(host, true);
         crate::logging::info("gecko: host stopped");
     }
 }
@@ -97,11 +125,12 @@ pub fn set_visible(visible: bool) {
     let Some(host) = guard.as_ref() else {
         return;
     };
+    let hwnd = host.started.hwnd;
     unsafe {
-        let _ = ShowWindow(host.hwnd, if visible { SW_SHOW } else { SW_HIDE });
+        let _ = ShowWindow(hwnd, if visible { SW_SHOW } else { SW_HIDE });
         if visible {
             let _ = SetWindowPos(
-                host.hwnd,
+                hwnd,
                 Some(HWND_TOP),
                 0,
                 0,
@@ -121,7 +150,7 @@ pub fn place(rect: (f64, f64, f64, f64), scale: f64) {
         return;
     };
     let (x, y, width, height) = physical_rect(rect, scale);
-    unsafe { move_child(host.hwnd, (x, y, width, height)) };
+    unsafe { move_child(host.started.hwnd, (x, y, width, height)) };
 }
 
 fn relayout(app: &AppHandle, label: &str) -> Result<(), String> {
@@ -140,13 +169,7 @@ fn window_hwnd(app: &AppHandle, label: &str) -> Option<HWND> {
 /// The title the host window is found by. The token makes it unique to this run, so no other
 /// window can be taken for it.
 fn window_title() -> String {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).expect("the operating system must provide randomness");
-    let token = bytes
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    format!("mix-gecko-{token}")
+    format!("mix-gecko-{}", super::random_hex(16))
 }
 
 fn physical_rect(rect: (f64, f64, f64, f64), scale: f64) -> (i32, i32, i32, i32) {
@@ -168,82 +191,175 @@ fn child_style(style: u32) -> u32 {
     (style & !frame) | WS_CHILD.0 | WS_CLIPCHILDREN.0 | WS_CLIPSIBLINGS.0 | WS_VISIBLE.0
 }
 
-/// Starts a runtime on the prepared app directory and waits for its window.
-///
-/// The process tree is in a job object by the time this returns; the caller owns the job
-/// handle and has to close it to stop the host.
+/// What a host is started with besides the runtime itself.
+struct Setup<'a> {
+    /// The prepared app directory `-app` is pointed at.
+    app_dir: &'a Path,
+    profile: &'a Path,
+    /// The file the host writes its own log to.
+    log: &'a Path,
+    /// The address the page loads at startup.
+    home: Option<&'a str>,
+    /// The channel: where to reach Mix, and the token that opens it.
+    url: &'a str,
+    token: &'a str,
+}
+
+/// Opens the channel, starts a runtime on the prepared app directory and waits for its
+/// window. A runtime that does not come up takes the channel down with it.
 fn start(
+    app: &AppHandle,
     runtime: &super::Runtime,
     app_dir: &Path,
     profile: &Path,
     home: Option<&str>,
-) -> Result<Host, String> {
+) -> Result<Started, String> {
     std::fs::create_dir_all(profile)
         .map_err(|err| format!("cannot create {}: {err}", profile.display()))?;
     let log = profile.join("host.log");
+    let (url, token) = bridge::start(sink(app))?;
+    let setup = Setup {
+        app_dir,
+        profile,
+        log: &log,
+        home,
+        url: &url,
+        token: &token,
+    };
+    let started = launch(runtime, &setup);
+    if started.is_err() {
+        bridge::stop();
+    }
+    started
+}
+
+/// Starts a runtime and waits for its window.
+///
+/// The process tree is in a job object by the time this returns; the caller owns the job
+/// handle and has to close it to stop the host.
+fn launch(runtime: &super::Runtime, setup: &Setup) -> Result<Started, String> {
     let title = window_title();
     let job = create_job()?;
-    let child = match spawn(runtime, app_dir, profile, &title, &log, home) {
+    let mut child = match spawn(runtime, setup, &title) {
         Ok(child) => child,
         Err(err) => {
-            stop(Host {
-                job,
-                hwnd: HWND::default(),
-                pid: 0,
-            });
+            stop_job(job);
             return Err(err);
         }
     };
     let assigned = unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())) };
-    drop(child);
     if let Err(err) = assigned {
-        stop(Host {
-            job,
-            hwnd: HWND::default(),
-            pid: 0,
-        });
+        // Not in the job, so the job cannot end it.
+        let _ = child.kill();
+        let _ = child.wait();
+        stop_job(job);
         return Err(format!("cannot put the runtime into the job object: {err}"));
     }
-    match wait_for_window(job, &title, &log) {
-        Ok((hwnd, pid)) => Ok(Host { job, hwnd, pid }),
+    watch(child);
+    match wait_for_window(job, &title, setup.log) {
+        Ok((hwnd, pid)) => Ok(Started { job, hwnd, pid }),
         Err(err) => {
-            stop(Host {
-                job,
-                hwnd: HWND::default(),
-                pid: 0,
-            });
+            stop_job(job);
             Err(err)
         }
     }
 }
 
-fn spawn(
-    runtime: &super::Runtime,
-    app_dir: &Path,
-    profile: &Path,
-    title: &str,
-    log: &Path,
-    home: Option<&str>,
-) -> Result<Child, String> {
+fn spawn(runtime: &super::Runtime, setup: &Setup, title: &str) -> Result<Child, String> {
     let mut command = Command::new(&runtime.exe);
     command
         .arg("-app")
-        .arg(app_dir.join("application.ini"))
+        .arg(setup.app_dir.join("application.ini"))
         .arg("-no-remote")
         .arg("-profile")
-        .arg(profile)
+        .arg(setup.profile)
         .env("MIX_GECKO_WINDOW", title)
-        .env("MIX_GECKO_LOG", log)
+        .env("MIX_GECKO_LOG", setup.log)
+        .env("MIX_GECKO_URL", setup.url)
+        .env("MIX_GECKO_TOKEN", setup.token)
         .env("MIX_GECKO_EXTENSIONS", "[]")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if let Some(home) = home {
+    if let Some(home) = setup.home {
         command.env("MIX_GECKO_HOME", home);
     }
     command
         .spawn()
         .map_err(|err| format!("cannot start {}: {err}", runtime.exe.display()))
+}
+
+/// Waits for the runtime to exit. A host that quits on its own (the channel broke, or the
+/// runtime was closed by hand) must not leave Mix with a window that is gone and a channel
+/// nobody answers.
+fn watch(mut child: Child) {
+    let pid = child.id();
+    let spawned = std::thread::Builder::new()
+        .name("gecko-watch".to_string())
+        .spawn(move || {
+            let _ = child.wait();
+            exited(pid);
+        });
+    if spawned.is_err() {
+        crate::logging::warn("gecko: cannot watch the runtime process");
+    }
+}
+
+fn exited(pid: u32) {
+    let mut guard = HOST.lock();
+    if guard.as_ref().is_some_and(|host| host.started.pid == pid) {
+        let host = guard.take().expect("checked above");
+        drop(guard);
+        retire(host, false);
+        crate::logging::warn(&format!("gecko: the host (pid {pid}) exited by itself"));
+    }
+}
+
+/// Ends a host: its process tree, its channel, and the status the frontend sees.
+///
+/// A runtime that is killed never writes what the session changed (an extension's storage
+/// among it), so a host that is still there is asked to quit and given a moment before the
+/// job ends it. One that is gone already gets no moment: what is left of it cannot quit.
+fn retire(host: Host, graceful: bool) {
+    let job = host.started.job;
+    if graceful {
+        let _ = bridge::send(bridge::Command::Quit);
+        let deadline = Instant::now() + QUIT_GRACE;
+        while active_processes(job) > 0 && Instant::now() < deadline {
+            std::thread::sleep(POLL);
+        }
+    }
+    stop_job(job);
+    bridge::stop();
+    let _ = host.app.emit("gecko-state", Status::default());
+}
+
+/// Where the host's events go: into Mix's log, and the status to the frontend.
+fn sink(app: &AppHandle) -> Sink {
+    let app = app.clone();
+    Arc::new(move |event: &Event, status: &Status| {
+        match event {
+            Event::Log { level, text } if level == "error" || level == "warn" => {
+                crate::logging::warn(&format!("gecko host: {text}"));
+            }
+            Event::ExtensionError { path, error } => {
+                crate::logging::warn(&format!("gecko host: cannot load {path}: {error}"));
+            }
+            _ => {}
+        }
+        // What the page and the extensions are doing is what the frontend draws from; a
+        // line of the host's own log is not.
+        let visible = matches!(
+            event,
+            Event::Ready { .. }
+                | Event::State { .. }
+                | Event::Extensions { .. }
+                | Event::ExtensionError { .. }
+        );
+        if visible {
+            let _ = app.emit("gecko-state", status.clone());
+        }
+    })
 }
 
 /// A job object that kills everything in it when its last handle is closed, which is what
@@ -268,10 +384,10 @@ fn create_job() -> Result<HANDLE, String> {
     }
 }
 
-fn stop(host: Host) {
+fn stop_job(job: HANDLE) {
     unsafe {
-        let _ = TerminateJobObject(host.job, 1);
-        let _ = CloseHandle(host.job);
+        let _ = TerminateJobObject(job, 1);
+        let _ = CloseHandle(job);
     }
 }
 
@@ -491,10 +607,23 @@ mod tests {
         waited == WAIT_OBJECT_0
     }
 
+    /// Polls a condition for as long as a page load may take.
+    fn wait_until(ready: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            if ready() {
+                return true;
+            }
+            std::thread::sleep(POLL);
+        }
+        false
+    }
+
     /// Runs against a real runtime when `MIX_GECKO_RUNTIME` names one, and does nothing
-    /// otherwise: this is the whole path a user takes, start to embedded window.
+    /// otherwise: this is the whole path a user takes, from the channel to the embedded
+    /// window and to the page Mix asks for.
     #[test]
-    fn a_real_runtime_becomes_a_child_of_a_host_window() {
+    fn a_real_runtime_answers_on_the_channel_and_becomes_a_child_window() {
         let Ok(configured) = std::env::var("MIX_GECKO_RUNTIME") else {
             return;
         };
@@ -504,8 +633,30 @@ mod tests {
         let dirs = crate::paths::AppDirs::for_test(root.join("data"));
         let app_dir = prepare(&dirs, &runtime).unwrap();
         let profile = profile_dir(&dirs);
+        std::fs::create_dir_all(&profile).unwrap();
 
-        let host = start(&runtime, &app_dir, &profile, None).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink: Sink = {
+            let seen = Arc::clone(&seen);
+            Arc::new(move |event, _| {
+                if let Event::State { url, .. } = event {
+                    seen.lock().push(url.clone());
+                }
+            })
+        };
+        let channel = bridge::Channel::bind(sink, Duration::from_secs(20)).unwrap();
+        let first = "data:text/html,<body style='background:magenta'><h1>first</h1>";
+        let second = "data:text/html,<body style='background:lime'><h1>second</h1>";
+        let log = profile.join("host.log");
+        let setup = Setup {
+            app_dir: &app_dir,
+            profile: &profile,
+            log: &log,
+            home: Some(first),
+            url: &channel.url(),
+            token: channel.token(),
+        };
+        let started = launch(&runtime, &setup).unwrap();
         let parent = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -523,19 +674,38 @@ mod tests {
             )
         }
         .unwrap();
-        unsafe { embed(host.hwnd, parent) };
+        unsafe { embed(started.hwnd, parent) };
         for rect in [(0, 0, 400, 300), (37, 70, 882, 603), (0, 0, 1, 1)] {
-            unsafe { move_child(host.hwnd, rect) };
-            assert_eq!(unsafe { child_rect(host.hwnd, parent) }, rect);
+            unsafe { move_child(started.hwnd, rect) };
+            assert_eq!(unsafe { child_rect(started.hwnd, parent) }, rect);
         }
         unsafe {
-            assert_eq!(GetParent(host.hwnd).ok(), Some(parent));
-            let style = GetWindowLongPtrW(host.hwnd, GWL_STYLE) as u32;
+            assert_eq!(GetParent(started.hwnd).ok(), Some(parent));
+            let style = GetWindowLongPtrW(started.hwnd, GWL_STYLE) as u32;
             assert!(style & WS_CHILD.0 != 0 && style & WS_POPUP.0 == 0);
-            assert!(process_in_job(host.pid, host.job));
+            assert!(process_in_job(started.pid, started.job));
         }
-        let pid = host.pid;
-        stop(host);
+
+        // The host reports the page it was started on, then loads the one Mix asks for.
+        assert!(
+            wait_until(|| seen.lock().iter().any(|url| url == first)),
+            "the host never reported its first page: {:?}",
+            seen.lock()
+        );
+        assert!(channel.status().ready, "the host never said it was ready");
+        channel.send(bridge::Command::Navigate {
+            url: second.to_string(),
+        });
+        assert!(
+            wait_until(|| seen.lock().iter().any(|url| url == second)),
+            "the host did not load what it was asked for: {:?}",
+            seen.lock()
+        );
+        assert_eq!(channel.status().url, second);
+
+        let pid = started.pid;
+        stop_job(started.job);
+        channel.stop();
         assert!(unsafe { process_has_exited(pid) });
     }
 }

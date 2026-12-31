@@ -1,6 +1,7 @@
 //! Shared state for the ipc layer; the commands live in one module per area.
 
 mod chrome;
+mod gecko;
 mod keys;
 mod library;
 mod nav;
@@ -10,6 +11,7 @@ mod tools;
 mod translate;
 
 pub use chrome::*;
+pub use gecko::*;
 pub use keys::*;
 pub use library::*;
 pub use nav::*;

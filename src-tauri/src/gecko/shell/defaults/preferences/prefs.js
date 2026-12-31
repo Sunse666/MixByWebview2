@@ -32,3 +32,9 @@ pref("extensions.backgroundServiceWorker.enabled", true);
 // Let the host write to stdout when one is attached.
 pref("browser.dom.window.dump.enabled", true);
 pref("devtools.console.stdout.content", true);
+
+// The level of the Places logger, which Firefox defines in its own default preferences
+// (browser/omni.ja). The logger names this pref when it is created, and a console instance
+// throws when the pref it is given does not exist - an error in the host's log on every
+// start, and in Mix's log with it.
+pref("places.loglevel", "Error");

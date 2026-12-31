@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-gecko-go-forward"
+description = "Enables the gecko_go_forward command without any pre-configured scope."
+commands.allow = ["gecko_go_forward"]
+
+[[permission]]
+identifier = "deny-gecko-go-forward"
+description = "Denies the gecko_go_forward command without any pre-configured scope."
+commands.deny = ["gecko_go_forward"]

@@ -1,0 +1,34 @@
+//! What the Gecko view is and has, in the words the channel, the commands and the frontend
+//! share. This file is compiled on every platform; only Windows has a view to describe.
+
+use serde::{Deserialize, Serialize};
+
+/// An extension the host loaded for this session.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Extension {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// The directory it was loaded from.
+    pub path: String,
+    pub active: bool,
+}
+
+/// What the Gecko view is doing. Empty when no host is running.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    /// A host is starting or running.
+    pub running: bool,
+    /// The host has answered on the channel.
+    pub ready: bool,
+    /// The Firefox version the host runs.
+    pub runtime: String,
+    pub url: String,
+    pub title: String,
+    pub loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub extensions: Vec<Extension>,
+}
