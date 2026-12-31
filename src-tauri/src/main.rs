@@ -456,6 +456,9 @@ fn main() {
             ipc::custom_css_open,
             ipc::open_dir,
             ipc::gecko_open,
+            ipc::gecko_extension_list,
+            ipc::gecko_extension_add,
+            ipc::gecko_extension_remove,
         ])
         .build(tauri::generate_context!())
         .expect("mix failed to start")

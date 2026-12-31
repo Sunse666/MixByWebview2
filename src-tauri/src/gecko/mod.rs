@@ -14,8 +14,9 @@ mod omni;
 mod shell;
 mod types;
 
+pub use bridge::status;
 pub use host::{close, open, place, set_visible};
-pub use types::{Extension, Status};
+pub use types::{Extension, ExtensionFailure, Status};
 
 /// The id of the tab that shows the Gecko view in a window.
 ///
@@ -55,6 +56,14 @@ pub fn reload() -> Result<(), String> {
 /// Asks the page to stop loading.
 pub fn stop() -> Result<(), String> {
     bridge::send(bridge::Command::Stop)
+}
+
+/// Asks the running host to load an unpacked extension from a directory. It stays loaded for
+/// as long as the host does; what is remembered across sessions is the list, not the load.
+pub fn install_extension(path: &str) -> Result<(), String> {
+    bridge::send(bridge::Command::InstallExtension {
+        path: path.to_string(),
+    })
 }
 
 /// `count` random bytes as hex, for the values that have to be unguessable.

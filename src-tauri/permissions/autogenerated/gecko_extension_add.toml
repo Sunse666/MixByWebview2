@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-gecko-extension-add"
+description = "Enables the gecko_extension_add command without any pre-configured scope."
+commands.allow = ["gecko_extension_add"]
+
+[[permission]]
+identifier = "deny-gecko-extension-add"
+description = "Denies the gecko_extension_add command without any pre-configured scope."
+commands.deny = ["gecko_extension_add"]

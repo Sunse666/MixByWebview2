@@ -192,6 +192,220 @@ pub(crate) fn nav(action: &str) -> Result<(), AppError> {
     .map_err(gecko)
 }
 
+/// One unpacked extension the Gecko view is to load, and what became of it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct GeckoExtension {
+    path: String,
+    name: String,
+    version: String,
+    /// `loaded`, `inactive`, `failed`, `missing` or `pending`.
+    state: &'static str,
+    error: Option<String>,
+}
+
+/// Where the unpacked extensions are remembered: one directory each, so that they are there
+/// again when the view is opened the next time.
+fn extensions_file(dirs: &crate::paths::AppDirs) -> std::path::PathBuf {
+    dirs.user_data.join("gecko").join("extensions.json")
+}
+
+/// The directories the Gecko view loads its extensions from.
+///
+/// A file that cannot be read is an empty list: nothing is lost by starting without
+/// extensions, and the next write puts a whole list back.
+pub(crate) fn stored_extensions(dirs: &crate::paths::AppDirs) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(extensions_file(dirs)) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<String>>(&text)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|path| !path.trim().is_empty())
+        .collect()
+}
+
+fn store_extensions(dirs: &crate::paths::AppDirs, list: &[String]) -> Result<(), String> {
+    let file = extensions_file(dirs);
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
+    }
+    let text = serde_json::to_string_pretty(list).map_err(|err| err.to_string())?;
+    std::fs::write(&file, text).map_err(|err| format!("cannot write {}: {err}", file.display()))
+}
+
+/// The directory as the list and the host both name it: what the file system says it is,
+/// without the `\\?\` a canonical path carries on Windows - the runtime's `nsIFile` is given
+/// a plain path.
+fn plain_path(dir: &std::path::Path) -> Result<String, String> {
+    let full = std::fs::canonicalize(dir)
+        .map_err(|err| format!("{} cannot be read: {err}", dir.display()))?;
+    let text = full.to_string_lossy().into_owned();
+    Ok(match text.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_string(),
+    })
+}
+
+/// What a directory's `manifest.json` says about the extension in it.
+#[derive(Debug)]
+struct Manifest {
+    name: String,
+    version: String,
+}
+
+fn read_manifest(dir: &std::path::Path) -> Result<Manifest, String> {
+    let file = dir.join("manifest.json");
+    let text = std::fs::read_to_string(&file)
+        .map_err(|err| format!("{} cannot be read: {err}", file.display()))?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|err| format!("{} is not valid JSON: {err}", file.display()))?;
+    let name = value
+        .get("name")
+        .and_then(|name| name.as_str())
+        .filter(|name| !name.trim().is_empty())
+        .ok_or_else(|| format!("{} has no name", file.display()))?;
+    if value
+        .get("manifest_version")
+        .and_then(|it| it.as_u64())
+        .is_none()
+    {
+        return Err(format!("{} has no manifest_version", file.display()));
+    }
+    Ok(Manifest {
+        name: name.to_string(),
+        version: value
+            .get("version")
+            .and_then(|version| version.as_str())
+            .unwrap_or_default()
+            .to_string(),
+    })
+}
+
+/// The list with what the running host knows about each entry: the one that loaded it, the
+/// one that could not, or that it is waiting for the view to open.
+fn describe(list: &[String], status: &crate::gecko::Status) -> Vec<GeckoExtension> {
+    list.iter()
+        .map(|path| {
+            let manifest = read_manifest(std::path::Path::new(path));
+            let loaded = status.extensions.iter().find(|ext| &ext.path == path);
+            let failed = status
+                .extension_errors
+                .iter()
+                .find(|failure| &failure.path == path);
+            let (state, error) = match (failed, loaded, &manifest) {
+                (Some(failure), _, _) => ("failed", Some(failure.error.clone())),
+                (None, Some(ext), _) => (if ext.active { "loaded" } else { "inactive" }, None),
+                (None, None, Ok(_)) => ("pending", None),
+                (None, None, Err(err)) => ("missing", Some(err.clone())),
+            };
+            // What the host calls the extension is what the reader sees: a name in a manifest
+            // may be a placeholder that is only resolved once the extension is loaded.
+            let (name, version) = match (loaded, &manifest) {
+                (Some(ext), _) => (ext.name.clone(), ext.version.clone()),
+                (None, Ok(manifest)) => (manifest.name.clone(), manifest.version.clone()),
+                (None, Err(_)) => (
+                    std::path::Path::new(path)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.clone()),
+                    String::new(),
+                ),
+            };
+            GeckoExtension {
+                path: path.clone(),
+                name,
+                version,
+                state,
+                error,
+            }
+        })
+        .collect()
+}
+
+/// Tells the page that shows the list to paint it again.
+fn changed(webview: &tauri::Webview) {
+    let _ = webview
+        .app_handle()
+        .emit_to(webview.window().label(), "gecko:changed", ());
+}
+
+/// The unpacked extensions the Gecko view loads, and what became of each.
+#[tauri::command]
+pub async fn gecko_extension_list(
+    state: State<'_, AppState>,
+) -> Result<Vec<GeckoExtension>, AppError> {
+    Ok(describe(
+        &stored_extensions(&state.dirs),
+        &crate::gecko::status(),
+    ))
+}
+
+/// Remembers an unpacked extension for the Gecko view, and loads it at once when the view is
+/// open. Without a path the reader is asked for the folder; cancelling adds nothing.
+#[tauri::command]
+pub async fn gecko_extension_add(
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> Result<Option<GeckoExtension>, AppError> {
+    require_trusted(&webview)?;
+    let chosen = match path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        Some(path) => std::path::PathBuf::from(path),
+        None => {
+            let language = state.settings.read().language.clone();
+            let title = if language == "zh" {
+                "选择未打包的扩展目录"
+            } else {
+                "Choose the folder of an unpacked extension"
+            };
+            match rfd::FileDialog::new().set_title(title).pick_folder() {
+                Some(folder) => folder,
+                None => return Ok(None),
+            }
+        }
+    };
+    let path = plain_path(&chosen).map_err(gecko)?;
+    read_manifest(std::path::Path::new(&path)).map_err(gecko)?;
+    let mut list = stored_extensions(&state.dirs);
+    if !list.contains(&path) {
+        list.push(path.clone());
+        store_extensions(&state.dirs, &list).map_err(gecko)?;
+    }
+    // A view that is open loads it now; one that is not loads it when it starts.
+    if let Err(err) = crate::gecko::install_extension(&path) {
+        crate::logging::info(&format!("gecko: {path} waits for the next view ({err})"));
+    }
+    crate::logging::info(&format!("gecko: extension added {path}"));
+    let entry = describe(std::slice::from_ref(&path), &crate::gecko::status()).remove(0);
+    changed(&webview);
+    Ok(Some(entry))
+}
+
+/// Forgets an unpacked extension. A view that is open keeps it until it is opened again:
+/// the host loads extensions for its session and has no way to unload one.
+#[tauri::command]
+pub async fn gecko_extension_remove(
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Vec<GeckoExtension>, AppError> {
+    require_trusted(&webview)?;
+    let mut list = stored_extensions(&state.dirs);
+    let before = list.len();
+    list.retain(|one| one != &path);
+    if list.len() != before {
+        store_extensions(&state.dirs, &list).map_err(gecko)?;
+        crate::logging::info(&format!("gecko: extension removed {path}"));
+    }
+    changed(&webview);
+    Ok(describe(&list, &crate::gecko::status()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,5 +452,106 @@ mod tests {
         let err = nav("up").unwrap_err();
         assert_eq!(err.code, "bad_nav");
         assert_eq!(err.message, "up");
+    }
+
+    const MANIFEST: &str = r#"{"manifest_version":2,"name":"Probe","version":"1.2"}"#;
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("mix-gecko-ext-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn extension_dir(name: &str, manifest: &str) -> std::path::PathBuf {
+        let dir = temp(name);
+        std::fs::write(dir.join("manifest.json"), manifest).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_directory_is_an_extension_only_with_a_manifest_that_names_it() {
+        let bare = temp("bare");
+        assert!(read_manifest(&bare).unwrap_err().contains("manifest.json"));
+        let broken = extension_dir("broken", "{ not json");
+        assert!(read_manifest(&broken)
+            .unwrap_err()
+            .contains("not valid JSON"));
+        let nameless = extension_dir("nameless", r#"{"manifest_version":2,"version":"1"}"#);
+        assert!(read_manifest(&nameless).unwrap_err().contains("no name"));
+        let unversioned = extension_dir("unversioned", r#"{"name":"Probe"}"#);
+        assert!(read_manifest(&unversioned)
+            .unwrap_err()
+            .contains("manifest_version"));
+        let manifest = read_manifest(&extension_dir("good", MANIFEST)).unwrap();
+        assert_eq!(
+            (manifest.name.as_str(), manifest.version.as_str()),
+            ("Probe", "1.2")
+        );
+    }
+
+    #[test]
+    fn the_list_is_kept_and_names_plain_paths() {
+        let root = temp("list");
+        let dirs = crate::paths::AppDirs::for_test(root.join("data"));
+        assert!(stored_extensions(&dirs).is_empty());
+        let one = plain_path(&extension_dir("one", MANIFEST)).unwrap();
+        let two = plain_path(&extension_dir("two", MANIFEST)).unwrap();
+        assert!(!one.starts_with(r"\\?\"), "{one}");
+        store_extensions(&dirs, &[one.clone(), two.clone()]).unwrap();
+        assert_eq!(stored_extensions(&dirs), vec![one.clone(), two]);
+        store_extensions(&dirs, std::slice::from_ref(&one)).unwrap();
+        assert_eq!(stored_extensions(&dirs), vec![one]);
+    }
+
+    #[test]
+    fn what_became_of_each_extension_is_said() {
+        let dir = extension_dir("state", MANIFEST);
+        let path = plain_path(&dir).unwrap();
+        let list = vec![path.clone()];
+        let nothing = crate::gecko::Status::default();
+
+        let pending = &describe(&list, &nothing)[0];
+        assert_eq!((pending.state, pending.name.as_str()), ("pending", "Probe"));
+
+        let loaded = crate::gecko::Status {
+            extensions: vec![crate::gecko::Extension {
+                id: "probe@example.org".to_string(),
+                name: "Probe (localized)".to_string(),
+                version: "1.2".to_string(),
+                path: path.clone(),
+                active: true,
+            }],
+            ..Default::default()
+        };
+        let entry = &describe(&list, &loaded)[0];
+        assert_eq!(
+            (entry.state, entry.name.as_str()),
+            ("loaded", "Probe (localized)")
+        );
+        let inactive = crate::gecko::Status {
+            extensions: vec![crate::gecko::Extension {
+                active: false,
+                ..loaded.extensions[0].clone()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(describe(&list, &inactive)[0].state, "inactive");
+
+        let failed = crate::gecko::Status {
+            extension_errors: vec![crate::gecko::ExtensionFailure {
+                path: path.clone(),
+                error: "no such file".to_string(),
+            }],
+            ..Default::default()
+        };
+        let entry = &describe(&list, &failed)[0];
+        assert_eq!(
+            (entry.state, entry.error.as_deref()),
+            ("failed", Some("no such file"))
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(describe(&list, &nothing)[0].state, "missing");
     }
 }

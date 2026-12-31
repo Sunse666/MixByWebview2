@@ -188,6 +188,9 @@ fn main() {
         "custom_css_open",
         "open_dir",
         "gecko_open",
+        "gecko_extension_list",
+        "gecko_extension_add",
+        "gecko_extension_remove",
     ];
 
     tauri_build::try_build(

@@ -543,6 +543,17 @@ const DICT = {
       "Gecko 视图嵌入的运行时所在目录；留空时在 Mix 旁边和 MIX_GECKO_RUNTIME 里找",
     "Runs pages in an official Firefox ESR build, so extensions WebView2 cannot load can run. Windows only.":
       "用官方 Firefox ESR 构建运行网页，可运行 WebView2 加载不了的扩展。仅 Windows 可用。",
+    "Extensions for the Gecko view, which runs pages in a Firefox ESR runtime. They load when the view opens; one added while it is open loads at once.":
+      "Gecko 视图的扩展。Gecko 视图用 Firefox ESR 运行时打开网页；扩展在视图打开时加载，视图已打开时添加的会立即加载。",
+    "Add unpacked extension": "添加未打包的扩展",
+    "Loaded": "已加载",
+    "Loaded but not running": "已加载但未运行",
+    "Could not load": "无法加载",
+    "Folder not found": "目录不存在",
+    "Loads when the view opens": "视图打开时加载",
+    "No extensions for the Gecko view yet.": "Gecko 视图还没有扩展。",
+    "Removes it from the list; a view that is open keeps it until it is opened again":
+      "从列表中移除；已打开的视图会继续使用它，直到重新打开视图",
   },
 };
 

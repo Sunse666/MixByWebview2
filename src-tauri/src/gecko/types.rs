@@ -15,6 +15,15 @@ pub struct Extension {
     pub active: bool,
 }
 
+/// An extension the host was asked to load and could not.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExtensionFailure {
+    /// The directory it was to be loaded from.
+    pub path: String,
+    pub error: String,
+}
+
 /// What the Gecko view is doing. Empty when no host is running.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,4 +40,6 @@ pub struct Status {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub extensions: Vec<Extension>,
+    /// What the host could not load, by directory.
+    pub extension_errors: Vec<ExtensionFailure>,
 }

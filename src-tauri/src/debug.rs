@@ -27,6 +27,7 @@ pub fn install(app: &mut tauri::App) {
     retry_credentials_test(app.handle());
     quit_test(app.handle());
     chrome_script(app.handle());
+    extensions_script(app.handle());
     if armed() {
         if let Ok(kind) = std::env::var("MIX_OPEN_ON_START") {
             let handle = app.handle().clone();
@@ -654,6 +655,46 @@ fn chrome_script(app: &tauri::AppHandle) {
         };
         if let Err(err) = webview.eval(script) {
             crate::logging::warn(&format!("debug chrome script failed: {err}"));
+        }
+    });
+}
+
+/// Debug hook: runs a script in the extensions page once that page is open.
+///
+/// `MIX_EXTENSIONS_SCRIPT` names the file the script is read from. The page is a tab like any
+/// other, so it is not there until something opens it; the script waits for it.
+fn extensions_script(app: &tauri::AppHandle) {
+    let Ok(path) = std::env::var("MIX_EXTENSIONS_SCRIPT") else {
+        return;
+    };
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        let script = match std::fs::read_to_string(&path) {
+            Ok(script) => script,
+            Err(err) => {
+                crate::logging::warn(&format!("debug extensions script {path}: {err}"));
+                return;
+            }
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let found = handle.webviews().into_values().find(|webview| {
+                webview
+                    .url()
+                    .is_ok_and(|url| url.path().ends_with("/pages/extensions.html"))
+            });
+            if let Some(webview) = found {
+                if let Err(err) = webview.eval(script) {
+                    crate::logging::warn(&format!("debug extensions script failed: {err}"));
+                }
+                return;
+            }
+            if std::time::Instant::now() >= deadline {
+                crate::logging::warn("debug extensions script: the page never opened");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
         }
     });
 }

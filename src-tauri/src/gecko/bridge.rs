@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
-use super::{Extension, Status};
+use super::{Extension, ExtensionFailure, Status};
 
 /// How long a poll for commands is held. The host gives up on a poll after 30 s and counts
 /// it as a failure, so the answer has to come well before that.
@@ -35,11 +35,17 @@ const MAX_BODY: usize = 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Command {
-    Navigate { url: String },
+    Navigate {
+        url: String,
+    },
     GoBack,
     GoForward,
     Reload,
     Stop,
+    /// Load an unpacked extension from a directory, for this session of the host.
+    InstallExtension {
+        path: String,
+    },
     Quit,
 }
 
@@ -126,9 +132,24 @@ impl State {
                 status.can_go_back = *can_go_back;
                 status.can_go_forward = *can_go_forward;
             }
-            Event::Extensions { list } => status.extensions = list.clone(),
+            Event::Extensions { list } => {
+                status.extensions = list.clone();
+                // A directory that loaded is no longer one that failed.
+                status
+                    .extension_errors
+                    .retain(|failure| !list.iter().any(|ext| ext.path == failure.path));
+            }
             Event::Report { extensions, .. } => status.extensions = extensions.clone(),
-            Event::ExtensionError { .. } | Event::Log { .. } => {}
+            Event::ExtensionError { path, error } => {
+                status
+                    .extension_errors
+                    .retain(|failure| &failure.path != path);
+                status.extension_errors.push(ExtensionFailure {
+                    path: path.clone(),
+                    error: error.clone(),
+                });
+            }
+            Event::Log { .. } => {}
         }
     }
 }
@@ -169,6 +190,12 @@ pub fn send(command: Command) -> Result<(), String> {
         }
         None => Err("the Gecko view is not running".to_string()),
     }
+}
+
+/// What the view is doing: empty when no host is running.
+pub fn status() -> Status {
+    let guard = CHANNEL.lock();
+    guard.as_ref().map(Channel::status).unwrap_or_default()
 }
 
 impl Channel {
@@ -228,7 +255,6 @@ impl Channel {
         self.shared.wake.notify_all();
     }
 
-    #[cfg(test)]
     pub fn status(&self) -> Status {
         self.shared.state.lock().status.clone()
     }

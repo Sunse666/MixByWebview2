@@ -93,8 +93,12 @@ pub fn open(app: &AppHandle, label: &str, home: Option<&str>) -> Result<(), Stri
     let app_dir = super::prepare(&dirs, &runtime)?;
     let profile = super::profile_dir(&dirs);
     let parent = window_hwnd(app, label).ok_or_else(|| format!("window {label} has no handle"))?;
+    // The extensions the view is to load are the ones remembered from the last time. A
+    // directory that is gone is reported by the host, and the list says it failed.
+    let extensions = serde_json::to_string(&crate::ipc::stored_extensions(&dirs))
+        .unwrap_or_else(|_| "[]".to_string());
 
-    let (started, closing) = start(app, &runtime, &app_dir, &profile, home)?;
+    let (started, closing) = start(app, &runtime, &app_dir, &profile, home, &extensions)?;
     unsafe { embed(started.hwnd, parent) };
     let (hwnd, pid) = (started.hwnd.0 as isize, started.pid);
     let job = started.job;
@@ -208,6 +212,8 @@ struct Setup<'a> {
     log: &'a Path,
     /// The address the page loads at startup.
     home: Option<&'a str>,
+    /// The directories of the unpacked extensions to load, as a JSON list.
+    extensions: &'a str,
     /// The channel: where to reach Mix, and the token that opens it.
     url: &'a str,
     token: &'a str,
@@ -221,6 +227,7 @@ fn start(
     app_dir: &Path,
     profile: &Path,
     home: Option<&str>,
+    extensions: &str,
 ) -> Result<(Started, Arc<AtomicBool>), String> {
     std::fs::create_dir_all(profile)
         .map_err(|err| format!("cannot create {}: {err}", profile.display()))?;
@@ -232,6 +239,7 @@ fn start(
         profile,
         log: &log,
         home,
+        extensions,
         url: &url,
         token: &token,
     };
@@ -286,7 +294,7 @@ fn spawn(runtime: &super::Runtime, setup: &Setup, title: &str) -> Result<Child, 
         .env("MIX_GECKO_LOG", setup.log)
         .env("MIX_GECKO_URL", setup.url)
         .env("MIX_GECKO_TOKEN", setup.token)
-        .env("MIX_GECKO_EXTENSIONS", "[]")
+        .env("MIX_GECKO_EXTENSIONS", setup.extensions)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -696,6 +704,7 @@ mod tests {
             profile: &profile,
             log: &log,
             home: Some(first),
+            extensions: "[]",
             url: &channel.url(),
             token: channel.token(),
         };

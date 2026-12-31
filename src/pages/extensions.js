@@ -65,6 +65,101 @@ async function boot() {
   head.textContent = t("Extensions");
   main.append(head);
 
+  // The Gecko view's own extensions: unpacked directories its runtime loads. Only Windows has
+  // a view, so nothing is built anywhere else.
+  const geckoHost = document.createElement("div");
+  main.append(geckoHost);
+  const geckoWords = {
+    loaded: "Loaded",
+    inactive: "Loaded but not running",
+    failed: "Could not load",
+    missing: "Folder not found",
+    pending: "Loads when the view opens",
+  };
+
+  const paintGecko = async () => {
+    const info = (await invoke("app_info").catch(() => null)) || {};
+    if (info.os !== "windows") return;
+    const list = (await invoke("gecko_extension_list").catch(() => [])) || [];
+
+    const geckoHead = document.createElement("h2");
+    geckoHead.textContent = t("Gecko view");
+    geckoHead.style.margin = "18px 0 10px";
+
+    const card = document.createElement("div");
+    card.className = "card";
+    card.style.maxWidth = "720px";
+    card.style.marginBottom = "18px";
+
+    const note = document.createElement("div");
+    note.className = "card-note";
+    note.textContent = t(
+      "Extensions for the Gecko view, which runs pages in a Firefox ESR runtime. They load when the view opens; one added while it is open loads at once.",
+    );
+    card.append(note);
+
+    if (!list.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = t("No extensions for the Gecko view yet.");
+      card.append(empty);
+    }
+
+    for (const item of list) {
+      const line = document.createElement("div");
+      line.className = "entry gecko-ext";
+      // What the runtime said about a failure is as long as it likes: it gets a line of its own.
+      if (item.error) line.classList.add("has-error");
+
+      const name = document.createElement("span");
+      name.className = "title";
+      name.textContent = item.version ? item.name + " " + item.version : item.name;
+
+      const where = document.createElement("span");
+      where.className = "host";
+      where.textContent = item.path;
+
+      const state = document.createElement("span");
+      state.className = "card-note";
+      // What the runtime said is its own words and stays in them; the part that is ours is
+      // translated.
+      state.textContent = item.error
+        ? t(geckoWords[item.state] || item.state) + ": " + item.error
+        : t(geckoWords[item.state] || item.state);
+
+      const remove = document.createElement("button");
+      remove.className = "button";
+      remove.textContent = t("Remove");
+      remove.title = t(
+        "Removes it from the list; a view that is open keeps it until it is opened again",
+      );
+      remove.addEventListener("click", async () => {
+        await invoke("gecko_extension_remove", { path: item.path });
+        await paintGecko();
+      });
+
+      line.append(name, where, state, remove);
+      card.append(line);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "card-actions";
+    const add = document.createElement("button");
+    add.className = "button gecko-ext-add";
+    add.textContent = t("Add unpacked extension");
+    add.addEventListener("click", async () => {
+      // Nothing is added when the folder dialog is cancelled, so there is nothing to paint.
+      const added = await invoke("gecko_extension_add");
+      if (added) await paintGecko();
+    });
+    actions.append(add);
+    card.append(actions);
+
+    geckoHost.replaceChildren(geckoHead, card);
+  };
+
+  await paintGecko();
+
   const restartBar = document.createElement("div");
   restartBar.className = "toolbar";
   restartBar.hidden = true;
@@ -303,6 +398,28 @@ async function boot() {
   const refresh = () => paint().catch(() => {});
   await listen("settings:changed", refresh).catch(() => {});
   await listen("ext:changed", refresh).catch(() => {});
+  // The host reports every change of its page, so only what it says about the extensions
+  // repaints the list; the address and title of a page loading are none of this list's
+  // business.
+  let geckoSeen = "";
+  await listen("gecko-state", (event) => {
+    const status = (event && event.payload) || {};
+    const seen = JSON.stringify([status.extensions || [], status.extensionErrors || []]);
+    if (seen === geckoSeen) return;
+    geckoSeen = seen;
+    paintGecko().catch(() => {});
+  }).catch(() => {});
+  await listen("gecko:changed", () => paintGecko().catch(() => {})).catch(() => {});
+  // A tab that is not on screen is frozen after a few seconds, so what the host said while it
+  // was away is not there to act on: the list is painted again when its tab is selected again.
+  const own = window.__TAURI_INTERNALS__?.metadata?.currentWebview?.label || "";
+  let onScreen = true;
+  await listen("tabs:changed", (event) => {
+    const selected = (event && event.payload && event.payload.selected) || "";
+    const now = selected === own;
+    if (now && !onScreen) paintGecko().catch(() => {});
+    onScreen = now;
+  }).catch(() => {});
 }
 
 boot();

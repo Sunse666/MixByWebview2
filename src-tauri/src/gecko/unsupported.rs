@@ -5,8 +5,7 @@
 #[path = "types.rs"]
 mod types;
 
-pub use types::Status;
-
+pub use types::{Extension, ExtensionFailure, Status};
 const WHY: &str = "the Gecko view is available on Windows only";
 
 /// The id of the tab that shows the Gecko view in a window. Nothing opens it off Windows,
@@ -45,5 +44,14 @@ pub fn reload() -> Result<(), String> {
 }
 
 pub fn stop() -> Result<(), String> {
+    Err(WHY.to_string())
+}
+
+/// What a view that cannot exist is doing: nothing.
+pub fn status() -> Status {
+    Status::default()
+}
+
+pub fn install_extension(_path: &str) -> Result<(), String> {
     Err(WHY.to_string())
 }

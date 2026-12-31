@@ -159,6 +159,9 @@
     "allow-download-clear",
     "allow-custom-css-open",
     "allow-open-dir",
-    "allow-gecko-open"
+    "allow-gecko-open",
+    "allow-gecko-extension-list",
+    "allow-gecko-extension-add",
+    "allow-gecko-extension-remove"
   ]
 }
