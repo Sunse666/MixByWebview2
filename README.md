@@ -52,6 +52,7 @@ Mix/
 **扩展**
 - 把解压好的扩展文件夹放进 `crx/`
 - 扩展页可查看 WebView2 真实的加载状态、启用/停用
+- Windows 上可在标题栏打开「Gecko 视图」：用本机的 Firefox ESR 运行时显示网页，扩展页可给它添加未打包的 Firefox 扩展
 
 **界面**
 - 内部页面：新标签页、历史、书签、下载、扩展、设置、用户脚本
@@ -133,6 +134,8 @@ Mix/
 
 **扩展**：解压后的文件夹放进 `crx/`，扩展页会显示。支持 MV3。
 
+**Gecko 视图里的扩展（仅 Windows）**：标题栏标签列表旁的按钮打开 Gecko 视图，它把本机的 Firefox ESR 运行时嵌进 Mix 显示网页，Mix 不附带运行时——设置页的「Gecko 视图」一节填「Firefox ESR 目录」（留空则找程序旁的 `gecko/` 目录和环境变量 `MIX_GECKO_RUNTIME`）。扩展页的「Gecko 视图」卡片可添加未打包的扩展目录（目录里要有 `manifest.json`）：视图打开时加载，视图开着时添加的立即加载；每条显示已加载、已加载但未运行、无法加载（附运行时的原话）、目录不存在、视图打开时加载。移除只从列表里删掉，视图重新打开后才不再加载。
+
 **用户脚本**：`javascript/` 里放 `*.user.js`，支持 `@name` / `@description` / `@version`（卡片显示）/ `@include` / `@exclude` / `@match`（端口不参与比较，`https://example.com/*` 也匹配 `https://example.com:8443/`）/ `@run-at`（`document-start` / `document-end` / `document-idle`）/ `@noframes`（不在子框架执行）。用户脚本页可新建、编辑、启用/停用或删除；脚本通过 `GM_registerMenuCommand` 注册的命令出现在网页右键菜单里。`GM_info` 暴露处理器名（`Mix`）、处理器版本与当前脚本的 `name` / `description` / `version` / `matches` / `includes` / `excludes` / `runAt` / `noframes`。`GM_xmlhttpRequest` 走应用自己的 HTTP 客户端发起跨域请求：只发 `http` / `https`，方法限 GET / HEAD / POST / PUT / PATCH / DELETE / OPTIONS，默认 30 秒超时（脚本可用 `timeout` 指定毫秒，最长 120 秒，超时触发 `ontimeout`），响应上限 4 MiB，不自动带浏览器的登录 Cookie（需要时用 `headers` 手动传），`responseType: "json"` 会解析到 `response`；`abort()` 会通知后端真正中断请求并触发 `onabort`，失败与结束分别走 `onerror` / `onloadend`。传入 `onprogress` 会在读取响应体时按块收到进度（`loaded` / `total`，有无 `Content-Length` 由 `lengthComputable` 标出）。
 
 ## 自定义
@@ -158,6 +161,9 @@ Mix/
 - **翻译依赖第三方网页接口**（`cn.bing.com`；开启回退时依次用 Google 翻译与 MyMemory），接口变动或网络受限时会失败；跨域 iframe 内的文字无法翻译（同源 iframe 与开放的 Shadow DOM 可以）
 - **输入法只验证到跟按键不冲突**：组合输入时不会把按键当成浏览器快捷键（实测），但候选窗跟随光标要靠真人用真输入法看
 - **只能装 MV3 扩展**，且扩展的 popup 气泡打不开（WebView2 没暴露该接口），只能看扩展信息
+- **Gecko 视图只有一个标签页，而且不是 webview**：注入脚本、Mix 的历史、图标、截图、打印、缩放、翻译都不作用于它；页面里按的键归 Gecko，工具栏快捷键（如 Ctrl+L）只在工具条有焦点时有效
+- **Gecko 视图里的扩展没有界面**：没有工具栏按钮、弹出页、侧栏、右键菜单和通知，`bookmarks` / `history` / `commands` / `menus` / `sessions` / `search` 等 API 缺失（Vimium C 的历史与会话、BewlyCat 的工具栏按钮因此用不了）；MV3 的后台 Service Worker 在 ESR 上会被拒绝，后台事件页可用
+- **Gecko 视图只验证过脚本驱动的路径**：真实键盘鼠标输入、输入法、拖放、最小化、运行中改 DPI、宿主窗口移动都没有实测；只在官方 Firefox ESR 153.9.0 上验证过；AMO 上的真实扩展只在外壳实验里装过（SponsorBlock 0.25.3、BewlyCat 1.8.10、Vimium C 2.13.3），产品视图里只跑过自写的探针扩展
 - **画布上的文字无法选中或翻译**
 - **阅读模式是启发式提取**：按正文长度与链接密度打分，新闻 / 博客 / 文档站通常准确，SPA 与卡片布局的页面可能抓错区块或抓到侧栏
 - **另存为只保存文档本身**：不含外链样式、脚本和图片，用浏览器打开会缺样式；跨域 iframe 与画布内容也拿不到
