@@ -46,7 +46,7 @@ const downloadPill = document.getElementById("download");
 let announcedDownload = 0;
 
 /// The tab that shows the Gecko view: what it holds is a runtime's window, not a webview.
-const isGecko = (id) => String(id || "").endsWith("-tab-gecko");
+const isGecko = (id) => /-tab-gecko(?:-\d+)?$/.test(String(id || ""));
 
 /// The site a url belongs to, for the fallback letter an icon-less bookmark shows.
 ///

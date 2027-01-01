@@ -8,19 +8,72 @@ mod types;
 pub use types::{Extension, ExtensionFailure, Status};
 const WHY: &str = "the Gecko view is available on Windows only";
 
-/// The id of the tab that shows the Gecko view in a window. Nothing opens it off Windows,
-/// so no tab ever carries it; the shape is the same there so callers need no `cfg`.
+/// A tab the runtime would be started with.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct StartTab {
+    pub tab: String,
+    pub url: String,
+    pub active: bool,
+}
+
+/// The id of the first Gecko tab in a window. Nothing opens it off Windows, so no tab ever
+/// carries it; the shape is the same there so callers need no `cfg`.
 pub fn tab_id(window: &str) -> String {
     format!("{window}-tab-gecko")
 }
 
-/// Whether an id is the Gecko tab of some window.
-pub fn is_tab(id: &str) -> bool {
-    id.ends_with("-tab-gecko")
+pub fn tab_id_for(window: &str, n: u32) -> String {
+    if n <= 1 {
+        tab_id(window)
+    } else {
+        format!("{window}-tab-gecko-{n}")
+    }
 }
 
-pub fn open(_app: &tauri::AppHandle, _label: &str, _home: Option<&str>) -> Result<(), String> {
+pub fn tab_number(id: &str) -> Option<u32> {
+    if id.ends_with("-tab-gecko") {
+        return Some(1);
+    }
+    let (prefix, number) = id.rsplit_once("-tab-gecko-")?;
+    if prefix.is_empty() || number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    number.parse::<u32>().ok().filter(|n| *n > 1)
+}
+
+/// Whether an id is one of the Gecko tabs of some window.
+pub fn is_tab(id: &str) -> bool {
+    tab_number(id).is_some()
+}
+
+pub fn host_tab(id: &str) -> Option<String> {
+    tab_number(id).map(|n| n.to_string())
+}
+
+pub fn mix_tab(window: &str, host: &str) -> Option<String> {
+    let n = host.parse::<u32>().ok().filter(|n| *n >= 1)?;
+    Some(tab_id_for(window, n))
+}
+
+pub fn open_tab(_tab: &str, _url: &str, _active: bool) -> Result<(), String> {
     Err(WHY.to_string())
+}
+
+pub fn close_tab(_tab: &str) -> Result<(), String> {
+    Err(WHY.to_string())
+}
+
+pub fn select_tab(_tab: &str) -> Result<(), String> {
+    Err(WHY.to_string())
+}
+
+pub fn start(_app: &tauri::AppHandle, _label: &str, _tabs: &[StartTab]) -> Result<(), String> {
+    Err(WHY.to_string())
+}
+
+/// No host ever runs off Windows.
+pub fn is_running() -> bool {
+    false
 }
 
 pub fn close() {}

@@ -73,19 +73,13 @@ static HOST: Mutex<Option<Host>> = Mutex::new(None);
 /// runtime before it is up, and one profile can only be open once.
 static OPENING: Mutex<()> = Mutex::new(());
 
-/// Starts the host if it is not running, embeds its window into the page area of a Mix
-/// window and shows it.
-pub fn open(app: &AppHandle, label: &str, home: Option<&str>) -> Result<(), String> {
+/// Starts the host if it is not running with the tabs the window has, embeds its window
+/// into the page area of a Mix window and shows it. A host that is already running is only
+/// laid out again: the tabs that changed are opened and closed over the channel.
+pub fn start(app: &AppHandle, label: &str, tabs: &[super::StartTab]) -> Result<(), String> {
     let _starting = OPENING.lock();
     if HOST.lock().is_some() {
         set_visible(true);
-        if let Some(home) = home {
-            // A host that is already running has a page of its own; the address it is asked
-            // to open now is what the view has to show.
-            let _ = bridge::send(bridge::Command::Navigate {
-                url: home.to_string(),
-            });
-        }
         return relayout(app, label);
     }
     let state = app
@@ -101,8 +95,9 @@ pub fn open(app: &AppHandle, label: &str, home: Option<&str>) -> Result<(), Stri
     // directory that is gone is reported by the host, and the list says it failed.
     let extensions = serde_json::to_string(&crate::ipc::loadable_extensions(&dirs))
         .unwrap_or_else(|_| "[]".to_string());
+    let initial = serde_json::to_string(tabs).unwrap_or_else(|_| "[]".to_string());
 
-    let (started, closing) = start(app, &runtime, &app_dir, &profile, home, &extensions)?;
+    let (started, closing) = boot(app, &runtime, &app_dir, &profile, &initial, &extensions)?;
     unsafe { embed(started.hwnd, parent) };
     let (hwnd, pid) = (started.hwnd.0 as isize, started.pid);
     let job = started.job;
@@ -123,6 +118,11 @@ pub fn open(app: &AppHandle, label: &str, home: Option<&str>) -> Result<(), Stri
         "gecko: host embedded in {label} (pid {pid}, window {hwnd:#x})"
     ));
     placed
+}
+
+/// Whether the host is up: its process runs and its window is embedded.
+pub fn is_running() -> bool {
+    HOST.lock().is_some()
 }
 
 /// Stops the host. Its window goes with it.
@@ -214,8 +214,9 @@ struct Setup<'a> {
     profile: &'a Path,
     /// The file the host writes its own log to.
     log: &'a Path,
-    /// The address the page loads at startup.
-    home: Option<&'a str>,
+    /// The tabs the host opens with: each one's host id, address and whether it is the one
+    /// on screen, as a JSON list.
+    tabs: &'a str,
     /// The directories of the unpacked extensions to load, as a JSON list.
     extensions: &'a str,
     /// The channel: where to reach Mix, and the token that opens it.
@@ -225,12 +226,12 @@ struct Setup<'a> {
 
 /// Opens the channel, starts a runtime on the prepared app directory and waits for its
 /// window. A runtime that does not come up takes the channel down with it.
-fn start(
+fn boot(
     app: &AppHandle,
     runtime: &super::Runtime,
     app_dir: &Path,
     profile: &Path,
-    home: Option<&str>,
+    tabs: &str,
     extensions: &str,
 ) -> Result<(Started, Arc<AtomicBool>), String> {
     std::fs::create_dir_all(profile)
@@ -242,7 +243,7 @@ fn start(
         app_dir,
         profile,
         log: &log,
-        home,
+        tabs,
         extensions,
         url: &url,
         token: &token,
@@ -299,12 +300,10 @@ fn spawn(runtime: &super::Runtime, setup: &Setup, title: &str) -> Result<Child, 
         .env("MIX_GECKO_URL", setup.url)
         .env("MIX_GECKO_TOKEN", setup.token)
         .env("MIX_GECKO_EXTENSIONS", setup.extensions)
+        .env("MIX_GECKO_TABS", setup.tabs)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if let Some(home) = setup.home {
-        command.env("MIX_GECKO_HOME", home);
-    }
     command
         .spawn()
         .map_err(|err| format!("cannot start {}: {err}", runtime.exe.display()))
@@ -353,8 +352,8 @@ fn exited() {
         let pid = host.started.pid;
         retire(host, false);
         crate::logging::warn(&format!("gecko: the host (pid {pid}) exited by itself"));
-        // The tab showed that window; with the host gone there is nothing behind it.
-        crate::ipc::close_tab(&app);
+        // The tabs showed that window; with the host gone there is nothing behind them.
+        crate::ipc::close_gecko_tabs(&app);
     }
 }
 
@@ -390,7 +389,7 @@ fn retire(host: Host, graceful: bool) {
                 .is_some_and(|tab| crate::gecko::is_tab(tab))
         });
     if was_fullscreen {
-        crate::ipc::gecko_page_fullscreen(&host.app, false);
+        crate::ipc::gecko_clear_fullscreen(&host.app);
     }
     let _ = host.app.emit("gecko-state", Status::default());
 }
@@ -423,43 +422,37 @@ fn sink(app: &AppHandle, closing: &Arc<AtomicBool>) -> Sink {
                     crate::ipc::gecko_shortcut(&app, &combo).await;
                 });
             }
-            Event::FindResult { found } => {
+            Event::FindResult { found, .. } => {
                 if let Some(state) = app.try_state::<crate::ipc::AppState>() {
                     state.ui.write().find_hit = *found;
                 }
             }
-            Event::Popup { url } => {
-                // A page asked for a window of its own. The host has one browser only, so
-                // the address opens as a tab of Mix's strip, where the reader expects links
-                // that ask for a new window to turn up.
-                let app = app.clone();
-                let url = url.clone();
-                tauri::async_runtime::spawn(async move {
-                    let Some(window) = app.get_window(crate::window::PRIMARY) else {
-                        return;
-                    };
-                    let state = app.state::<crate::ipc::AppState>();
-                    if let Err(err) = crate::ipc::tab_new(
-                        app.clone(),
-                        window,
-                        state,
-                        Some(url.clone()),
-                        None,
-                        None,
-                    )
-                    .await
-                    {
-                        crate::logging::warn(&format!(
-                            "gecko popup {url} could not open: {}",
-                            err.message
-                        ));
-                    }
-                });
+            Event::TabOpened { tab, url } => {
+                crate::ipc::host_tab_opened(&app, tab, url);
             }
-            Event::Audio { playing, muted } => {
-                // The host's page is the only tab it has; the state goes into the same cache
-                // the webview poller fills, so the strip's speaker and mute button follow it.
-                let id = crate::gecko::tab_id(crate::window::PRIMARY);
+            Event::TabClosed { tab } => {
+                crate::ipc::host_tab_closed(&app, tab);
+            }
+            Event::TabSelected { tab } => {
+                crate::ipc::host_tab_selected(&app, tab);
+            }
+            Event::Popup { url, .. } => {
+                // A page's popup is opened as a tab of the host itself, which reports it
+                // as `TabOpened`; the event is kept so an older host's message is no
+                // longer a command Mix sends.
+                crate::logging::info(&format!("gecko: popup for {url}"));
+            }
+            Event::Audio {
+                tab,
+                playing,
+                muted,
+                ..
+            } => {
+                // The state goes into the same cache the webview poller fills, so the
+                // strip's speaker and mute button follow the tab it belongs to.
+                let Some(id) = crate::gecko::mix_tab(crate::window::PRIMARY, tab) else {
+                    return;
+                };
                 let audio = crate::audio::Audio {
                     playing: *playing,
                     muted: *muted,
@@ -472,28 +465,32 @@ fn sink(app: &AppHandle, closing: &Arc<AtomicBool>) -> Sink {
                     );
                 }
             }
-            Event::Icon { url } => {
+            Event::Icon { tab, url } => {
+                let Some(id) = crate::gecko::mix_tab(crate::window::PRIMARY, tab) else {
+                    return;
+                };
                 if let Some(state) = app.try_state::<crate::ipc::AppState>() {
-                    let id = crate::gecko::tab_id(crate::window::PRIMARY);
                     crate::ipc::record_icon(&app, &state, &id, url);
                 }
             }
-            Event::Screenshot { path } => {
+            Event::Screenshot { path, .. } => {
                 let result =
                     std::fs::read(path).map_err(|err| format!("cannot read {}: {err}", path));
                 let _ = std::fs::remove_file(path);
                 crate::ipc::finish_shot(result);
             }
-            Event::ScreenshotFailed { error } => {
+            Event::ScreenshotFailed { error, .. } => {
                 crate::ipc::finish_shot(Err(error.clone()));
             }
-            Event::Download { id, url, name } => {
+            Event::Download { tab, id, url, name } => {
                 // Where the file goes is Mix's decision, made in the downloads folder and
                 // announced on the downloads list; the host gets the answer as a command.
                 let app = app.clone();
+                let source = crate::gecko::mix_tab(crate::window::PRIMARY, tab)
+                    .unwrap_or_else(|| crate::gecko::tab_id(crate::window::PRIMARY));
                 let (id, url, name) = (*id, url.clone(), name.clone());
                 tauri::async_runtime::spawn(async move {
-                    crate::ipc::gecko_download(&app, id, &url, &name);
+                    crate::ipc::gecko_download(&app, &source, id, &url, &name);
                 });
             }
             Event::DownloadDone { id } => {
@@ -502,21 +499,27 @@ fn sink(app: &AppHandle, closing: &Arc<AtomicBool>) -> Sink {
             Event::DownloadFailed { id, error } => {
                 crate::ipc::gecko_download_failed(*id, error);
             }
-            Event::PermissionRequest { id, origin, kind } => {
+            Event::PermissionRequest {
+                tab,
+                id,
+                origin,
+                kind,
+            } => {
                 // The overlay and the remembered answers belong to Mix; the answer goes
                 // back to the host as a command once it is known.
                 let app = app.clone();
+                let caller = crate::gecko::mix_tab(crate::window::PRIMARY, tab)
+                    .unwrap_or_else(|| crate::gecko::tab_id(crate::window::PRIMARY));
                 let (id, origin, kind) = (*id, origin.clone(), kind.clone());
                 tauri::async_runtime::spawn(async move {
-                    crate::ipc::gecko_permission_request(&app, id, &origin, &kind);
+                    crate::ipc::gecko_permission_request(&app, &caller, id, &origin, &kind);
                 });
             }
-            Event::Fullscreen { on } => {
-                let app = app.clone();
-                let on = *on;
-                tauri::async_runtime::spawn(async move {
-                    crate::ipc::gecko_page_fullscreen(&app, on);
-                });
+            Event::Fullscreen { tab, on } => {
+                let Some(id) = crate::gecko::mix_tab(crate::window::PRIMARY, tab) else {
+                    return;
+                };
+                crate::ipc::gecko_page_fullscreen(&app, &id, *on);
             }
             Event::Ready { .. } => {
                 // The host window has no injected script to tell it which combinations a
@@ -546,9 +549,26 @@ fn sink(app: &AppHandle, closing: &Arc<AtomicBool>) -> Sink {
         if visible {
             let _ = app.emit("gecko-state", status.clone());
         }
-        if let Event::State { .. } = event {
-            // The strip shows the address and title of the page that is really on screen.
-            crate::ipc::apply_status(&app, status);
+        if let Event::State {
+            tab,
+            url,
+            title,
+            loading,
+            can_go_back,
+            can_go_forward,
+        } = event
+        {
+            // The strip shows the address and title of the page that is really on screen,
+            // on the tab of the strip that shows it.
+            crate::ipc::apply_state(
+                &app,
+                tab,
+                url,
+                title,
+                *loading,
+                *can_go_back,
+                *can_go_forward,
+            );
         }
     })
 }
@@ -839,11 +859,17 @@ mod tests {
         let first = "data:text/html,<body style='background:magenta'><h1>first</h1>";
         let second = "data:text/html,<body style='background:lime'><h1>second</h1>";
         let log = profile.join("host.log");
+        let tabs = serde_json::to_string(&[super::super::StartTab {
+            tab: "1".to_string(),
+            url: first.to_string(),
+            active: true,
+        }])
+        .unwrap();
         let setup = Setup {
             app_dir: &app_dir,
             profile: &profile,
             log: &log,
-            home: Some(first),
+            tabs: &tabs,
             extensions: "[]",
             url: &channel.url(),
             token: channel.token(),

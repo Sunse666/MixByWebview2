@@ -301,11 +301,13 @@ pub async fn tab_pin(
     crate::logging::info(&format!("tab {id} pinned={pinned}"));
     Ok(())
 }
-/// Closes one tab.
-///
-/// `from_menu` is true when the caller is the tab's own menu: the one route a pinned tab
-/// allows when the setting says it may only be closed from there. Every other caller leaves
-/// it out and the field defaults to the stricter answer.
+/// What closing a tab left for the caller to do once the row is gone.
+pub(crate) enum CloseOutcome {
+    Done,
+    /// The window was left with no tab and its setting asks for a fresh one on this address.
+    NewTab(String),
+}
+
 #[tauri::command]
 pub async fn tab_close(
     app: AppHandle,
@@ -314,20 +316,43 @@ pub async fn tab_close(
     id: String,
     from_menu: Option<bool>,
 ) -> Result<(), AppError> {
-    if window_of_tab(&id) != window.label() {
-        crate::logging::warn(&format!(
-            "refused to close {id} from window {}",
-            window.label()
-        ));
-        return Ok(());
+    match close_tab_row(&app, window.label(), &id, from_menu == Some(true), true) {
+        CloseOutcome::Done => Ok(()),
+        CloseOutcome::NewTab(url) => {
+            let _ = tab_new(app, window, state, Some(url), None, None).await;
+            Ok(())
+        }
+    }
+}
+
+/// Closes one tab: the row leaves the strip, the selection moves on, and a Gecko tab is
+/// also closed in the host unless the host is the one that closed it (`notify_host`).
+///
+/// `from_menu` is true when the caller is the tab's own menu: the one route a pinned tab
+/// allows when the setting says it may only be closed from there. Every other caller leaves
+/// it out and the field defaults to the stricter answer.
+///
+/// Returns [`CloseOutcome::NewTab`] when the window was left empty and its last-close
+/// setting asks for a fresh tab; opening one is left to an async caller.
+pub(crate) fn close_tab_row(
+    app: &AppHandle,
+    label: &str,
+    id: &str,
+    from_menu: bool,
+    notify_host: bool,
+) -> CloseOutcome {
+    let state = app.state::<AppState>();
+    if window_of_tab(id) != label {
+        crate::logging::warn(&format!("refused to close {id} from window {label}"));
+        return CloseOutcome::Done;
     }
     // Cores come before settings (see `AppState::try_read_core`). The flag is read into a
     // local first because taking the settings lock and then a window's cores is the other
     // half of a deadlock with `tab_new`, which holds the cores and then reads settings.
-    let menu_only = state.settings.read().tab_pinned_menu_only;
-    {
+    if notify_host {
+        let menu_only = state.settings.read().tab_pinned_menu_only;
         let pinned = state
-            .try_read_core(window.label())
+            .try_read_core(label)
             .and_then(|core| {
                 core.tabs
                     .iter()
@@ -335,32 +360,39 @@ pub async fn tab_close(
                     .map(|tab| tab.pinned)
             })
             .unwrap_or(false);
-        if pinned && menu_only && from_menu != Some(true) {
+        if pinned && menu_only && !from_menu {
             crate::logging::info(&format!("{id} is pinned; only its menu may close it"));
-            return Ok(());
+            return CloseOutcome::Done;
         }
     }
-    if crate::gecko::is_tab(&id) {
-        // The runtime outlives its tab: only its window is hidden, so opening the view (or
-        // bringing the tab back from the closed list) finds the same profile, extensions and
-        // page without starting it again. It still ends with Mix, or when it quits by itself.
+    if crate::gecko::is_tab(id) {
+        // A Gecko tab is closed in the host too, so the strip and the runtime stay in step.
+        // The runtime outlives its tabs: closing the last one only hides its window, so
+        // opening the view again finds the same profile, extensions and page without
+        // starting it again. It still ends with Mix, or when it quits by itself.
+        if notify_host {
+            if let Some(host) = crate::gecko::host_tab(id) {
+                if let Err(err) = crate::gecko::close_tab(&host) {
+                    crate::logging::warn(&format!("gecko: cannot close tab {id}: {err}"));
+                }
+            }
+        }
         let _ = crate::gecko::exit_fullscreen();
-        crate::gecko::set_visible(false);
-        crate::ipc::gecko_page_fullscreen(&app, false);
+        crate::ipc::gecko_page_fullscreen(app, id, false);
     }
-    if let Some(webview) = app.get_webview(&id) {
+    if let Some(webview) = app.get_webview(id) {
         let _ = webview.close();
     }
-    crate::thumbs::forget(&id);
-    crate::freeze::forget(&id);
+    crate::thumbs::forget(id);
+    crate::freeze::forget(id);
     // Per-tab bookkeeping that nothing would ever read again once the tab is gone.
-    state.windows.shown_at.write().remove(&id);
-    state.windows.url_published.write().remove(&id);
+    state.windows.shown_at.write().remove(id);
+    state.windows.url_published.write().remove(id);
     {
         let mut ui = state.ui.write();
-        ui.translated_tabs.remove(&id);
-        ui.translate_results.remove(&id);
-        ui.translate_skip.remove(&id);
+        ui.translated_tabs.remove(id);
+        ui.translate_results.remove(id);
+        ui.translate_skip.remove(id);
     }
 
     // Where the selection lands, and what an empty strip means. `tab_close_to` is the
@@ -376,21 +408,18 @@ pub async fn tab_close(
     };
     // The tab that had been used before this one, taken before the id is dropped from `mru`.
     let previous = {
-        let core = state.read_core(window.label());
-        core.mru
-            .iter()
-            .find(|entry| entry.as_str() != id.as_str())
-            .cloned()
+        let core = state.read_core(label);
+        core.mru.iter().find(|entry| entry.as_str() != id).cloned()
     };
     let remaining = {
-        let mut core = state.write_core(window.label());
+        let mut core = state.write_core(label);
         if let Some(index) = core.tabs.iter().position(|tab| tab.id == id) {
             let closed = core.tabs[index].clone();
             // The Gecko view is kept too, marked: bringing it back reopens the view instead
             // of opening its address in a webview.
             if !closed.incognito {
                 let mut history = state.windows.closed_tabs.write();
-                let list = history.entry(window.label().to_string()).or_default();
+                let list = history.entry(label.to_string()).or_default();
                 list.push(ClosedTab {
                     gecko: crate::gecko::is_tab(&closed.id),
                     url: closed.url,
@@ -403,12 +432,12 @@ pub async fn tab_close(
         }
         let closed_at = core.tabs.iter().position(|tab| tab.id == id);
         core.tabs.retain(|tab| tab.id != id);
-        core.mru.retain(|entry| entry != &id);
+        core.mru.retain(|entry| entry != id);
         for group in core.groups.iter_mut() {
-            group.members.retain(|member| member != &id);
+            group.members.retain(|member| member != id);
         }
         core.groups.retain(|group| !group.members.is_empty());
-        if core.selected.as_deref() == Some(id.as_str()) {
+        if core.selected.as_deref() == Some(id) {
             let pick = |index: usize| core.tabs.get(index).map(|tab| tab.id.clone());
             core.selected = match closed_at {
                 Some(index) => match close_to.as_str() {
@@ -434,27 +463,24 @@ pub async fn tab_close(
         // browser, which is what a window with no tabs left has historically done here.
         match last_close.as_str() {
             "close_window" => {
-                if let Some(win) = app.get_window(window.label()) {
+                if let Some(win) = app.get_window(label) {
                     let _ = win.close();
                 }
-                return Ok(());
+                return CloseOutcome::Done;
             }
             "nothing" => {
-                emit_tabs(&app, window.label());
-                save_sessions(&app);
-                return Ok(());
+                emit_tabs(app, label);
+                save_sessions(app);
+                return CloseOutcome::Done;
             }
-            _ => {
-                let _ = tab_new(app, window.clone(), state, Some(next_url), None, None).await;
-                return Ok(());
-            }
+            _ => return CloseOutcome::NewTab(next_url),
         }
     }
 
-    sync_visibility(&app, window.label());
-    emit_tabs(&app, window.label());
-    save_sessions(&app);
-    Ok(())
+    sync_visibility(app, label);
+    emit_tabs(app, label);
+    save_sessions(app);
+    CloseOutcome::Done
 }
 
 /// Saves a png of the visible page into the downloads folder.
@@ -1065,9 +1091,9 @@ pub async fn tab_reopen(
         return Ok(false);
     };
     if entry.gecko && window.label() == crate::window::PRIMARY {
-        // The address was the runtime's last page, not a webview page: bring the view back
-        // and let it load there again.
-        super::gecko::open_view(&app, window.label(), Some(&entry.url))
+        // The address was the runtime's last page, not a webview page: open a Gecko tab for
+        // it again, beside whatever Gecko tabs the window still has.
+        super::gecko::open_gecko_tab(&app, window.label(), &entry.url)
             .map_err(|err| AppError::new("gecko", err))?;
         return Ok(true);
     }
@@ -1404,17 +1430,18 @@ pub async fn tab_focus_any(
 
 /// Only the selected tab is visible; the rest keep running underneath.
 pub(crate) fn sync_visibility(app: &AppHandle, label: &str) {
-    let (pairs, gecko_on): (Vec<(String, Option<String>)>, bool) = {
+    let (pairs, gecko_tab) = {
         let state = app.state::<AppState>();
         let core = state.read_core(label);
-        let pairs = core
+        let pairs: Vec<(String, Option<String>)> = core
             .tabs
             .iter()
             .map(|tab| (tab.id.clone(), core.selected.clone()))
             .collect();
-        let gecko_on = core.selected.as_deref().is_some_and(crate::gecko::is_tab);
-        (pairs, gecko_on)
+        let gecko_tab = core.selected.clone().filter(|id| crate::gecko::is_tab(id));
+        (pairs, gecko_tab)
     };
+    let gecko_on = gecko_tab.is_some();
     let freeze_background = app
         .try_state::<AppState>()
         .map(|state| state.settings.read().freeze_background)
@@ -1442,6 +1469,18 @@ pub(crate) fn sync_visibility(app: &AppHandle, label: &str) {
     // The Gecko view is a window of its own: it is on screen exactly when its tab is the
     // selected one, and a host that is not running is nothing to show.
     crate::gecko::set_visible(gecko_on);
+    // A window can hold several Gecko tabs, all in the one host: the tab that is on screen
+    // here has to be the one on screen there. A host that is not up yet receives it when it
+    // starts with the tabs the window has.
+    if let Some(id) = gecko_tab {
+        if crate::gecko::is_running() {
+            if let Some(host) = crate::gecko::host_tab(&id) {
+                if let Err(err) = crate::gecko::select_tab(&host) {
+                    crate::logging::warn(&format!("gecko: cannot select tab {id}: {err}"));
+                }
+            }
+        }
+    }
     // Which tab is on screen has just been settled, so a fullscreen mark that belongs to
     // another tab has to go with it.
     crate::window::reconcile_page_fullscreen(app, label);

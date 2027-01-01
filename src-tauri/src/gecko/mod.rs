@@ -15,10 +15,19 @@ mod shell;
 mod types;
 
 pub use bridge::status;
-pub use host::{close, open, place, set_visible};
+pub use host::{close, is_running, place, set_visible, start};
 pub use types::{Extension, ExtensionFailure, Status};
 
-/// The id of the tab that shows the Gecko view in a window.
+/// A tab the runtime is started with: the id the host knows it by, the address to load and
+/// whether it is the one on screen.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct StartTab {
+    pub tab: String,
+    pub url: String,
+    pub active: bool,
+}
+
+/// The id of the first Gecko tab in a window.
 ///
 /// It is a tab like any other except that it has no webview behind it. The id has the shape
 /// of a tab label, so everything that finds a tab's window from its id keeps working.
@@ -26,12 +35,71 @@ pub fn tab_id(window: &str) -> String {
     format!("{window}-tab-gecko")
 }
 
-/// Whether an id is the Gecko tab of some window.
-pub fn is_tab(id: &str) -> bool {
-    id.ends_with("-tab-gecko")
+/// The id a window's Gecko tab number `n` has in Mix: the first one keeps the short id older
+/// sessions were written with, the rest carry their number.
+pub fn tab_id_for(window: &str, n: u32) -> String {
+    if n <= 1 {
+        tab_id(window)
+    } else {
+        format!("{window}-tab-gecko-{n}")
+    }
 }
 
-/// Asks the page of the running host to load an address.
+/// The number of a Gecko tab id, or `None` when the id is not one.
+///
+/// `w1-tab-gecko` is tab 1; `w1-tab-gecko-2` and the ones after it are the tabs opened
+/// since multiple ones were possible.
+pub fn tab_number(id: &str) -> Option<u32> {
+    if id.ends_with("-tab-gecko") {
+        return Some(1);
+    }
+    let (prefix, number) = id.rsplit_once("-tab-gecko-")?;
+    if prefix.is_empty() || number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    number.parse::<u32>().ok().filter(|n| *n > 1)
+}
+
+/// Whether an id is one of the Gecko tabs of some window.
+pub fn is_tab(id: &str) -> bool {
+    tab_number(id).is_some()
+}
+
+/// The id the host knows the tab by. The host's ids are the tab numbers as text.
+pub fn host_tab(id: &str) -> Option<String> {
+    tab_number(id).map(|n| n.to_string())
+}
+
+/// The Mix tab id of a host tab, in the window the host is embedded in.
+pub fn mix_tab(window: &str, host: &str) -> Option<String> {
+    let n = host.parse::<u32>().ok().filter(|n| *n >= 1)?;
+    Some(tab_id_for(window, n))
+}
+
+/// Asks the host to open a tab with this Mix tab's number.
+pub fn open_tab(tab: &str, url: &str, active: bool) -> Result<(), String> {
+    bridge::send(bridge::Command::OpenTab {
+        tab: tab.to_string(),
+        url: url.to_string(),
+        active,
+    })
+}
+
+/// Asks the host to close one of its tabs.
+pub fn close_tab(tab: &str) -> Result<(), String> {
+    bridge::send(bridge::Command::CloseTab {
+        tab: tab.to_string(),
+    })
+}
+
+/// Asks the host to show one of its tabs.
+pub fn select_tab(tab: &str) -> Result<(), String> {
+    bridge::send(bridge::Command::SelectTab {
+        tab: tab.to_string(),
+    })
+}
+
+/// Asks the active host tab to load an address.
 pub fn navigate(url: &str) -> Result<(), String> {
     bridge::send(bridge::Command::Navigate {
         url: url.to_string(),
@@ -344,6 +412,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn gecko_tab_ids_carry_their_number_and_nothing_else_does() {
+        assert_eq!(tab_id("w2"), "w2-tab-gecko");
+        assert_eq!(tab_number("w2-tab-gecko"), Some(1));
+        assert_eq!(tab_id_for("w1", 1), "w1-tab-gecko");
+        assert_eq!(tab_id_for("w1", 3), "w1-tab-gecko-3");
+        assert_eq!(tab_number("w1-tab-gecko-3"), Some(3));
+        assert_eq!(host_tab("w1-tab-gecko-3").as_deref(), Some("3"));
+        assert_eq!(mix_tab("w1", "3").as_deref(), Some("w1-tab-gecko-3"));
+        assert_eq!(mix_tab("w1", "1").as_deref(), Some("w1-tab-gecko"));
+        assert!(is_tab("w1-tab-gecko"));
+        assert!(is_tab("w1-tab-gecko-2"));
+        assert!(!is_tab("w1-tab-0"));
+        assert!(!is_tab("w1-tab-gecko-0"));
+        assert!(!is_tab("w1-tab-gecko-1"));
+        assert!(!is_tab("w1-tab-gecko-x"));
+        assert!(!is_tab("w1-tab-gecko-2-x"));
+        assert_eq!(tab_number("w1-tab-gecko-02"), None);
     }
 
     /// A jar in the optimized layout holding one stored entry per file, whose content is

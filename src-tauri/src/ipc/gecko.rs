@@ -36,9 +36,13 @@ pub(crate) fn finish_shot(result: Result<Vec<u8>, String>) {
 pub(crate) async fn take_screenshot(
     app: &AppHandle,
     state: &AppState,
-    _id: &str,
+    id: &str,
     full: bool,
 ) -> Result<String, AppError> {
+    // The host captures the tab on screen; make sure that is the one asked for.
+    if let Some(host) = crate::gecko::host_tab(id) {
+        crate::gecko::select_tab(&host).map_err(gecko)?;
+    }
     let (sender, receiver) = std::sync::mpsc::channel();
     *SHOT.lock() = Some(sender);
     if let Err(err) = crate::gecko::screenshot(full) {
@@ -77,13 +81,12 @@ fn gecko(error: String) -> AppError {
 /// and writes nothing. Anything else - a blob: document the page made, a data: url - is
 /// written by the runtime itself to a path Mix picks in the downloads folder, and recorded
 /// once the host reports it is there.
-pub(crate) fn gecko_download(app: &AppHandle, id: u64, url: &str, name: &str) {
+pub(crate) fn gecko_download(app: &AppHandle, source: &str, id: u64, url: &str, name: &str) {
     let state = app.state::<AppState>();
     let target = crate::downloads::target_for(&crate::downloads::dir(&state), url, name);
     if url.starts_with("http://") || url.starts_with("https://") {
         crate::logging::info(&format!("gecko download via engine: {}", target.display()));
-        let source = crate::gecko::tab_id(crate::window::PRIMARY);
-        crate::downloads::start_with_engine_from(app, url, &target, &source);
+        crate::downloads::start_with_engine_from(app, url, &target, source);
         if let Err(err) = crate::gecko::download_cancel(id) {
             crate::logging::warn(&format!("gecko: cannot cancel the runtime's copy: {err}"));
         }
@@ -123,7 +126,13 @@ pub(crate) fn gecko_download_failed(id: u64, error: &str) {
 /// otherwise shown in the same overlay. There is no page of Mix that polls for the answer,
 /// so the prompt id is paired with the host's request id here and
 /// [`settle_gecko_permissions`] hands the answer back.
-pub(crate) fn gecko_permission_request(app: &AppHandle, id: u64, origin: &str, kind: &str) {
+pub(crate) fn gecko_permission_request(
+    app: &AppHandle,
+    caller: &str,
+    id: u64,
+    origin: &str,
+    kind: &str,
+) {
     if !crate::permissions::is_known_kind(kind) {
         crate::logging::warn(&format!(
             "gecko permission request for unknown kind {kind:?}"
@@ -149,7 +158,6 @@ pub(crate) fn gecko_permission_request(app: &AppHandle, id: u64, origin: &str, k
         let _ = crate::gecko::permission_answer(id, false);
         return;
     };
-    let caller = crate::gecko::tab_id(crate::window::PRIMARY);
     // Take the id before opening the overlay: opening it closes an earlier overlay, which
     // cancels every pending prompt of the window, so this prompt must not be recorded yet.
     let prompt = crate::permissions::next_id();
@@ -158,7 +166,7 @@ pub(crate) fn gecko_permission_request(app: &AppHandle, id: u64, origin: &str, k
         let _ = crate::gecko::permission_answer(id, false);
         return;
     }
-    crate::permissions::open_prompt_with_id(app, prompt, window.label(), &key, &caller);
+    crate::permissions::open_prompt_with_id(app, prompt, window.label(), &key, caller);
     GECKO_PERMITS.lock().insert(prompt, id);
     crate::logging::info(&format!("permission prompt {key}"));
 }
@@ -193,17 +201,18 @@ pub(crate) fn settle_gecko_permissions(app: &AppHandle) {
 /// started; there is no webview with an injected script whose gesture proof could be
 /// checked. The mark belongs to the Gecko tab, so switching away brings the strip back
 /// (see [`crate::window::reconcile_page_fullscreen`]).
-pub(crate) fn gecko_page_fullscreen(app: &AppHandle, on: bool) {
+pub(crate) fn gecko_page_fullscreen(app: &AppHandle, tab: &str, on: bool) {
     let state = app.state::<AppState>();
     let label = crate::window::PRIMARY;
-    let tab = crate::gecko::tab_id(label);
     {
         let mut set = state.windows.fullscreen.write();
         let mut marked = state.windows.fullscreen_tab.write();
         if on {
             set.insert(label.to_string());
-            marked.insert(label.to_string(), tab);
-        } else {
+            marked.insert(label.to_string(), tab.to_string());
+        } else if marked.get(label).is_some_and(|current| current == tab) {
+            // Only the tab whose page went fullscreen ends it; a page of another tab
+            // leaving fullscreen says nothing about the tab on screen.
             set.remove(label);
             marked.remove(label);
         }
@@ -212,6 +221,30 @@ pub(crate) fn gecko_page_fullscreen(app: &AppHandle, on: bool) {
         let _ = app.emit_to(label, "page:fullscreen", true);
     }
     let _ = crate::window::relayout(app, label);
+}
+
+/// Drops the fullscreen mark a Gecko tab put on the window when the host that carried the
+/// page is gone.
+pub(crate) fn gecko_clear_fullscreen(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let label = crate::window::PRIMARY;
+    let cleared = {
+        let mut set = state.windows.fullscreen.write();
+        let mut marked = state.windows.fullscreen_tab.write();
+        if marked
+            .get(label)
+            .is_some_and(|tab| crate::gecko::is_tab(tab))
+        {
+            set.remove(label);
+            marked.remove(label);
+            true
+        } else {
+            false
+        }
+    };
+    if cleared {
+        let _ = crate::window::relayout(app, label);
+    }
 }
 
 /// The address a Gecko view opens on when it is given none: the first of the pages a new tab
@@ -247,115 +280,248 @@ fn view_home(
     Some(start_page(settings))
 }
 
-/// Opens the Gecko view in the main window, or brings it to the front when it is open.
-///
-/// The tab goes in first, so the strip shows it while the runtime starts (about a second);
-/// a runtime that does not come up takes the tab back out again. A view that was already
-/// open keeps its tab and its page when the host fails to come forward.
-pub(crate) fn open_view(app: &AppHandle, label: &str, home: Option<&str>) -> Result<(), String> {
-    if label != crate::window::PRIMARY {
-        return Err("the Gecko view lives in the main window".to_string());
-    }
-    let id = crate::gecko::tab_id(label);
+/// The tabs the host is started with for a window: every Gecko tab of it, in tab order,
+/// with the selected one marked as the one on screen.
+fn start_tabs(state: &AppState, label: &str) -> Vec<crate::gecko::StartTab> {
+    let core = state.read_core(label);
+    let mut numbered: Vec<(u32, crate::gecko::StartTab)> = core
+        .tabs
+        .iter()
+        .filter_map(|tab| {
+            let n = crate::gecko::tab_number(&tab.id)?;
+            Some((
+                n,
+                crate::gecko::StartTab {
+                    tab: n.to_string(),
+                    url: tab.url.clone(),
+                    active: core.selected.as_deref() == Some(tab.id.as_str()),
+                },
+            ))
+        })
+        .collect();
+    numbered.sort_by_key(|(n, _)| *n);
+    numbered.into_iter().map(|(_, tab)| tab).collect()
+}
+
+/// Puts a new Gecko tab in the strip and in front, opens it in the host - starting the host
+/// when it is not up yet - and takes the row back out again when the runtime does not take
+/// the tab.
+fn add_gecko_row(app: &AppHandle, label: &str, url: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
-    // Cores come before settings: the other order is half of a deadlock with `tab_new`,
-    // which holds a core and then reads the settings. So the core is read, its guard gone,
-    // before the settings guard is taken.
-    let existing = {
-        let core = state.read_core(label);
-        core.tabs.iter().any(|tab| tab.id == id)
-    };
-    let home = {
-        let settings = state.settings.read();
-        view_home(home, existing, &settings)
-    };
-    let previous = {
+    let (id, previous) = {
         let mut core = state.write_core(label);
-        if !existing {
-            core.tabs.push(Tab {
-                id: id.clone(),
-                url: home.clone().unwrap_or_default(),
-                // Left empty on purpose: the ui names a tab that has not loaded yet, in the
-                // language it is running in.
-                title: String::new(),
-                zoom: 1.0,
-                pinned: false,
-                incognito: false,
-                icon: None,
-                loading: true,
-                scroll: 0.0,
-                scroll_url: String::new(),
-                alive: true,
-                last_active: 0,
-            });
-        }
+        let n = core
+            .tabs
+            .iter()
+            .filter_map(|tab| crate::gecko::tab_number(&tab.id))
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let id = crate::gecko::tab_id_for(label, n);
+        core.tabs.push(Tab {
+            id: id.clone(),
+            url: url.to_string(),
+            // Left empty on purpose: the ui names a tab that has not loaded yet, in the
+            // language it is running in.
+            title: String::new(),
+            zoom: 1.0,
+            pinned: false,
+            incognito: false,
+            icon: None,
+            loading: true,
+            scroll: 0.0,
+            scroll_url: String::new(),
+            alive: true,
+            last_active: 0,
+        });
         let previous = core.selected.replace(id.clone());
         core.touch(&id);
-        previous
+        (id, previous)
     };
     emit_tabs(app, label);
-    if let Err(err) = crate::gecko::open(app, label, home.as_deref()) {
+    let started = if crate::gecko::is_running() {
+        let host = crate::gecko::host_tab(&id).unwrap_or_else(|| "1".to_string());
+        crate::gecko::open_tab(&host, url, true)
+    } else {
+        let tabs = start_tabs(&state, label);
+        crate::gecko::start(app, label, &tabs)
+    };
+    if let Err(err) = started {
         let mut core = state.write_core(label);
-        if !existing {
-            core.tabs.retain(|tab| tab.id != id);
-            core.mru.retain(|entry| entry != &id);
+        core.tabs.retain(|tab| tab.id != id);
+        core.mru.retain(|entry| entry != &id);
+        for group in core.groups.iter_mut() {
+            group.members.retain(|member| member != &id);
         }
+        core.groups.retain(|group| !group.members.is_empty());
         if core.selected.as_deref() == Some(id.as_str()) {
             core.selected = previous
                 .filter(|previous| core.tabs.iter().any(|tab| &tab.id == previous))
                 .or_else(|| core.tabs.last().map(|tab| tab.id.clone()));
         }
         drop(core);
+        sync_visibility(app, label);
         emit_tabs(app, label);
         save_sessions(app);
         return Err(err);
     }
+    Ok(())
+}
+
+/// Adds a Gecko tab for `url` to the main window, opens it in the host and brings it to the
+/// front. Used to reopen a closed view tab, which is a new tab even when other Gecko tabs
+/// are open.
+pub(crate) fn open_gecko_tab(app: &AppHandle, label: &str, url: &str) -> Result<(), String> {
+    if label != crate::window::PRIMARY {
+        return Err("the Gecko view lives in the main window".to_string());
+    }
+    add_gecko_row(app, label, url)?;
     sync_visibility(app, label);
     emit_tabs(app, label);
     save_sessions(app);
-    match &home {
-        Some(home) => crate::logging::info(&format!("gecko: view opened on {home}")),
+    crate::logging::info(&format!("gecko: view opened on {url}"));
+    Ok(())
+}
+
+/// Opens the Gecko view in the main window, or brings it to the front when it is open.
+///
+/// A window can have any number of Gecko tabs; they all live in the one runtime of the
+/// window. With an address, that address loads in the Gecko tab the reader is on (the first
+/// Gecko tab when another kind of tab is on screen; a new tab when the window has none).
+/// Without one, a view that is not open gets the page a new tab would use and one that is
+/// already open just comes forward. The row goes in first, so the strip shows it while the
+/// runtime starts (about a second); a runtime that does not come up takes a new row back
+/// out again.
+pub(crate) fn open_view(app: &AppHandle, label: &str, home: Option<&str>) -> Result<(), String> {
+    if label != crate::window::PRIMARY {
+        return Err("the Gecko view lives in the main window".to_string());
+    }
+    let state = app.state::<AppState>();
+    let requested = home
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_string);
+    let existing = {
+        let core = state.read_core(label);
+        core.tabs
+            .iter()
+            .find(|tab| crate::gecko::is_tab(&tab.id))
+            .map(|tab| tab.id.clone())
+    };
+    let Some(first) = existing else {
+        let target = {
+            let settings = state.settings.read();
+            view_home(requested.as_deref(), false, &settings).unwrap_or_default()
+        };
+        return open_gecko_tab(app, label, &target);
+    };
+    // Cores come before settings: the other order is half of a deadlock with `tab_new`,
+    // which holds a core and then reads the settings. So the core is read, its guard gone,
+    // before the settings guard is taken.
+    let (target, previous) = {
+        let mut core = state.write_core(label);
+        let target = core
+            .selected
+            .clone()
+            .filter(|id| crate::gecko::is_tab(id) && core.tabs.iter().any(|tab| &tab.id == id))
+            .unwrap_or(first);
+        let previous = core.selected.replace(target.clone());
+        core.touch(&target);
+        (target, previous)
+    };
+    emit_tabs(app, label);
+    if !crate::gecko::is_running() {
+        let tabs = start_tabs(&state, label);
+        if let Err(err) = crate::gecko::start(app, label, &tabs) {
+            let mut core = state.write_core(label);
+            if core.selected.as_deref() == Some(target.as_str()) {
+                core.selected = previous
+                    .filter(|previous| core.tabs.iter().any(|tab| &tab.id == previous))
+                    .or_else(|| core.tabs.last().map(|tab| tab.id.clone()));
+            }
+            drop(core);
+            emit_tabs(app, label);
+            return Err(err);
+        }
+    }
+    sync_visibility(app, label);
+    emit_tabs(app, label);
+    if let Some(url) = requested.as_deref() {
+        navigate(app, &state, &target, url).map_err(|err| err.message)?;
+    }
+    save_sessions(app);
+    match &requested {
+        Some(url) => crate::logging::info(&format!("gecko: view opened on {url}")),
         None => crate::logging::info("gecko: view brought to the front"),
     }
     Ok(())
 }
 
-/// Starts the runtime for the Gecko tab a restored window already has in its strip.
+/// Starts the runtime for the Gecko tabs a restored window already has in its strip.
 ///
-/// A restored window puts the tab row in place like any other, and this fills it. Unlike
-/// [`open_view`] the tab is already there and the session has already decided whether it is
-/// selected. A runtime that does not come up takes the tab out again, the same way opening
-/// the view does; a runtime that does come up while the user has already closed the tab
-/// stays hidden, ready for the next time the view is opened.
-pub(crate) fn restore_gecko_view(app: &AppHandle, label: &str, url: &str) {
-    let id = crate::gecko::tab_id(label);
+/// A restored window puts the tab rows in place like any other, and this fills them: the
+/// host starts once with every Gecko tab of the window, and the session has already decided
+/// which one is selected. A runtime that does not come up takes the rows out again, the
+/// same way opening the view does; a runtime that does come up while the user has already
+/// closed the tabs stays hidden, ready for the next time the view is opened.
+pub(crate) fn restore_gecko_view(app: &AppHandle, label: &str) {
     let state = app.state::<AppState>();
-    let present = state.read_core(label).tabs.iter().any(|tab| tab.id == id);
-    if !present {
+    let count = state
+        .read_core(label)
+        .tabs
+        .iter()
+        .filter(|tab| crate::gecko::is_tab(&tab.id))
+        .count();
+    if count == 0 {
         return;
     }
-    crate::logging::info(&format!("gecko: restoring the view on {url}"));
-    if let Err(err) = crate::gecko::open(app, label, (!url.is_empty()).then_some(url)) {
+    crate::logging::info(&format!("gecko: restoring {count} view tab(s)"));
+    let tabs = start_tabs(&state, label);
+    if let Err(err) = crate::gecko::start(app, label, &tabs) {
         crate::logging::warn(&format!("gecko: the restored view did not start: {err}"));
-        let mut core = state.write_core(label);
-        if let Some(index) = core.tabs.iter().position(|tab| tab.id == id) {
-            core.tabs.remove(index);
-            core.mru.retain(|entry| entry != &id);
-            if core.selected.as_deref() == Some(id.as_str()) {
-                core.selected = core
-                    .tabs
-                    .get(index)
-                    .or_else(|| core.tabs.last())
-                    .map(|tab| tab.id.clone());
+        let changed = {
+            let mut core = state.write_core(label);
+            let selected_gecko = core.selected.as_deref().is_some_and(crate::gecko::is_tab);
+            let first_index = core
+                .tabs
+                .iter()
+                .position(|tab| crate::gecko::is_tab(&tab.id));
+            let fallback = first_index.and_then(|index| {
+                core.tabs[index..]
+                    .iter()
+                    .find(|tab| !crate::gecko::is_tab(&tab.id))
+                    .or_else(|| {
+                        core.tabs[..index]
+                            .iter()
+                            .rev()
+                            .find(|tab| !crate::gecko::is_tab(&tab.id))
+                    })
+                    .map(|tab| tab.id.clone())
+            });
+            let before = core.tabs.len();
+            core.tabs.retain(|tab| !crate::gecko::is_tab(&tab.id));
+            core.mru.retain(|entry| !crate::gecko::is_tab(entry));
+            for group in core.groups.iter_mut() {
+                group.members.retain(|member| !crate::gecko::is_tab(member));
             }
+            core.groups.retain(|group| !group.members.is_empty());
+            if selected_gecko {
+                core.selected = fallback.or_else(|| core.tabs.last().map(|tab| tab.id.clone()));
+            }
+            before != core.tabs.len()
+        };
+        if changed {
+            sync_visibility(app, label);
+            emit_tabs(app, label);
+            save_sessions(app);
         }
-        drop(core);
-        sync_visibility(app, label);
-        emit_tabs(app, label);
-        save_sessions(app);
         return;
     }
-    let still_there = state.read_core(label).tabs.iter().any(|tab| tab.id == id);
+    let still_there = state
+        .read_core(label)
+        .tabs
+        .iter()
+        .any(|tab| crate::gecko::is_tab(&tab.id));
     if !still_there {
         crate::gecko::set_visible(false);
         return;
@@ -379,24 +545,39 @@ pub async fn gecko_open(
     open_view(&app, window.label(), home.as_deref()).map_err(gecko)
 }
 
-/// Puts what the host reported into the Gecko tab and tells the strip, so the tab shows the
-/// address and title of the page that is really on screen.
+/// Puts what the host reported for one of its tabs into that tab of the strip and tells the
+/// strip, so the tab shows the address and title of the page that is really on screen.
 ///
 /// Runs on the thread the channel answers on, and the lock is not held while the strip is
 /// told: `emit_tabs` reads the cores itself.
-pub(crate) fn apply_status(app: &AppHandle, status: &crate::gecko::Status) {
+pub(crate) fn apply_state(
+    app: &AppHandle,
+    host_tab: &str,
+    url: &str,
+    title: &str,
+    loading: bool,
+    _can_go_back: bool,
+    _can_go_forward: bool,
+) {
     // Before its first page the host has no address to report, and the tab keeps the one it
     // was opened with.
-    if status.url.is_empty() {
+    if url.is_empty() {
         return;
     }
     let state = app.state::<AppState>();
     let label = crate::window::PRIMARY;
-    let id = crate::gecko::tab_id(label);
+    let Some(id) = crate::gecko::mix_tab(label, host_tab) else {
+        return;
+    };
     // Read before a core lock is taken: the zoom store is another lock, and the order the
-    // rest of the app takes them is core first or zoom alone.
-    let remembered = if status.url.starts_with("http://") || status.url.starts_with("https://") {
-        Some(state.zoom().level_for(&status.url))
+    // rest of the app takes them is core first or zoom alone. The zoom is the page's own,
+    // so only a page in the tab on screen applies the level remembered for its site; a
+    // background tab loading does not change the zoom of the one being looked at.
+    let on_screen = state
+        .try_read_core(label)
+        .is_some_and(|core| core.selected.as_deref() == Some(id.as_str()));
+    let remembered = if on_screen && (url.starts_with("http://") || url.starts_with("https://")) {
+        Some(state.zoom().level_for(url))
     } else {
         None
     };
@@ -408,11 +589,10 @@ pub(crate) fn apply_status(app: &AppHandle, status: &crate::gecko::Status) {
         let Some(tab) = core.tabs.iter_mut().find(|tab| tab.id == id) else {
             return;
         };
-        let changed =
-            tab.url != status.url || tab.title != status.title || tab.loading != status.loading;
-        tab.url = status.url.clone();
-        tab.title = status.title.clone();
-        tab.loading = status.loading;
+        let changed = tab.url != url || tab.title != title || tab.loading != loading;
+        tab.url = url.to_string();
+        tab.title = title.to_string();
+        tab.loading = loading;
         // A zoom remembered for the site follows the page the way it does for a webview tab.
         if let Some(level) = remembered {
             if (level - tab.zoom).abs() > f64::EPSILON {
@@ -427,7 +607,7 @@ pub(crate) fn apply_status(app: &AppHandle, status: &crate::gecko::Status) {
             crate::logging::warn(&format!("gecko: cannot set zoom: {err}"));
         }
         crate::ipc::tell_zoom(app, label, level);
-        crate::logging::info(&format!("zoom {level:.1} for {}", status.url));
+        crate::logging::info(&format!("zoom {level:.1} for {url}"));
     }
     if changed {
         emit_tabs(app, label);
@@ -435,25 +615,149 @@ pub(crate) fn apply_status(app: &AppHandle, status: &crate::gecko::Status) {
     // The address bar and the history hear about the page the same way they do for a webview
     // tab, once the load has finished: publish_loaded records the visit once per address and
     // tells the chrome strip where the reader is.
-    if !status.loading {
-        crate::window::publish_loaded(app, &id, &status.url);
+    if !loading {
+        crate::window::publish_loaded(app, &id, url);
     }
 }
 
-/// Closes the Gecko tab when its view is gone for good: the runtime was closed by hand, or
-/// the channel broke. A row with nothing behind it could only be a tab that never loads.
-pub(crate) fn close_tab(app: &AppHandle) {
-    let Some(window) = app.get_window(crate::window::PRIMARY) else {
+/// A tab the host opened because an extension asked for one: its row joins the strip, and
+/// the host's `tab-selected` that follows moves the selection when it was opened in front.
+pub(crate) fn host_tab_opened(app: &AppHandle, host_tab: &str, url: &str) {
+    let label = crate::window::PRIMARY;
+    let Some(id) = crate::gecko::mix_tab(label, host_tab) else {
         return;
     };
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let state = app.state::<AppState>();
-        let id = crate::gecko::tab_id(crate::window::PRIMARY);
-        if let Err(err) = tab_close(app.clone(), window, state, id, None).await {
-            crate::logging::warn(&format!("gecko: closing the tab failed: {err:?}"));
+    let state = app.state::<AppState>();
+    let added = {
+        let mut core = state.write_core(label);
+        if core.tabs.iter().any(|tab| tab.id == id) {
+            false
+        } else {
+            core.tabs.push(Tab {
+                id: id.clone(),
+                url: if url.is_empty() {
+                    "about:blank".to_string()
+                } else {
+                    url.to_string()
+                },
+                title: String::new(),
+                zoom: 1.0,
+                pinned: false,
+                incognito: false,
+                icon: None,
+                loading: true,
+                scroll: 0.0,
+                scroll_url: String::new(),
+                alive: true,
+                last_active: 0,
+            });
+            true
         }
-    });
+    };
+    if added {
+        crate::logging::info(&format!("tab {id} opened in the view"));
+        emit_tabs(app, label);
+        save_sessions(app);
+    }
+}
+
+/// The host made one of its tabs the one on screen (an extension activated it): the strip
+/// follows, and the view comes forward when it was hidden.
+pub(crate) fn host_tab_selected(app: &AppHandle, host_tab: &str) {
+    let label = crate::window::PRIMARY;
+    let Some(id) = crate::gecko::mix_tab(label, host_tab) else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    let changed = {
+        let mut core = state.write_core(label);
+        if !core.tabs.iter().any(|tab| tab.id == id)
+            || core.selected.as_deref() == Some(id.as_str())
+        {
+            false
+        } else {
+            core.selected = Some(id.clone());
+            core.touch(&id);
+            true
+        }
+    };
+    if changed {
+        sync_visibility(app, label);
+        emit_tabs(app, label);
+        save_sessions(app);
+    }
+}
+
+/// The host closed one of its tabs (an extension removed it): the row goes, unless the host
+/// closed it because Mix asked, in which case Mix has taken the row out already.
+pub(crate) fn host_tab_closed(app: &AppHandle, host_tab: &str) {
+    let label = crate::window::PRIMARY;
+    let Some(id) = crate::gecko::mix_tab(label, host_tab) else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    if !state.read_core(label).tabs.iter().any(|tab| tab.id == id) {
+        return;
+    }
+    crate::logging::info(&format!("tab {id} closed in the view"));
+    if let super::tabs::CloseOutcome::NewTab(url) =
+        super::tabs::close_tab_row(app, label, &id, false, false)
+    {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(window) = app.get_window(label) {
+                let state = app.state::<AppState>();
+                let _ =
+                    super::tabs::tab_new(app.clone(), window, state, Some(url), None, None).await;
+            }
+        });
+    }
+}
+
+/// Takes every Gecko tab out of the main window when the host is gone for good: the runtime
+/// was closed by hand, or the channel broke. A row with nothing behind it could only be a
+/// tab that never loads.
+pub(crate) fn close_gecko_tabs(app: &AppHandle) {
+    let label = crate::window::PRIMARY;
+    let state = app.state::<AppState>();
+    let changed = {
+        let mut core = state.write_core(label);
+        let selected_gecko = core.selected.as_deref().is_some_and(crate::gecko::is_tab);
+        let first_index = core
+            .tabs
+            .iter()
+            .position(|tab| crate::gecko::is_tab(&tab.id));
+        let fallback = first_index.and_then(|index| {
+            core.tabs[index..]
+                .iter()
+                .find(|tab| !crate::gecko::is_tab(&tab.id))
+                .or_else(|| {
+                    core.tabs[..index]
+                        .iter()
+                        .rev()
+                        .find(|tab| !crate::gecko::is_tab(&tab.id))
+                })
+                .map(|tab| tab.id.clone())
+        });
+        let before = core.tabs.len();
+        core.tabs.retain(|tab| !crate::gecko::is_tab(&tab.id));
+        core.mru.retain(|entry| !crate::gecko::is_tab(entry));
+        for group in core.groups.iter_mut() {
+            group.members.retain(|member| !crate::gecko::is_tab(member));
+        }
+        core.groups.retain(|group| !group.members.is_empty());
+        if selected_gecko {
+            core.selected = fallback.or_else(|| core.tabs.last().map(|tab| tab.id.clone()));
+        }
+        before != core.tabs.len()
+    };
+    if !changed {
+        return;
+    }
+    crate::logging::info("gecko: host gone, its tabs closed");
+    sync_visibility(app, label);
+    emit_tabs(app, label);
+    save_sessions(app);
 }
 
 /// Loads an address in the Gecko view, for `tab_navigate`.
@@ -474,6 +778,10 @@ pub(crate) fn navigate(
         ));
     };
     let target = target.to_string();
+    // The host loads addresses in the tab on screen; make sure that is this one.
+    if let Some(host) = crate::gecko::host_tab(id) {
+        crate::gecko::select_tab(&host).map_err(gecko)?;
+    }
     crate::gecko::navigate(&target).map_err(gecko)?;
     {
         let mut core = state.write_core(window_of_tab(id));
@@ -905,7 +1213,9 @@ mod tests {
         assert_eq!(window_of_tab(&id), "w2");
         assert!(crate::gecko::is_tab(&id));
         assert!(!crate::gecko::is_tab("w1-tab-0"));
-        assert!(!crate::gecko::is_tab("w1-tab-gecko-2"));
+        // A window may hold several Gecko tabs; the ones after the first carry their number.
+        assert!(crate::gecko::is_tab("w1-tab-gecko-2"));
+        assert_eq!(window_of_tab("w1-tab-gecko-2"), "w1");
     }
 
     #[test]

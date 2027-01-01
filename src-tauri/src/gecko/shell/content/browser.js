@@ -1,12 +1,12 @@
 // Window script of the Mix Gecko host (chrome://app/content/browser.xhtml).
 //
-// The host runs inside an official Firefox ESR build that Mix starts with -app. It owns one
-// remote <browser>, loads unpacked extensions for the session and talks to Mix over a local
-// HTTP channel: commands are long-polled from Mix, events are posted to it.
+// The host runs inside an official Firefox ESR build that Mix starts with -app. It owns a
+// stack of remote <browser> elements - one per tab, created here and switched by making
+// the selected one visible - loads unpacked extensions for the session and talks to Mix
+// over a local HTTP channel: commands are long-polled from Mix, events are posted to it.
 //
-// The page runs in the extension process (remoteType="extension"), so a page an extension
-// opens is a privileged extension page; ordinary pages share that process because the host
-// has a single <browser>.
+// The pages run in the extension process (remoteType="extension"), so a page an extension
+// opens is a privileged extension page; ordinary pages share that process.
 
 "use strict";
 
@@ -30,18 +30,39 @@ const config = {
   token: readEnv("MIX_GECKO_TOKEN"),
   title: readEnv("MIX_GECKO_WINDOW") || "Mix Gecko",
   home: readEnv("MIX_GECKO_HOME"),
+  tabs: [],
   extensions: [],
   logFile: readEnv("MIX_GECKO_LOG"),
 };
 
 let configError = "";
 try {
+  const raw = readEnv("MIX_GECKO_TABS");
+  if (raw) {
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list)) {
+      throw new Error("not a list");
+    }
+    for (const entry of list) {
+      if (entry && typeof entry.tab === "string" && entry.tab) {
+        config.tabs.push({
+          tab: entry.tab,
+          url: typeof entry.url === "string" ? entry.url : "",
+          active: !!entry.active,
+        });
+      }
+    }
+  }
+} catch (e) {
+  configError = String(e);
+}
+try {
   const list = JSON.parse(readEnv("MIX_GECKO_EXTENSIONS") || "[]");
   if (Array.isArray(list)) {
     config.extensions = list.filter(entry => typeof entry === "string" && entry);
   }
 } catch (e) {
-  configError = String(e);
+  configError = configError || String(e);
 }
 
 // Mix finds the window by this title and turns it into a child window; the title carries a
@@ -55,13 +76,21 @@ try {
   // the window manager may refuse
 }
 
-let browserEl = null;
-let loading = false;
+let tabsEl = null;
+let viewsEl = null;
 let channelOpen = false;
 let logStream = null;
 const queued = [];
 const installed = new Map();
 const apiCalls = new Map();
+
+// The tabs of this host, by the id Mix knows them by. One <browser> per tab lives in the
+// stack and only the selected one is shown; the hidden <tabs> element gives the extension
+// APIs real tab elements to watch for their events.
+const hostTabs = new Map();
+const tabByNative = new WeakMap();
+let activeTab = null;
+let nextTabNumber = 1;
 
 // ---------------------------------------------------------------------------------------
 // Logging and the channel to Mix
@@ -170,39 +199,88 @@ const bridge = {
 
 async function handleCommand(command) {
   switch (command.type) {
-    case "navigate":
-      navigate(command.url);
+    case "open-tab":
+      openTabFromMix(command);
       break;
-    case "go-back":
-      browserEl.goBack();
+    case "close-tab":
+      closeTabFromMix(command);
       break;
-    case "go-forward":
-      browserEl.goForward();
+    case "select-tab":
+      selectTabFromMix(command);
       break;
-    case "reload":
-      browserEl.reload();
+    case "navigate": {
+      const tab = activeOrWarn(command.type);
+      if (tab) {
+        navigate(tab, command.url);
+      }
       break;
-    case "stop":
-      browserEl.stop();
+    }
+    case "go-back": {
+      const tab = activeOrWarn(command.type);
+      if (tab) {
+        tab.browser.goBack();
+      }
       break;
+    }
+    case "go-forward": {
+      const tab = activeOrWarn(command.type);
+      if (tab) {
+        tab.browser.goForward();
+      }
+      break;
+    }
+    case "reload": {
+      const tab = activeOrWarn(command.type);
+      if (tab) {
+        tab.browser.reload();
+      }
+      break;
+    }
+    case "stop": {
+      const tab = activeOrWarn(command.type);
+      if (tab) {
+        tab.browser.stop();
+      }
+      break;
+    }
     case "install-extension":
       await installExtension(command.path);
       break;
-    case "set-zoom":
-      setZoom(command.level);
+    case "set-zoom": {
+      const tab = activeOrWarn(command.type);
+      if (tab) {
+        setZoom(tab, command.level);
+      }
       break;
-    case "find":
-      findInPage(command.text, command.backward, command.restart);
+    }
+    case "find": {
+      const tab = activeOrWarn(command.type);
+      if (tab) {
+        findInPage(tab, command.text, command.backward, command.restart);
+      }
       break;
-    case "print":
-      await printPage();
+    }
+    case "print": {
+      const tab = activeOrWarn(command.type);
+      if (tab) {
+        await printPage(tab);
+      }
       break;
-    case "set-muted":
-      setMuted(!!command.muted);
+    }
+    case "set-muted": {
+      const tab = activeOrWarn(command.type);
+      if (tab) {
+        setMuted(tab, !!command.muted);
+      }
       break;
-    case "screenshot":
-      await screenshot(!!command.full);
+    }
+    case "screenshot": {
+      const tab = activeOrWarn(command.type);
+      if (tab) {
+        await screenshot(tab, !!command.full);
+      }
       break;
+    }
     case "bind-shortcuts":
       bindShortcuts(command.combos);
       break;
@@ -229,27 +307,335 @@ async function handleCommand(command) {
   }
 }
 
+function activeOrWarn(commandType) {
+  if (activeTab) {
+    return activeTab;
+  }
+  log(`command ${commandType} has no tab on screen`, "warn");
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------
+// Tabs
+// ---------------------------------------------------------------------------------------
+
+function dispatchTabEvent(tab, type, detail) {
+  try {
+    const event = new CustomEvent(type, { bubbles: true, detail: detail || {} });
+    tab.nativeTab.dispatchEvent(event);
+  } catch (e) {
+    log(`tab event ${type} failed: ${e}`, "warn");
+  }
+}
+
+// A <tab> is a real element in a hidden <tabs> container: extension code expects a native
+// tab to be an event target whose events bubble up to the window, to have a parent node
+// while it exists and to carry the fields tabbrowser puts on it. The fields are own
+// properties of the element, defined once below.
+function decorateNativeTab(tab) {
+  const el = tab.nativeTab;
+  const field = (name, initial) => {
+    let value = initial;
+    Object.defineProperty(el, name, {
+      configurable: true,
+      get: () => value,
+      set: next => {
+        value = next;
+      },
+    });
+  };
+  field("linkedBrowser", tab.browser);
+  field("browser", tab.browser);
+  field("linkedPanel", tab.browser);
+  field("documentGlobal", window);
+  field("_tPos", 0);
+  field("soundPlaying", false);
+  field("muted", false);
+  field("muteReason", null);
+  field("lastAccessed", Date.now());
+  field("pinned", false);
+  field("multiselected", false);
+  field("successor", null);
+  field("group", null);
+  field("splitview", null);
+  field("hidden", false);
+  field("selected", false);
+  field("closing", false);
+  field("undiscardable", false);
+  field("openerTab", null);
+  field("image", "");
+  field("label", "");
+  el.toggleMuteAudio = reason => {
+    const muted = !el.muted;
+    try {
+      if (muted) {
+        tab.browser.mute();
+      } else {
+        tab.browser.unmute();
+      }
+    } catch (e) {
+      log(`cannot change mute: ${e}`, "error");
+    }
+    el.muted = muted;
+    el.muteReason = muted ? reason || null : null;
+    reportAudio(tab);
+  };
+}
+
+function reindexTabs() {
+  if (!tabsEl) {
+    return;
+  }
+  const tabs = tabsEl.children;
+  for (let index = 0; index < tabs.length; index++) {
+    tabs[index]._tPos = index;
+  }
+}
+
+function setActiveFlag(browser, on) {
+  try {
+    const bc = browser.browsingContext;
+    if (bc) {
+      bc.isActive = on;
+    }
+  } catch (e) {
+    // the browser has no browsing context yet
+  }
+}
+
+function createHostTab(id, url, options = {}) {
+  const key = String(id);
+  const browser = document.createXULElement("browser");
+  browser.setAttribute("remote", "true");
+  browser.setAttribute("remoteType", "extension");
+  browser.setAttribute("type", "content");
+  browser.setAttribute("messagemanagergroup", "browsers");
+  browser.setAttribute("flex", "1");
+  browser.style.display = "none";
+  viewsEl.appendChild(browser);
+
+  const nativeTab = document.createXULElement("tab");
+  tabsEl.appendChild(nativeTab);
+
+  const tab = {
+    id: key,
+    browser,
+    nativeTab,
+    loading: false,
+    audioPlaying: false,
+    findReady: false,
+    pendingVisit: null,
+    iconURL: "",
+  };
+  tabByNative.set(nativeTab, tab);
+  decorateNativeTab(tab);
+  hostTabs.set(key, tab);
+
+  const number = Number(key);
+  if (Number.isFinite(number) && Math.floor(number) === number && number >= nextTabNumber) {
+    nextTabNumber = Math.floor(number) + 1;
+  }
+  reindexTabs();
+  watchTab(tab);
+  for (const listener of tabProgressListeners) {
+    attachProgressListener(tab, listener);
+  }
+  dispatchTabEvent(tab, "TabOpen", { adoptedTab: null });
+  if (options.emitOpened) {
+    emit({ type: "tab-opened", tab: key, url: url || "" });
+  }
+  if (url) {
+    // Loading in a microtask lets `tabTracker.addTabReadyBlocker`, called right after
+    // `gBrowser.addTab` returns, see the tab before the page commits.
+    Promise.resolve().then(() => {
+      if (hostTabs.get(key) === tab) {
+        navigate(tab, url);
+      }
+    });
+  }
+  if (options.active) {
+    selectHostTab(tab);
+  }
+  return tab;
+}
+
+function selectHostTab(tab, options = {}) {
+  if (!tab || hostTabs.get(tab.id) !== tab || activeTab === tab) {
+    return;
+  }
+  const previous = activeTab;
+  if (previous) {
+    if (fullscreenActive && fullscreenTabId === previous.id) {
+      // Firefox leaves fullscreen when the tab changes; so does the host.
+      leavePageFullscreen();
+    }
+    previous.browser.style.display = "none";
+    setActiveFlag(previous.browser, false);
+    previous.nativeTab.selected = false;
+  }
+  activeTab = tab;
+  tab.browser.style.display = "";
+  setActiveFlag(tab.browser, true);
+  tab.nativeTab.selected = true;
+  tab.nativeTab.lastAccessed = Date.now();
+  dispatchTabEvent(tab, "TabSelect", {
+    previousTab: previous ? previous.nativeTab : undefined,
+  });
+  if (options.notifyMix !== false) {
+    emit({ type: "tab-selected", tab: tab.id });
+  }
+}
+
+function detachProgressListeners(tab) {
+  for (const [listener, perBrowser] of progressAdapters) {
+    const adapter = perBrowser.get(tab.browser);
+    if (adapter) {
+      try {
+        tab.browser.removeProgressListener(adapter);
+      } catch (e) {
+        // the browser is already gone
+      }
+      perBrowser.delete(tab.browser);
+      if (perBrowser.size === 0) {
+        progressAdapters.delete(listener);
+      }
+    }
+  }
+}
+
+function removeHostTab(tab, options = {}) {
+  if (!tab || hostTabs.get(tab.id) !== tab) {
+    return;
+  }
+  const wasActive = activeTab === tab;
+  const index = Array.prototype.indexOf.call(tabsEl.children, tab.nativeTab);
+  if (fullscreenActive && fullscreenTabId === tab.id) {
+    leavePageFullscreen();
+  }
+  dispatchTabEvent(tab, "TabClose", { adoptedBy: null });
+  detachProgressListeners(tab);
+  hostTabs.delete(tab.id);
+  if (activeTab === tab) {
+    activeTab = null;
+  }
+  try {
+    tab.browser.remove();
+  } catch (e) {
+    // already removed
+  }
+  try {
+    tab.nativeTab.remove();
+  } catch (e) {
+    // already removed
+  }
+  reindexTabs();
+  if (options.notifyMix !== false) {
+    emit({ type: "tab-closed", tab: tab.id });
+  }
+  if (wasActive) {
+    const remaining = tabsEl.children;
+    if (remaining.length) {
+      const at = Math.max(0, Math.min(index, remaining.length - 1));
+      const next = tabByNative.get(remaining[at]);
+      if (next) {
+        selectHostTab(next, { notifyMix: options.notifyMix !== false });
+      }
+    }
+  }
+}
+
+// An extension asked for a tab: it was created through the gBrowser stand-in and already
+// announced itself with `tab-opened`; Mix adds the row of the strip for it.
+function openNewHostTab(url) {
+  const id = String(nextTabNumber++);
+  return createHostTab(id, url, { emitOpened: true, active: true });
+}
+
+function openTabFromMix(command) {
+  const id = String(command.tab || "");
+  if (!id) {
+    return;
+  }
+  const existing = hostTabs.get(id);
+  if (existing) {
+    if (command.url) {
+      navigate(existing, command.url);
+    }
+    if (command.active) {
+      selectHostTab(existing);
+    }
+    return;
+  }
+  createHostTab(id, command.url || "", { active: !!command.active });
+}
+
+function closeTabFromMix(command) {
+  const tab = hostTabs.get(String(command.tab || ""));
+  if (!tab) {
+    log(`close-tab: no tab ${command.tab}`, "warn");
+    return;
+  }
+  // Mix chose which tab follows, so the one picked here silently is replaced by the
+  // `select-tab` Mix sends next; nothing is reported back.
+  removeHostTab(tab, { notifyMix: false });
+}
+
+function selectTabFromMix(command) {
+  const tab = hostTabs.get(String(command.tab || ""));
+  if (!tab) {
+    log(`select-tab: no tab ${command.tab}`, "warn");
+    return;
+  }
+  selectHostTab(tab);
+}
+
+function tabForBrowserElement(browser) {
+  for (const tab of hostTabs.values()) {
+    if (tab.browser === browser) {
+      return tab;
+    }
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------------------
 // The page
 // ---------------------------------------------------------------------------------------
 
-function reportState() {
+function reportState(tab) {
   let url = "";
   let title = "";
   let canGoBack = false;
   let canGoForward = false;
   try {
-    url = browserEl.currentURI ? browserEl.currentURI.spec : "";
-    title = browserEl.contentTitle || "";
-    canGoBack = !!browserEl.canGoBack;
-    canGoForward = !!browserEl.canGoForward;
+    url = tab.browser.currentURI ? tab.browser.currentURI.spec : "";
+    title = tab.browser.contentTitle || "";
+    canGoBack = !!tab.browser.canGoBack;
+    canGoForward = !!tab.browser.canGoForward;
   } catch (e) {
     // the browser is not ready yet
   }
-  emit({ type: "state", url, title, loading, canGoBack, canGoForward });
+  if (tab.loading) {
+    tab.nativeTab.setAttribute("busy", "true");
+  } else {
+    tab.nativeTab.removeAttribute("busy");
+  }
+  if (title) {
+    tab.nativeTab.label = title;
+  }
+  emit({
+    type: "state",
+    tab: tab.id,
+    url,
+    title,
+    loading: tab.loading,
+    canGoBack,
+    canGoForward,
+  });
 }
 
-function watchPage() {
+function watchTab(tab) {
+  const browser = tab.browser;
   const { STATE_START, STATE_STOP, STATE_IS_NETWORK } = Ci.nsIWebProgressListener;
   const listener = {
     QueryInterface: ChromeUtils.generateQI([
@@ -258,7 +644,7 @@ function watchPage() {
     ]),
     onLocationChange(webProgress) {
       if (webProgress.isTopLevel) {
-        reportState();
+        reportState(tab);
       }
     },
     onStateChange(webProgress, request, stateFlags) {
@@ -266,15 +652,15 @@ function watchPage() {
         return;
       }
       if (stateFlags & STATE_START) {
-        loading = true;
+        tab.loading = true;
       } else if (stateFlags & STATE_STOP) {
-        loading = false;
+        tab.loading = false;
       } else {
         return;
       }
-      reportState();
-      if (!loading) {
-        notePageStopped();
+      reportState(tab);
+      if (!tab.loading) {
+        notePageStopped(tab);
       }
     },
     onProgressChange() {},
@@ -283,16 +669,29 @@ function watchPage() {
     onContentBlockingEvent() {},
     onRefreshAttempted() {},
   };
-  browserEl.addProgressListener(listener, Ci.nsIWebProgress.NOTIFY_ALL);
+  browser.addProgressListener(listener, Ci.nsIWebProgress.NOTIFY_ALL);
   // The page is in another process, and its title reaches the element as `pagetitlechanged`,
   // which is what Firefox's own tab strip listens for. `DOMTitleChanged` is the event of a
   // document in this process and never comes here: a title the page sets after it has loaded
   // - from its own script, from a content script, from a single page app - used to go
   // unnoticed, and the tab kept the title the page had when it finished loading.
-  browserEl.addEventListener("pagetitlechanged", () => {
-    reportState();
-    noteTitleChanged();
+  browser.addEventListener("pagetitlechanged", () => {
+    reportState(tab);
+    noteTitleChanged(tab);
   });
+  try {
+    browser.addEventListener("DOMAudioPlaybackStarted", () => {
+      tab.audioPlaying = true;
+      reportAudio(tab);
+    });
+    browser.addEventListener("DOMAudioPlaybackStopped", () => {
+      tab.audioPlaying = false;
+      reportAudio(tab);
+    });
+  } catch (e) {
+    log(`audio state is not available: ${e}`, "warn");
+  }
+  installFinder(tab);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -307,7 +706,6 @@ function watchPage() {
 // taken when the load finishes; a page that sets its title afterwards is written when the
 // title shows up, waiting at most a few seconds for it.
 const HISTORY_TITLE_WAIT_MS = 3000;
-let pendingVisit = null;
 let historyWrites = Promise.resolve();
 
 function queueVisit(url, title) {
@@ -329,71 +727,71 @@ function queueVisit(url, title) {
   });
 }
 
-function settlePendingVisit(title) {
-  if (!pendingVisit) {
+function settlePendingVisit(tab, title) {
+  if (!tab.pendingVisit) {
     return;
   }
-  const visit = pendingVisit;
-  pendingVisit = null;
+  const visit = tab.pendingVisit;
+  tab.pendingVisit = null;
   clearTimeout(visit.timer);
   queueVisit(visit.url, title || "");
 }
 
-function notePageStopped() {
+function notePageStopped(tab) {
   let url = "";
   let title = "";
   try {
-    url = browserEl.currentURI ? browserEl.currentURI.spec : "";
-    title = browserEl.contentTitle || "";
+    url = tab.browser.currentURI ? tab.browser.currentURI.spec : "";
+    title = tab.browser.contentTitle || "";
   } catch (e) {
     return;
   }
   // A page still waiting for its title has been left behind by this load.
-  if (pendingVisit && pendingVisit.url !== url) {
-    settlePendingVisit("");
+  if (tab.pendingVisit && tab.pendingVisit.url !== url) {
+    settlePendingVisit(tab, "");
   }
-  if (!/^https?:/i.test(url) || pendingVisit) {
+  if (!/^https?:/i.test(url) || tab.pendingVisit) {
     return;
   }
   if (title) {
     queueVisit(url, title);
     return;
   }
-  pendingVisit = { url, timer: 0 };
-  pendingVisit.timer = setTimeout(() => {
-    if (pendingVisit && pendingVisit.url === url) {
+  tab.pendingVisit = { url, timer: 0 };
+  tab.pendingVisit.timer = setTimeout(() => {
+    if (tab.pendingVisit && tab.pendingVisit.url === url) {
       let late = "";
       try {
-        late = browserEl.contentTitle || "";
+        late = tab.browser.contentTitle || "";
       } catch (e) {
         // the page is gone
       }
-      settlePendingVisit(late);
+      settlePendingVisit(tab, late);
     }
   }, HISTORY_TITLE_WAIT_MS);
 }
 
-function noteTitleChanged() {
-  if (!pendingVisit) {
+function noteTitleChanged(tab) {
+  if (!tab.pendingVisit) {
     return;
   }
   let title = "";
   try {
-    title = browserEl.contentTitle || "";
+    title = tab.browser.contentTitle || "";
   } catch (e) {
     return;
   }
   if (title) {
-    settlePendingVisit(title);
+    settlePendingVisit(tab, title);
   }
 }
 
-function navigate(url) {
+function navigate(tab, url) {
   if (!url) {
     return;
   }
   try {
-    browserEl.loadURI(Services.io.newURI(url), {
+    tab.browser.loadURI(Services.io.newURI(url), {
       triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
     });
   } catch (e) {
@@ -401,13 +799,13 @@ function navigate(url) {
   }
 }
 
-function setZoom(level) {
+function setZoom(tab, level) {
   const value = Number(level);
   if (!Number.isFinite(value) || value <= 0) {
     return;
   }
   try {
-    browserEl.fullZoom = value;
+    tab.browser.fullZoom = value;
   } catch (e) {
     log(`cannot zoom to ${level}: ${e}`, "error");
   }
@@ -416,37 +814,36 @@ function setZoom(level) {
 // The page's own finder, the one Firefox's find bar drives: it runs in the content process
 // and reports each match back as a find result. A fresh query starts at the top of the page;
 // a repeat steps from the match on screen.
-let findReady = false;
-
-function installFinder() {
+function installFinder(tab) {
   try {
-    browserEl.finder.addResultListener({
+    tab.browser.finder.addResultListener({
       onFindResult(data) {
         emit({
           type: "find-result",
+          tab: tab.id,
           found: data.result !== Ci.nsITypeAheadFind.FIND_NOTFOUND,
         });
       },
     });
-    findReady = true;
+    tab.findReady = true;
   } catch (e) {
     log(`find is not available: ${e}`, "warn");
   }
 }
 
-function findInPage(text, backward, restart) {
-  if (!findReady || typeof text !== "string" || text.length === 0) {
+function findInPage(tab, text, backward, restart) {
+  if (!tab.findReady || typeof text !== "string" || text.length === 0) {
     return;
   }
   try {
     if (restart) {
-      browserEl.finder.fastFind(text, false, true);
+      tab.browser.finder.fastFind(text, false, true);
     } else {
-      browserEl.finder.findAgain(text, !!backward, false, true);
+      tab.browser.finder.findAgain(text, !!backward, false, true);
     }
   } catch (e) {
     log(`cannot search the page: ${e}`, "error");
-    emit({ type: "find-result", found: false });
+    emit({ type: "find-result", tab: tab.id, found: false });
   }
 }
 
@@ -454,7 +851,7 @@ function findInPage(text, backward, restart) {
 // the job goes to the runtime's print engine. Firefox's own print UI (PrintUtils) needs the
 // tab-modal dialog box of a tabbrowser, which this window does not have; the dialog service
 // and BrowsingContext.print are all it takes to print without it.
-async function printPage() {
+async function printPage(tab) {
   try {
     const settings = Cc["@mozilla.org/gfx/printsettings-service;1"].getService(
       Ci.nsIPrintSettingsService
@@ -491,7 +888,7 @@ async function printPage() {
       printSettings,
       Ci.nsIPrintSettings.kPrintDialogPersistSettings
     );
-    await browserEl.browsingContext.print(printSettings);
+    await tab.browser.browsingContext.print(printSettings);
     log("page sent to the printer");
   } catch (e) {
     if (e.result === Cr.NS_ERROR_ABORT) {
@@ -505,44 +902,29 @@ async function printPage() {
 // The page's own audio: the browser element announces when sound starts and stops, and
 // knows whether it is muted. Both are reported so the strip's speaker and mute button show
 // what is really happening, and `set-muted` moves the runtime's mute along with them.
-let audioPlaying = false;
-
-function reportAudio() {
+function reportAudio(tab) {
   let muted = false;
   try {
-    muted = !!browserEl.audioMuted;
+    muted = !!tab.browser.audioMuted;
   } catch (e) {
     // no audio state to report yet
   }
-  emit({ type: "audio", playing: audioPlaying, muted });
+  tab.nativeTab.soundPlaying = !!tab.audioPlaying;
+  tab.nativeTab.muted = muted;
+  emit({ type: "audio", tab: tab.id, playing: !!tab.audioPlaying, muted });
 }
 
-function watchAudio() {
-  try {
-    browserEl.addEventListener("DOMAudioPlaybackStarted", () => {
-      audioPlaying = true;
-      reportAudio();
-    });
-    browserEl.addEventListener("DOMAudioPlaybackStopped", () => {
-      audioPlaying = false;
-      reportAudio();
-    });
-  } catch (e) {
-    log(`audio state is not available: ${e}`, "warn");
-  }
-}
-
-function setMuted(muted) {
+function setMuted(tab, muted) {
   try {
     if (muted) {
-      browserEl.mute();
+      tab.browser.mute();
     } else {
-      browserEl.unmute();
+      tab.browser.unmute();
     }
   } catch (e) {
     log(`cannot change mute: ${e}`, "error");
   }
-  reportAudio();
+  reportAudio(tab);
 }
 
 // Captures the page as a png in the host's profile, the way the app's screenshot command
@@ -568,15 +950,16 @@ async function pageDimensions(wgp) {
   };
 }
 
-async function screenshot(full) {
+async function screenshot(tab, full) {
   try {
-    const bc = browserEl.browsingContext;
+    const browser = tab.browser;
+    const bc = browser.browsingContext;
     const wgp = bc && bc.currentWindowGlobal;
     if (!wgp || typeof wgp.drawSnapshot !== "function") {
       throw new Error("the runtime cannot capture the page");
     }
     const dpr = window.devicePixelRatio || 1;
-    const zoom = browserEl.fullZoom || 1;
+    const zoom = browser.fullZoom || 1;
     const background = "rgb(255, 255, 255)";
     let page = null;
     if (full) {
@@ -624,19 +1007,19 @@ async function screenshot(full) {
     await IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
     const path = PathUtils.join(dir, `shot-${Date.now()}.png`);
     await IOUtils.write(path, new Uint8Array(await blob.arrayBuffer()));
-    emit({ type: "screenshot", path });
+    emit({ type: "screenshot", tab: tab.id, path });
     log(`captured the page into ${path}`);
   } catch (e) {
     log(`cannot capture the page: ${e}`, "error");
-    emit({ type: "screenshot-failed", error: String(e) });
+    emit({ type: "screenshot-failed", tab: tab.id, error: String(e) });
   }
 }
 
 // A page that opens a window of its own (a target=_blank link, window.open) comes through
-// the window's browserDOMWindow. The host has one browser only, so the address is handed to
-// Mix to open in a tab of its own; the current window stays on its page. A refusal is an
-// error rather than a null answer, because a null answer lets the window watcher fall back
-// to opening a blank window of the runtime's own.
+// the window's browserDOMWindow. A Gecko page stays in the Gecko view: the address opens
+// in a new tab of the host, which Mix shows in its strip. A refusal is an error rather
+// than a null answer, because a null answer lets the window watcher fall back to opening a
+// blank window of the runtime's own.
 function installBrowserDOMWindow() {
   const refuse = () => {
     throw Components.Exception("opened by Mix", Cr.NS_ERROR_ABORT);
@@ -645,13 +1028,13 @@ function installBrowserDOMWindow() {
     try {
       const spec = uri ? uri.spec : "";
       if (where === Ci.nsIBrowserDOMWindow.OPEN_CURRENTWINDOW) {
-        if (spec) {
-          navigate(spec);
+        if (spec && activeTab) {
+          navigate(activeTab, spec);
         }
-        return browserEl.browsingContext;
+        return activeTab ? activeTab.browser.browsingContext : refuse();
       }
       if (spec && /^https?:/i.test(spec)) {
-        emit({ type: "popup", url: spec });
+        openNewHostTab(spec);
       } else if (spec) {
         log(`ignoring a popup for ${spec}`, "warn");
       }
@@ -678,7 +1061,7 @@ function installBrowserDOMWindow() {
       return true;
     },
     get tabCount() {
-      return 1;
+      return hostTabs.size;
     },
   };
 }
@@ -742,8 +1125,9 @@ function beginDownload(launcher, defaultName) {
     }
   }
   const id = nextDownloadId++;
-  pendingDownloads.set(id, { launcher, url, name, target: "" });
-  emit({ type: "download", id, url, name });
+  const tab = activeTab ? activeTab.id : "";
+  pendingDownloads.set(id, { launcher, url, name, tab, target: "" });
+  emit({ type: "download", tab, id, url, name });
 }
 
 // Windows paths compare without case; the runtime may spell a separator either way.
@@ -906,8 +1290,9 @@ function beginPermission(request) {
   }
   const kind = PERMISSION_KINDS[types[0]];
   const id = nextPermitId++;
-  pendingPermits.set(id, { request, origin, kind });
-  emit({ type: "permission-request", id, origin, kind });
+  const tab = activeTab ? activeTab.id : "";
+  pendingPermits.set(id, { request, origin, kind, tab });
+  emit({ type: "permission-request", tab, id, origin, kind });
 }
 
 function answerPermission(id, allow) {
@@ -931,15 +1316,16 @@ function answerPermission(id, allow) {
 // Fullscreen
 // ---------------------------------------------------------------------------------------
 
-// The host has one remote browser and none of Firefox's tabbrowser, so a page's
-// requestFullscreen is carried by the MixFullscreen actor pair: the parent turns it into
-// the runtime's remote-frame fullscreen state, the window's own fullscreen events tell the
-// content document to enter or leave, and Mix is told so it can hide its strip and give
+// None of the host's browsers belongs to Firefox's tabbrowser, so a page's requestFullscreen
+// is carried by the MixFullscreen actor pair: the parent turns it into the runtime's
+// remote-frame fullscreen state, the window's own fullscreen events tell the content
+// document to enter or leave, and Mix is told which tab so it can hide its strip and give
 // the page the whole window.
 let fullscreenActive = false;
+let fullscreenTabId = "";
 
-function fullscreenActor() {
-  const bc = browserEl && browserEl.browsingContext;
+function fullscreenActor(tab) {
+  const bc = tab && tab.browser.browsingContext;
   const global = bc && bc.currentWindowGlobal;
   if (!global || typeof global.getActor !== "function") {
     return null;
@@ -951,10 +1337,11 @@ function watchFullscreen() {
   window.addEventListener(
     "MozDOMFullscreen:Entered",
     event => {
-      if (event.target !== browserEl) {
+      const tab = tabForBrowserElement(event.target);
+      if (!tab) {
         return;
       }
-      const actor = fullscreenActor();
+      const actor = fullscreenActor(tab);
       if (!actor) {
         document.exitFullscreen().catch(() => {});
         return;
@@ -962,7 +1349,8 @@ function watchFullscreen() {
       actor.sendAsyncMessage("MixFullscreen:Entered", {});
       if (!fullscreenActive) {
         fullscreenActive = true;
-        emit({ type: "fullscreen", on: true });
+        fullscreenTabId = tab.id;
+        emit({ type: "fullscreen", tab: tab.id, on: true });
       }
     },
     true
@@ -973,12 +1361,15 @@ function watchFullscreen() {
       if (!fullscreenActive) {
         return;
       }
+      const id = fullscreenTabId;
       fullscreenActive = false;
-      const actor = fullscreenActor();
+      fullscreenTabId = "";
+      const tab = hostTabs.get(id);
+      const actor = tab ? fullscreenActor(tab) : null;
       if (actor) {
         actor.sendAsyncMessage("MixFullscreen:Exited", {});
       }
-      emit({ type: "fullscreen", on: false });
+      emit({ type: "fullscreen", tab: id, on: false });
     },
     true
   );
@@ -1118,127 +1509,315 @@ async function installExtension(dir) {
 }
 
 // ---------------------------------------------------------------------------------------
-// The tab stand-in the extension APIs expect
+// The tabbrowser stand-in the extension APIs expect
 // ---------------------------------------------------------------------------------------
 
-function makeTab(browser) {
-  return {
-    linkedBrowser: browser,
-    browser,
-    // The tab wrapper of ext-browser.js reads these: index is nativeTab._tPos and a tab
-    // counts as discarded when it has no linkedPanel.
-    linkedPanel: browser,
-    _tPos: 0,
-    soundPlaying: false,
-    muted: false,
-    muteReason: null,
-    lastAccessed: 0,
-    pinned: false,
-    multiselected: false,
-    successor: null,
-    group: null,
-    splitview: null,
-    ownerGlobal: window,
-    documentGlobal: window,
-    ownerDocument: document,
-    parentNode: document.documentElement,
-    active: true,
-    selected: true,
-    hidden: false,
-    index: 0,
-    id: 1,
-    isConnected: true,
-    openerTab: null,
-    getRootNode: () => document,
-    getAttribute: () => null,
-    setAttribute() {},
-    removeAttribute() {},
-    hasAttribute: () => false,
-    addEventListener() {},
-    removeEventListener() {},
-    dispatchEvent: () => true,
-    querySelector: () => null,
-    querySelectorAll: () => [],
-    contains: () => false,
-    classList: { add() {}, remove() {}, contains: () => false, toggle() {} },
-    style: {},
-    click() {},
-    focus() {},
-    toggleMuteAudio() {},
-  };
+// Every host tab is a real <tab> element in the hidden <tabs> container, and its tabbrowser
+// fields are defined on the element itself (decorateNativeTab). What the runtime's tab
+// tracker and the tabs API read from window.gBrowser is the list of those tabs, the
+// selected one, opening and closing a tab, and progress listeners that pass the tab's
+// browser as the first argument of each callback.
+const tabProgressListeners = new Set();
+const progressAdapters = new Map();
+
+function selectedHostTab() {
+  if (activeTab) {
+    return activeTab;
+  }
+  if (!tabsEl || tabsEl.children.length === 0) {
+    return null;
+  }
+  return tabByNative.get(tabsEl.children[0]) || null;
 }
 
-function installStandIn(browser) {
-  const tab = makeTab(browser);
-  const progressListeners = new Map();
-  let iconURL = "";
-  window.gBrowser = {
-    documentGlobal: window,
-    tabs: [tab],
-    selectedTabs: [tab],
-    selectedTab: tab,
-    selectedBrowser: browser,
-    tabContainer: { addEventListener() {}, removeEventListener() {} },
-    getBrowserForTab: t => t.linkedBrowser,
-    getTabForBrowser: b => (b === browser ? tab : null),
-    getIcon: () => iconURL || null,
-    setIcon(t, url) {
-      // The page's favicon arrives here through the runtime's link handler actor.
-      if (t !== tab) {
+function attachProgressListener(tab, listener) {
+  let perBrowser = progressAdapters.get(listener);
+  if (!perBrowser) {
+    perBrowser = new Map();
+    progressAdapters.set(listener, perBrowser);
+  }
+  if (perBrowser.has(tab.browser)) {
+    return;
+  }
+  const browser = tab.browser;
+  const adapter = {
+    QueryInterface: ChromeUtils.generateQI([
+      "nsIWebProgressListener",
+      "nsISupportsWeakReference",
+    ]),
+    onLocationChange(webProgress, request, location) {
+      listener.onLocationChange?.(browser, webProgress, request, location);
+    },
+    onStateChange(webProgress, request, stateFlags, status) {
+      listener.onStateChange?.(browser, webProgress, request, stateFlags, status);
+    },
+    onProgressChange() {},
+    onStatusChange() {},
+    onSecurityChange() {},
+    onContentBlockingEvent() {},
+    onRefreshAttempted() {},
+  };
+  perBrowser.set(browser, adapter);
+  try {
+    browser.addProgressListener(adapter, Ci.nsIWebProgress.NOTIFY_ALL);
+  } catch (e) {
+    perBrowser.delete(browser);
+    if (perBrowser.size === 0) {
+      progressAdapters.delete(listener);
+    }
+    log(`progress listener not attached: ${e}`, "warn");
+  }
+}
+
+function moveHostTab(tab, index) {
+  if (!tabsEl) {
+    return;
+  }
+  const children = tabsEl.children;
+  const current = Array.prototype.indexOf.call(children, tab.nativeTab);
+  if (current < 0) {
+    return;
+  }
+  const wanted = Math.max(0, Math.min(index, children.length - 1));
+  if (wanted === current) {
+    return;
+  }
+  const reference = children[wanted];
+  if (wanted < current) {
+    tabsEl.insertBefore(tab.nativeTab, reference);
+  } else {
+    tabsEl.insertBefore(tab.nativeTab, reference.nextSibling);
+  }
+  reindexTabs();
+}
+
+function installStandIn() {
+  // tabs.create uses this when the extension names no address; the host has no new tab
+  // page of the runtime's own, so a fresh tab starts on about:blank.
+  window.BROWSER_NEW_TAB_URL = "about:blank";
+  window.ZoomManager = {
+    getZoomForBrowser(browser) {
+      const zoom = browser ? browser.fullZoom : 1;
+      return Math.round((zoom || 1) * 100);
+    },
+    setZoomForBrowser(browser, options) {
+      if (!browser) {
         return;
       }
-      iconURL = url ? String(url) : "";
-      tab.image = iconURL;
-      if (iconURL) {
-        emit({ type: "icon", url: iconURL });
+      if (options && options.reset) {
+        browser.fullZoom = 1;
+      } else if (options && typeof options.value === "number" && options.value > 0) {
+        browser.fullZoom = options.value / 100;
+      }
+    },
+    getZoomForOrigin: () => 100,
+    setZoomForOrigin() {},
+  };
+  window.gBrowser = {
+    documentGlobal: window,
+    isBrowserPrivate: false,
+    get tabs() {
+      return tabsEl ? Array.from(tabsEl.children) : [];
+    },
+    get selectedTabs() {
+      const current = selectedHostTab();
+      return current ? [current.nativeTab] : [];
+    },
+    set selectedTabs(list) {
+      const wanted = new Set(Array.isArray(list) ? list : Array.from(list || []));
+      for (const tab of hostTabs.values()) {
+        tab.nativeTab.multiselected = wanted.has(tab.nativeTab);
+      }
+    },
+    get selectedTab() {
+      const current = selectedHostTab();
+      return current ? current.nativeTab : null;
+    },
+    set selectedTab(value) {
+      const tab = value ? tabByNative.get(value) : null;
+      if (tab) {
+        selectHostTab(tab);
+      }
+    },
+    get selectedBrowser() {
+      const current = selectedHostTab();
+      return current ? current.browser : null;
+    },
+    get pinnedTabCount() {
+      let count = 0;
+      for (const tab of hostTabs.values()) {
+        if (tab.nativeTab.pinned) {
+          count++;
+        }
+      }
+      return count;
+    },
+    get tabContainer() {
+      return { addEventListener() {}, removeEventListener() {} };
+    },
+    isTab(value) {
+      return !!(value && tabByNative.has(value));
+    },
+    getBrowserForTab(t) {
+      return t ? t.linkedBrowser : null;
+    },
+    getTabForBrowser(b) {
+      const tab = tabForBrowserElement(b);
+      return tab ? tab.nativeTab : null;
+    },
+    getIcon(nativeTab) {
+      const tab = nativeTab ? tabByNative.get(nativeTab) : null;
+      return (tab && tab.iconURL) || null;
+    },
+    setIcon(nativeTab, url) {
+      // The page's favicon arrives here through the runtime's link handler actor.
+      const tab = nativeTab ? tabByNative.get(nativeTab) : null;
+      if (!tab) {
+        return;
+      }
+      tab.iconURL = url ? String(url) : "";
+      tab.nativeTab.image = tab.iconURL;
+      if (tab.iconURL) {
+        emit({ type: "icon", tab: tab.id, url: tab.iconURL });
       }
     },
     getSuccessor: () => null,
-    getTabSharingState: () => ({ camera: false, microphone: false, screen: false }),
-    // There is one browser only, so a tab an extension opens loads in it.
-    addTab(url, options = {}) {
-      try {
-        browser.loadURI(Services.io.newURI(url), {
-          triggeringPrincipal:
-            options.triggeringPrincipal ||
-            Services.scriptSecurityManager.getSystemPrincipal(),
-        });
-      } catch (e) {
-        log(`addTab ${url} failed: ${e}`, "error");
-        throw e;
+    setSuccessor(nativeTab, successor) {
+      if (nativeTab) {
+        nativeTab.successor = successor || null;
       }
-      return tab;
     },
-    removeTab() {},
-    // The tabs API expects tabbrowser's calling convention: the browser is the first
-    // argument of every progress callback.
+    getTabSharingState() {
+      return { camera: false, microphone: false, screen: false };
+    },
+    addTab(url, options = {}) {
+      const target = typeof url === "string" && url ? url : window.BROWSER_NEW_TAB_URL;
+      const id = String(nextTabNumber++);
+      const tab = createHostTab(id, target, { active: false, emitOpened: false });
+      if (options.pinned) {
+        tab.nativeTab.pinned = true;
+      }
+      if (typeof options.tabIndex === "number" && options.tabIndex >= 0) {
+        moveHostTab(tab, options.tabIndex);
+      }
+      emit({ type: "tab-opened", tab: tab.id, url: target });
+      return tab.nativeTab;
+    },
+    removeTab(nativeTab) {
+      const tab = nativeTab ? tabByNative.get(nativeTab) : null;
+      if (tab) {
+        // Mix receives `tab-closed` and decides which of its tabs follows.
+        removeHostTab(tab);
+      }
+    },
+    removeTabs(list) {
+      for (const nativeTab of Array.from(list || [])) {
+        const tab = nativeTab ? tabByNative.get(nativeTab) : null;
+        if (tab) {
+          removeHostTab(tab);
+        }
+      }
+    },
+    moveTabTo(nativeTab, moveOptions = {}) {
+      const tab = nativeTab ? tabByNative.get(nativeTab) : null;
+      if (!tab) {
+        return;
+      }
+      const index = typeof moveOptions.tabIndex === "number" ? moveOptions.tabIndex : 0;
+      moveHostTab(tab, index);
+    },
+    pinTab(nativeTab) {
+      if (nativeTab) {
+        nativeTab.pinned = true;
+      }
+    },
+    unpinTab(nativeTab) {
+      if (nativeTab) {
+        nativeTab.pinned = false;
+      }
+    },
+    addToMultiSelectedTabs(nativeTab) {
+      if (nativeTab) {
+        nativeTab.multiselected = true;
+      }
+    },
+    removeFromMultiSelectedTabs(nativeTab) {
+      if (nativeTab) {
+        nativeTab.multiselected = false;
+      }
+    },
+    lockClearMultiSelectionOnce() {},
+    showTab(nativeTab) {
+      if (nativeTab) {
+        nativeTab.hidden = false;
+      }
+    },
+    hideTab(nativeTab) {
+      if (nativeTab) {
+        nativeTab.hidden = true;
+      }
+    },
+    prepareDiscardBrowser() {
+      return Promise.resolve();
+    },
+    // The host keeps one process for its pages and does not unload a tab's document to
+    // save memory: a discarded tab would have to be rebuilt from session data Mix does
+    // not keep for it.
+    discardBrowser() {},
+    warmupTab() {},
+    duplicateTab(nativeTab, restore, duplicateOptions = {}) {
+      const tab = nativeTab ? tabByNative.get(nativeTab) : null;
+      if (!tab) {
+        throw new Error("no such tab");
+      }
+      let url = window.BROWSER_NEW_TAB_URL;
+      try {
+        url = tab.browser.currentURI ? tab.browser.currentURI.spec : url;
+      } catch (e) {
+        // the tab has no document to copy
+      }
+      const id = String(nextTabNumber++);
+      const copy = createHostTab(id, url, { active: false, emitOpened: false });
+      copy.nativeTab.pinned = tab.nativeTab.pinned;
+      if (typeof duplicateOptions.tabIndex === "number" && duplicateOptions.tabIndex >= 0) {
+        moveHostTab(copy, duplicateOptions.tabIndex);
+      }
+      emit({ type: "tab-opened", tab: copy.id, url });
+      if (!duplicateOptions.inBackground) {
+        selectHostTab(copy);
+      }
+      // tabs.duplicate waits for this event to report the new tab back.
+      Promise.resolve().then(() => {
+        if (hostTabs.get(id) === copy) {
+          copy.nativeTab.dispatchEvent(new CustomEvent("SSTabRestoring"));
+        }
+      });
+      return copy.nativeTab;
+    },
+    replaceInSuccession(tab, successor) {
+      return successor || null;
+    },
+    _insertBrowser() {},
     addTabsProgressListener(listener) {
-      const adapter = {
-        QueryInterface: ChromeUtils.generateQI([
-          "nsIWebProgressListener",
-          "nsISupportsWeakReference",
-        ]),
-        onLocationChange(webProgress, request, location) {
-          listener.onLocationChange?.(browser, webProgress, request, location);
-        },
-        onStateChange(webProgress, request, stateFlags, status) {
-          listener.onStateChange?.(browser, webProgress, request, stateFlags, status);
-        },
-        onProgressChange() {},
-        onStatusChange() {},
-        onSecurityChange() {},
-        onContentBlockingEvent() {},
-        onRefreshAttempted() {},
-      };
-      progressListeners.set(listener, adapter);
-      browser.addProgressListener(adapter, Ci.nsIWebProgress.NOTIFY_ALL);
+      tabProgressListeners.add(listener);
+      for (const tab of hostTabs.values()) {
+        attachProgressListener(tab, listener);
+      }
     },
     removeTabsProgressListener(listener) {
-      const adapter = progressListeners.get(listener);
-      if (adapter) {
-        browser.removeProgressListener(adapter);
-        progressListeners.delete(listener);
+      tabProgressListeners.delete(listener);
+      const perBrowser = progressAdapters.get(listener);
+      if (!perBrowser) {
+        return;
       }
+      for (const [browser, adapter] of perBrowser) {
+        try {
+          browser.removeProgressListener(adapter);
+        } catch (e) {
+          // the browser is already gone
+        }
+      }
+      progressAdapters.delete(listener);
     },
     addEventListener() {},
     removeEventListener() {},
@@ -1367,60 +1946,69 @@ async function main() {
   openLogFile();
   log(`host starting, command channel ${config.url || "(none)"}`);
   if (configError) {
-    log(`MIX_GECKO_EXTENSIONS is not a list of paths: ${configError}`, "error");
+    log(`MIX_GECKO_TABS or MIX_GECKO_EXTENSIONS is not valid: ${configError}`, "error");
   }
 
-  browserEl = document.getElementById("content");
-  if (!browserEl.isRemoteBrowser) {
-    browserEl.remote = true;
-  }
-  // Firefox only lets the active tab enter fullscreen. The host has no tab strip to mark
-  // its one browser as the tab on screen, and without this a page's requestFullscreen is
-  // refused before it reaches the actor.
-  try {
-    browserEl.browsingContext.isActive = true;
-  } catch (e) {
-    log(`cannot activate the view: ${e}`, "warn");
-  }
-  installStandIn(browserEl);
-  watchPage();
+  tabsEl = document.getElementById("tabs");
+  viewsEl = document.getElementById("views");
+  installStandIn();
   watchFullscreen();
   watchHostDownloads();
-  watchAudio();
   watchConsole();
   watchApiCalls();
-  installFinder();
 
   if (config.url && config.token) {
     channelOpen = true;
     for (const payload of queued.splice(0)) {
       bridge.event(payload);
     }
+  } else {
+    log("no command channel configured; the host runs on its own", "warn");
+  }
+
+  // Mix passes its Gecko tabs in MIX_GECKO_TABS; a host started without them (a probe,
+  // or a shell opened by hand) gets one tab on the home address. The tabs have to exist
+  // before the extensions start: their tab tracker and the tabs API look at
+  // window.gBrowser while the background page is still loading.
+  const specs = config.tabs.length
+    ? config.tabs
+    : [{ tab: "1", url: config.home || "about:blank", active: true }];
+  const created = [];
+  for (const spec of specs) {
+    if (hostTabs.has(spec.tab)) {
+      log(`tab ${spec.tab} is listed twice`, "warn");
+      continue;
+    }
+    created.push(
+      createHostTab(spec.tab, spec.url || "about:blank", { active: false, emitOpened: false })
+    );
+  }
+  if (created.length === 0) {
+    created.push(createHostTab("1", "about:blank", { active: false, emitOpened: false }));
+  }
+  const activeSpec = specs.find(spec => spec.active && hostTabs.has(spec.tab));
+  const initial = (activeSpec && hostTabs.get(activeSpec.tab)) || created[0];
+  // Mix named these tabs itself, so it already has them and is not told about them again.
+  selectHostTab(initial, { notifyMix: false });
+
+  if (channelOpen) {
     emit({
       type: "ready",
       runtime: Services.appinfo.version,
       app: Services.appinfo.name,
     });
     bridge.run();
-  } else {
-    log("no command channel configured; the host runs on its own", "warn");
   }
 
-  // The tab has to exist before the extensions start: their tab tracker and the tabs API
-  // look at window.gBrowser while the background page is still loading.
   for (const dir of config.extensions) {
     await installExtension(dir);
   }
-  if (config.home) {
-    navigate(config.home);
-  }
-  reportState();
 }
 
 // The link handler that reports a page's favicon is registered by the Firefox front end,
 // which the host does not load, and a full-page capture needs the page's size from its
-// content process. Both run through the page info actor, registered here before the
-// <browser> element is parsed and the content process for the page starts.
+// content process. Both run through the page info actor, registered here before the first
+// <browser> element is created and the content process for the page starts.
 function registerActors() {
   try {
     ChromeUtils.registerWindowActor("MixPageInfo", {
@@ -1459,9 +2047,9 @@ function registerActors() {
   }
 }
 
-// The remote browser is handed the window's browserDOMWindow when it is created, and the
-// script runs before the <browser> element is parsed, so the object has to be in place now
-// rather than in main(): one installed afterwards is never asked about a page's popups.
+// The remote browsers are handed the window's browserDOMWindow when they are created, and
+// this script runs before the window's markup is parsed, so the object has to be in place
+// now rather than in main(): one installed afterwards is never asked about a page's popups.
 registerActors();
 registerDownloadHandler();
 registerPermissionPrompt();

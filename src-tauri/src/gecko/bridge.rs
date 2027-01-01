@@ -35,6 +35,21 @@ const MAX_BODY: usize = 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Command {
+    /// Open a tab in the host with this id. `url` loads when it is not empty and the tab
+    /// becomes the one on screen when `active` is set.
+    OpenTab {
+        tab: String,
+        url: String,
+        active: bool,
+    },
+    /// Close a tab in the host.
+    CloseTab {
+        tab: String,
+    },
+    /// Make a tab the one on screen in the host.
+    SelectTab {
+        tab: String,
+    },
     Navigate {
         url: String,
     },
@@ -101,6 +116,8 @@ pub enum Event {
         app: String,
     },
     State {
+        /// The host tab this page state belongs to.
+        tab: String,
         url: String,
         title: String,
         loading: bool,
@@ -108,6 +125,19 @@ pub enum Event {
         can_go_back: bool,
         #[serde(rename = "canGoForward")]
         can_go_forward: bool,
+    },
+    /// The host opened a tab of its own (an extension asked for one).
+    TabOpened {
+        tab: String,
+        url: String,
+    },
+    /// The host closed a tab of its own (an extension removed one).
+    TabClosed {
+        tab: String,
+    },
+    /// The host made another tab the one on screen (an extension activated one).
+    TabSelected {
+        tab: String,
     },
     Extensions {
         list: Vec<Extension>,
@@ -127,30 +157,37 @@ pub enum Event {
     },
     /// The page's search found a match (or ran out of them).
     FindResult {
+        tab: String,
         found: bool,
     },
     /// The page asked for a new window; Mix opens its address in a tab of its own.
     Popup {
+        tab: String,
         url: String,
     },
     /// Whether the page is making sound, and whether its audio is muted.
     Audio {
+        tab: String,
         playing: bool,
         muted: bool,
     },
     /// The favicon the page asked for.
     Icon {
+        tab: String,
         url: String,
     },
     /// The capture a `screenshot` command took, as a file the host wrote.
     Screenshot {
+        tab: String,
         path: String,
     },
     ScreenshotFailed {
+        tab: String,
         error: String,
     },
     /// The page started a download; Mix decides where the file goes and how it is fetched.
     Download {
+        tab: String,
         id: u64,
         url: String,
         name: String,
@@ -165,12 +202,14 @@ pub enum Event {
     },
     /// The page asked for a permission, named the way Mix's prompt names it.
     PermissionRequest {
+        tab: String,
         id: u64,
         origin: String,
         kind: String,
     },
     /// The page entered (`on`) or left fullscreen.
     Fullscreen {
+        tab: String,
         on: bool,
     },
     Log {
@@ -215,12 +254,14 @@ impl State {
                 status.runtime = runtime.clone();
             }
             Event::State {
+                tab,
                 url,
                 title,
                 loading,
                 can_go_back,
                 can_go_forward,
             } => {
+                status.tab = tab.clone();
                 status.url = url.clone();
                 status.title = title.clone();
                 status.loading = *loading;
@@ -246,6 +287,9 @@ impl State {
             }
             Event::Log { .. }
             | Event::Shortcut { .. }
+            | Event::TabOpened { .. }
+            | Event::TabClosed { .. }
+            | Event::TabSelected { .. }
             | Event::FindResult { .. }
             | Event::Popup { .. }
             | Event::Audio { .. }
@@ -807,7 +851,7 @@ mod tests {
         assert_eq!(
             post(
                 &channel,
-                r#"{"type":"state","url":"https://example.com/a","title":"A","loading":true,"canGoBack":false,"canGoForward":true}"#
+                r#"{"type":"state","tab":"1","url":"https://example.com/a","title":"A","loading":true,"canGoBack":false,"canGoForward":true}"#
             )
             .0,
             200
@@ -824,6 +868,7 @@ mod tests {
         let status = channel.status();
         assert!(status.ready);
         assert_eq!(status.runtime, "153.9.0");
+        assert_eq!(status.tab, "1");
         assert_eq!(status.url, "https://example.com/a");
         assert_eq!(status.title, "A");
         assert!(status.loading && status.can_go_forward && !status.can_go_back);
@@ -884,6 +929,22 @@ mod tests {
     fn the_commands_and_events_carry_the_names_the_host_uses() {
         let commands = [
             (
+                Command::OpenTab {
+                    tab: "2".into(),
+                    url: "https://example.com/".into(),
+                    active: true,
+                },
+                r#"{"type":"open-tab","tab":"2","url":"https://example.com/","active":true}"#,
+            ),
+            (
+                Command::CloseTab { tab: "2".into() },
+                r#"{"type":"close-tab","tab":"2"}"#,
+            ),
+            (
+                Command::SelectTab { tab: "1".into() },
+                r#"{"type":"select-tab","tab":"1"}"#,
+            ),
+            (
                 Command::Navigate { url: "u".into() },
                 r#"{"type":"navigate","url":"u"}"#,
             ),
@@ -943,29 +1004,37 @@ mod tests {
         // One of every event, as the host's window script writes it.
         let events = [
             r#"{"type":"ready","runtime":"153.9.0","app":"Firefox"}"#,
-            r#"{"type":"state","url":"u","title":"t","loading":false,"canGoBack":true,"canGoForward":false}"#,
+            r#"{"type":"state","tab":"1","url":"u","title":"t","loading":false,"canGoBack":true,"canGoForward":false}"#,
+            r#"{"type":"tab-opened","tab":"2","url":"https://example.org/"}"#,
+            r#"{"type":"tab-closed","tab":"2"}"#,
+            r#"{"type":"tab-selected","tab":"1"}"#,
             r#"{"type":"extensions","list":[]}"#,
             r#"{"type":"extension-error","path":"p","error":"e"}"#,
             r#"{"type":"report","apiCalls":{"a@example":["tabs.create"]},"extensions":[]}"#,
             r#"{"type":"log","level":"warn","text":"t"}"#,
             r#"{"type":"shortcut","combo":"ctrl+t"}"#,
-            r#"{"type":"find-result","found":true}"#,
-            r#"{"type":"popup","url":"https://example.org/"}"#,
-            r#"{"type":"audio","playing":true,"muted":false}"#,
-            r#"{"type":"icon","url":"https://example.org/favicon.ico"}"#,
-            r#"{"type":"screenshot","path":"C:/tmp/shot.png"}"#,
-            r#"{"type":"screenshot-failed","error":"e"}"#,
-            r#"{"type":"download","id":1,"url":"https://example.org/f.zip","name":"f.zip"}"#,
+            r#"{"type":"find-result","tab":"1","found":true}"#,
+            r#"{"type":"popup","tab":"1","url":"https://example.org/"}"#,
+            r#"{"type":"audio","tab":"1","playing":true,"muted":false}"#,
+            r#"{"type":"icon","tab":"1","url":"https://example.org/favicon.ico"}"#,
+            r#"{"type":"screenshot","tab":"1","path":"C:/tmp/shot.png"}"#,
+            r#"{"type":"screenshot-failed","tab":"1","error":"e"}"#,
+            r#"{"type":"download","tab":"1","id":1,"url":"https://example.org/f.zip","name":"f.zip"}"#,
             r#"{"type":"download-done","id":2}"#,
             r#"{"type":"download-failed","id":2,"error":"e"}"#,
-            r#"{"type":"permission-request","id":3,"origin":"https://example.org","kind":"notifications"}"#,
-            r#"{"type":"fullscreen","on":true}"#,
+            r#"{"type":"permission-request","tab":"1","id":3,"origin":"https://example.org","kind":"notifications"}"#,
+            r#"{"type":"fullscreen","tab":"1","on":true}"#,
         ];
         for json in events {
             let event: Event = serde_json::from_str(json).unwrap();
             let back = match event {
                 Event::Ready { runtime, app } => format!("ready {runtime} {app}"),
-                Event::State { url, title, .. } => format!("state {url} {title}"),
+                Event::State {
+                    tab, url, title, ..
+                } => format!("state {tab} {url} {title}"),
+                Event::TabOpened { tab, url } => format!("tab-opened {tab} {url}"),
+                Event::TabClosed { tab } => format!("tab-closed {tab}"),
+                Event::TabSelected { tab } => format!("tab-selected {tab}"),
                 Event::Extensions { list } => format!("extensions {}", list.len()),
                 Event::ExtensionError { path, error } => format!("error {path} {error}"),
                 Event::Report { api_calls, .. } => {
@@ -973,19 +1042,28 @@ mod tests {
                 }
                 Event::Log { level, text } => format!("log {level} {text}"),
                 Event::Shortcut { combo } => format!("shortcut {combo}"),
-                Event::FindResult { found } => format!("find {found}"),
-                Event::Popup { url } => format!("popup {url}"),
-                Event::Audio { playing, muted } => format!("audio {playing} {muted}"),
-                Event::Icon { url } => format!("icon {url}"),
-                Event::Screenshot { path } => format!("screenshot {path}"),
-                Event::ScreenshotFailed { error } => format!("screenshot-failed {error}"),
-                Event::Download { id, name, .. } => format!("download {id} {name}"),
+                Event::FindResult { tab, found } => format!("find {tab} {found}"),
+                Event::Popup { tab, url } => format!("popup {tab} {url}"),
+                Event::Audio {
+                    tab,
+                    playing,
+                    muted,
+                } => format!("audio {tab} {playing} {muted}"),
+                Event::Icon { tab, url } => format!("icon {tab} {url}"),
+                Event::Screenshot { tab, path } => format!("screenshot {tab} {path}"),
+                Event::ScreenshotFailed { tab, error } => {
+                    format!("screenshot-failed {tab} {error}")
+                }
+                Event::Download { tab, id, name, .. } => format!("download {tab} {id} {name}"),
                 Event::DownloadDone { id } => format!("download-done {id}"),
                 Event::DownloadFailed { id, error } => format!("download-failed {id} {error}"),
-                Event::PermissionRequest { id, origin, kind } => {
-                    format!("permission {id} {origin} {kind}")
-                }
-                Event::Fullscreen { on } => format!("fullscreen {on}"),
+                Event::PermissionRequest {
+                    tab,
+                    id,
+                    origin,
+                    kind,
+                } => format!("permission {tab} {id} {origin} {kind}"),
+                Event::Fullscreen { tab, on } => format!("fullscreen {tab} {on}"),
             };
             assert!(!back.is_empty(), "{json}");
         }

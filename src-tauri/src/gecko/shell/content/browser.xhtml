@@ -7,12 +7,14 @@
         height="760"
         style="background-color: #fff"
         xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul">
-  <!-- The tabbrowser widget belongs to the Firefox front end and is not part of the
-       toolkit, so the host has one remote <browser> and gives the extension APIs a small
-       gBrowser stand-in in browser.js. The message manager group matters: the policy
-       service only injects content scripts into browsing contexts whose top is in the
-       "browsers" group. -->
+  <!-- Every tab is a remote <browser> added to this stack by browser.js; only the selected
+       one is shown. The hidden container holds a real <tab> per view, because the extension
+       APIs track tabs through TabOpen/TabClose/TabSelect events on tab elements and
+       tabbrowser is not part of the toolkit. It is a plain box rather than a <tabs> element:
+       the latter keeps its own anonymous spacer children, which would get in the way of
+       indexing the tab elements. The message manager group matters: the policy service only
+       injects content scripts into browsing contexts whose top is in the "browsers" group. -->
   <script src="chrome://app/content/browser.js"/>
-  <browser id="content" flex="1" remote="true" remoteType="extension" type="content"
-           messagemanagergroup="browsers"/>
+  <stack id="views" flex="1"/>
+  <box id="tabs" hidden="true" style="display: none"/>
 </window>

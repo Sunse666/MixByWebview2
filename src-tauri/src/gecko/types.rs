@@ -34,6 +34,8 @@ pub struct Status {
     pub ready: bool,
     /// The Firefox version the host runs.
     pub runtime: String,
+    /// The host's tab the page fields below belong to.
+    pub tab: String,
     pub url: String,
     pub title: String,
     pub loading: bool,

@@ -526,17 +526,21 @@ pub fn open_window<T: Into<WindowTab>>(
     // webview per restored tab before showing anything made the first paint wait for all of
     // them, and the baseline says that is about 60 ms each.
     let opening = selected.min(urls.len().saturating_sub(1));
-    // The Gecko view is one tab of the main window: the runtime is one host, and no webview
-    // stands behind the tab. A session that names one in another window is treated as the
-    // page it points at.
-    let gecko_index = urls.iter().position(|tab| tab.gecko && label == PRIMARY);
-    let tab_id = |index: usize| -> String {
-        if gecko_index == Some(index) {
-            crate::gecko::tab_id(label)
-        } else {
-            crate::ipc::tab_label(label, index + 1)
-        }
-    };
+    // The Gecko view is one host for the whole main window: each Gecko tab of the session
+    // is a tab of that host, and no webview stands behind any of them. A session that names
+    // one in another window is treated as the page it points at.
+    let mut gecko_count: u32 = 0;
+    let ids: Vec<String> = (0..urls.len())
+        .map(|index| {
+            if urls[index].gecko && label == PRIMARY {
+                gecko_count += 1;
+                crate::gecko::tab_id_for(label, gecko_count)
+            } else {
+                crate::ipc::tab_label(label, index + 1)
+            }
+        })
+        .collect();
+    let has_gecko = ids.iter().any(|id| crate::gecko::is_tab(id));
 
     {
         let state = app.state::<AppState>();
@@ -547,14 +551,14 @@ pub fn open_window<T: Into<WindowTab>>(
             .iter()
             .enumerate()
             .map(|(index, tab)| tabs::Tab {
-                id: tab_id(index),
+                id: ids[index].clone(),
                 url: tab.url.clone(),
                 title: String::new(),
                 zoom: 1.0,
                 pinned: tab.pinned,
                 incognito: false,
                 icon: None,
-                loading: gecko_index == Some(index),
+                loading: crate::gecko::is_tab(&ids[index]),
                 scroll: tab.scroll,
                 // The saved offset was measured on this address, which is what a restored
                 // session is: the reader left the page at that depth, and the same address
@@ -564,7 +568,7 @@ pub fn open_window<T: Into<WindowTab>>(
                 last_active: index as u64,
             })
             .collect();
-        core.selected = Some(tab_id(opening));
+        core.selected = Some(ids[opening].clone());
         core.mru = core.tabs.iter().map(|tab| tab.id.clone()).collect();
         if let Some(id) = core.selected.clone() {
             core.mru.retain(|entry| entry != &id);
@@ -629,12 +633,12 @@ pub fn open_window<T: Into<WindowTab>>(
 
     let mut later: Vec<String> = Vec::new();
     for (index, tab) in urls.iter().enumerate() {
-        if gecko_index == Some(index) {
+        let id = ids[index].clone();
+        if crate::gecko::is_tab(&id) {
             // The runtime is started after the window is on screen, the same as the webviews
             // of the other restored tabs.
             continue;
         }
-        let id = tab_id(index);
         if index == opening {
             tabs::create(&win, &id, &tab.url, width, height - chrome_h, &opts, false)?;
             crate::tabs::apply_default_zoom(app, &id);
@@ -697,12 +701,11 @@ pub fn open_window<T: Into<WindowTab>>(
     crate::ipc::save_sessions(app);
     crate::logging::info(&format!("window {label} ready"));
 
-    if let Some(index) = gecko_index {
+    if has_gecko {
         let app = app.clone();
         let label = label.to_string();
-        let url = urls[index].url.clone();
         std::thread::spawn(move || {
-            crate::ipc::restore_gecko_view(&app, &label, &url);
+            crate::ipc::restore_gecko_view(&app, &label);
         });
     }
     if !later.is_empty() {
