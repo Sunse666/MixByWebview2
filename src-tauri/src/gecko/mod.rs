@@ -99,6 +99,13 @@ pub fn select_tab(tab: &str) -> Result<(), String> {
     })
 }
 
+/// Asks the host to put its tabs in this order, the order of the strip they belong to.
+pub fn order_tabs(tabs: &[String]) -> Result<(), String> {
+    bridge::send(bridge::Command::OrderTabs {
+        tabs: tabs.to_vec(),
+    })
+}
+
 /// Asks the active host tab to load an address.
 pub fn navigate(url: &str) -> Result<(), String> {
     bridge::send(bridge::Command::Navigate {

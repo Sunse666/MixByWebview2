@@ -436,6 +436,9 @@ fn sink(app: &AppHandle, closing: &Arc<AtomicBool>) -> Sink {
             Event::TabSelected { tab } => {
                 crate::ipc::host_tab_selected(&app, tab);
             }
+            Event::TabsOrdered { tabs } => {
+                crate::ipc::host_tabs_ordered(&app, tabs);
+            }
             Event::Popup { url, .. } => {
                 // A page's popup is opened as a tab of the host itself, which reports it
                 // as `TabOpened`; the event is kept so an older host's message is no

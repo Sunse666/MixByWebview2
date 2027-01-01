@@ -208,6 +208,9 @@ async function handleCommand(command) {
     case "select-tab":
       selectTabFromMix(command);
       break;
+    case "order-tabs":
+      applyHostOrder(command.tabs);
+      break;
     case "navigate": {
       const tab = activeOrWarn(command.type);
       if (tab) {
@@ -538,7 +541,11 @@ function removeHostTab(tab, options = {}) {
       const at = Math.max(0, Math.min(index, remaining.length - 1));
       const next = tabByNative.get(remaining[at]);
       if (next) {
-        selectHostTab(next, { notifyMix: options.notifyMix !== false });
+        // Mix decides which of its tabs follows a close it is told about and sends
+        // `select-tab`; picking one here only keeps extensions seeing an active tab.
+        // Telling Mix would override its choice - a webview tab on screen, or a
+        // close-to setting that picks another Gecko tab.
+        selectHostTab(next, { notifyMix: false });
       }
     }
   }
@@ -1589,6 +1596,64 @@ function moveHostTab(tab, index) {
     tabsEl.insertBefore(tab.nativeTab, reference.nextSibling);
   }
   reindexTabs();
+  dispatchTabEvent(tab, "TabMove", {
+    previousTabState: { tabIndex: current },
+    currentTabState: { tabIndex: wanted },
+  });
+  emitTabsOrder();
+}
+
+function emitTabsOrder() {
+  if (!tabsEl) {
+    return;
+  }
+  const ids = [];
+  const children = tabsEl.children;
+  for (let i = 0; i < children.length; i++) {
+    const tab = tabByNative.get(children[i]);
+    if (tab) {
+      ids.push(tab.id);
+    }
+  }
+  emit({ type: "tabs-ordered", tabs: ids });
+}
+
+// Mix moved tabs in its strip: the host's tabs follow the order of the Gecko ones, so the
+// tabs API sees the order the reader does. Nothing is reported back - Mix gave the order.
+function applyHostOrder(ids) {
+  if (!tabsEl) {
+    return;
+  }
+  const wanted = [];
+  for (const raw of ids || []) {
+    const tab = hostTabs.get(String(raw));
+    if (tab && !wanted.includes(tab)) {
+      wanted.push(tab);
+    }
+  }
+  for (const tab of hostTabs.values()) {
+    if (!wanted.includes(tab)) {
+      wanted.push(tab);
+    }
+  }
+  const before = new Map();
+  for (const tab of wanted) {
+    before.set(tab.id, Array.prototype.indexOf.call(tabsEl.children, tab.nativeTab));
+  }
+  for (const tab of wanted) {
+    tabsEl.appendChild(tab.nativeTab);
+  }
+  reindexTabs();
+  for (const tab of wanted) {
+    const from = before.get(tab.id);
+    const to = Array.prototype.indexOf.call(tabsEl.children, tab.nativeTab);
+    if (from !== to) {
+      dispatchTabEvent(tab, "TabMove", {
+        previousTabState: { tabIndex: from },
+        currentTabState: { tabIndex: to },
+      });
+    }
+  }
 }
 
 function installStandIn() {
@@ -1694,13 +1759,13 @@ function installStandIn() {
       const target = typeof url === "string" && url ? url : window.BROWSER_NEW_TAB_URL;
       const id = String(nextTabNumber++);
       const tab = createHostTab(id, target, { active: false, emitOpened: false });
+      emit({ type: "tab-opened", tab: tab.id, url: target });
       if (options.pinned) {
         tab.nativeTab.pinned = true;
       }
       if (typeof options.tabIndex === "number" && options.tabIndex >= 0) {
         moveHostTab(tab, options.tabIndex);
       }
-      emit({ type: "tab-opened", tab: tab.id, url: target });
       return tab.nativeTab;
     },
     removeTab(nativeTab) {
@@ -1778,11 +1843,11 @@ function installStandIn() {
       }
       const id = String(nextTabNumber++);
       const copy = createHostTab(id, url, { active: false, emitOpened: false });
+      emit({ type: "tab-opened", tab: copy.id, url });
       copy.nativeTab.pinned = tab.nativeTab.pinned;
       if (typeof duplicateOptions.tabIndex === "number" && duplicateOptions.tabIndex >= 0) {
         moveHostTab(copy, duplicateOptions.tabIndex);
       }
-      emit({ type: "tab-opened", tab: copy.id, url });
       if (!duplicateOptions.inBackground) {
         selectHostTab(copy);
       }

@@ -67,6 +67,10 @@ pub fn select_tab(_tab: &str) -> Result<(), String> {
     Err(WHY.to_string())
 }
 
+pub fn order_tabs(_tabs: &[String]) -> Result<(), String> {
+    Err(WHY.to_string())
+}
+
 pub fn start(_app: &tauri::AppHandle, _label: &str, _tabs: &[StartTab]) -> Result<(), String> {
     Err(WHY.to_string())
 }

@@ -50,6 +50,10 @@ pub enum Command {
     SelectTab {
         tab: String,
     },
+    /// Put the host's tabs in this order, the order the strip shows them in.
+    OrderTabs {
+        tabs: Vec<String>,
+    },
     Navigate {
         url: String,
     },
@@ -138,6 +142,10 @@ pub enum Event {
     /// The host made another tab the one on screen (an extension activated one).
     TabSelected {
         tab: String,
+    },
+    /// The host's tabs changed order (an extension moved one).
+    TabsOrdered {
+        tabs: Vec<String>,
     },
     Extensions {
         list: Vec<Extension>,
@@ -290,6 +298,7 @@ impl State {
             | Event::TabOpened { .. }
             | Event::TabClosed { .. }
             | Event::TabSelected { .. }
+            | Event::TabsOrdered { .. }
             | Event::FindResult { .. }
             | Event::Popup { .. }
             | Event::Audio { .. }
@@ -945,6 +954,12 @@ mod tests {
                 r#"{"type":"select-tab","tab":"1"}"#,
             ),
             (
+                Command::OrderTabs {
+                    tabs: vec!["2".into(), "1".into()],
+                },
+                r#"{"type":"order-tabs","tabs":["2","1"]}"#,
+            ),
+            (
                 Command::Navigate { url: "u".into() },
                 r#"{"type":"navigate","url":"u"}"#,
             ),
@@ -1008,6 +1023,7 @@ mod tests {
             r#"{"type":"tab-opened","tab":"2","url":"https://example.org/"}"#,
             r#"{"type":"tab-closed","tab":"2"}"#,
             r#"{"type":"tab-selected","tab":"1"}"#,
+            r#"{"type":"tabs-ordered","tabs":["2","1"]}"#,
             r#"{"type":"extensions","list":[]}"#,
             r#"{"type":"extension-error","path":"p","error":"e"}"#,
             r#"{"type":"report","apiCalls":{"a@example":["tabs.create"]},"extensions":[]}"#,
@@ -1035,6 +1051,7 @@ mod tests {
                 Event::TabOpened { tab, url } => format!("tab-opened {tab} {url}"),
                 Event::TabClosed { tab } => format!("tab-closed {tab}"),
                 Event::TabSelected { tab } => format!("tab-selected {tab}"),
+                Event::TabsOrdered { tabs } => format!("tabs-ordered {}", tabs.join(",")),
                 Event::Extensions { list } => format!("extensions {}", list.len()),
                 Event::ExtensionError { path, error } => format!("error {path} {error}"),
                 Event::Report { api_calls, .. } => {

@@ -377,7 +377,17 @@ pub(crate) fn close_tab_row(
                 }
             }
         }
-        let _ = crate::gecko::exit_fullscreen();
+        // Only the tab whose page went fullscreen ends it: closing a background Gecko tab
+        // leaves a fullscreen page of another tab alone.
+        let was_fullscreen = state
+            .windows
+            .fullscreen_tab
+            .read()
+            .get(label)
+            .is_some_and(|tab| tab == id);
+        if was_fullscreen {
+            let _ = crate::gecko::exit_fullscreen();
+        }
         crate::ipc::gecko_page_fullscreen(app, id, false);
     }
     if let Some(webview) = app.get_webview(id) {
@@ -946,9 +956,24 @@ pub async fn tab_move(
     id: String,
     to: usize,
 ) -> Result<(), AppError> {
-    {
+    // The host keeps its own tabs in the strip's order: a drag here moves the tab there
+    // too, so the tabs API of the Gecko view reports the order the reader sees.
+    let gecko_order: Vec<String> = {
         let mut core = state.write_core(window.label());
         move_tab(&mut core.tabs, &id, to);
+        if window.label() == crate::window::PRIMARY {
+            core.tabs
+                .iter()
+                .filter_map(|tab| crate::gecko::host_tab(&tab.id))
+                .collect()
+        } else {
+            Vec::new()
+        }
+    };
+    if !gecko_order.is_empty() && crate::gecko::is_running() {
+        if let Err(err) = crate::gecko::order_tabs(&gecko_order) {
+            crate::logging::warn(&format!("gecko: cannot order tabs: {err}"));
+        }
     }
     emit_tabs(&app, window.label());
     save_sessions(&app);

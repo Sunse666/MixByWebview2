@@ -284,23 +284,19 @@ fn view_home(
 /// with the selected one marked as the one on screen.
 fn start_tabs(state: &AppState, label: &str) -> Vec<crate::gecko::StartTab> {
     let core = state.read_core(label);
-    let mut numbered: Vec<(u32, crate::gecko::StartTab)> = core
-        .tabs
+    // In strip order: the host's own tab order is the order it is started with, so the
+    // tabs API of the Gecko view lists the tabs where the reader sees them.
+    core.tabs
         .iter()
         .filter_map(|tab| {
             let n = crate::gecko::tab_number(&tab.id)?;
-            Some((
-                n,
-                crate::gecko::StartTab {
-                    tab: n.to_string(),
-                    url: tab.url.clone(),
-                    active: core.selected.as_deref() == Some(tab.id.as_str()),
-                },
-            ))
+            Some(crate::gecko::StartTab {
+                tab: n.to_string(),
+                url: tab.url.clone(),
+                active: core.selected.as_deref() == Some(tab.id.as_str()),
+            })
         })
-        .collect();
-    numbered.sort_by_key(|(n, _)| *n);
-    numbered.into_iter().map(|(_, tab)| tab).collect()
+        .collect()
 }
 
 /// Puts a new Gecko tab in the strip and in front, opens it in the host - starting the host
@@ -686,6 +682,86 @@ pub(crate) fn host_tab_selected(app: &AppHandle, host_tab: &str) {
         emit_tabs(app, label);
         save_sessions(app);
     }
+}
+
+/// The host changed the order of its tabs (an extension moved one): the Gecko rows of the
+/// strip follow, each taking the slot a Gecko tab already had, so tabs of other kinds stay
+/// where the reader put them.
+pub(crate) fn host_tabs_ordered(app: &AppHandle, host_tabs: &[String]) {
+    let label = crate::window::PRIMARY;
+    let order: Vec<String> = host_tabs
+        .iter()
+        .filter_map(|host| crate::gecko::mix_tab(label, host))
+        .collect();
+    if order.is_empty() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let changed = {
+        let mut core = state.write_core(label);
+        reorder_gecko_tabs(&mut core.tabs, &order)
+    };
+    if changed {
+        emit_tabs(app, label);
+        save_sessions(app);
+    }
+}
+
+/// Reorders the Gecko tabs of a strip to follow `order`: the tabs named there come first in
+/// that order and any Gecko tab it leaves out keeps its place after them. The slots Gecko
+/// tabs hold do not move, only which of them goes in which slot, so other tabs stay put.
+/// Returns whether anything moved.
+pub(crate) fn reorder_gecko_tabs(tabs: &mut Vec<Tab>, order: &[String]) -> bool {
+    let current: Vec<String> = tabs
+        .iter()
+        .filter(|tab| crate::gecko::is_tab(&tab.id))
+        .map(|tab| tab.id.clone())
+        .collect();
+    if current.len() < 2 {
+        return false;
+    }
+    let mut wanted: Vec<String> = Vec::with_capacity(current.len());
+    for id in order {
+        if current.contains(id) && !wanted.contains(id) {
+            wanted.push(id.clone());
+        }
+    }
+    for id in &current {
+        if !wanted.contains(id) {
+            wanted.push(id.clone());
+        }
+    }
+    if wanted == current {
+        return false;
+    }
+    let mut geckos: Vec<Tab> = Vec::new();
+    let mut slots: Vec<Option<Tab>> = Vec::with_capacity(tabs.len());
+    for tab in tabs.drain(..) {
+        if crate::gecko::is_tab(&tab.id) {
+            geckos.push(tab);
+            slots.push(None);
+        } else {
+            slots.push(Some(tab));
+        }
+    }
+    let mut ordered: Vec<Tab> = Vec::with_capacity(geckos.len());
+    for id in &wanted {
+        if let Some(at) = geckos.iter().position(|tab| &tab.id == id) {
+            ordered.push(geckos.remove(at));
+        }
+    }
+    let mut next = ordered.into_iter();
+    for slot in slots {
+        match slot {
+            Some(tab) => tabs.push(tab),
+            None => {
+                if let Some(tab) = next.next() {
+                    tabs.push(tab);
+                }
+            }
+        }
+    }
+    true
 }
 
 /// The host closed one of its tabs (an extension removed it): the row goes, unless the host
@@ -1216,6 +1292,52 @@ mod tests {
         // A window may hold several Gecko tabs; the ones after the first carry their number.
         assert!(crate::gecko::is_tab("w1-tab-gecko-2"));
         assert_eq!(window_of_tab("w1-tab-gecko-2"), "w1");
+    }
+
+    #[test]
+    fn gecko_tabs_reorder_in_the_slots_they_held() {
+        let tab = |id: &str| Tab {
+            id: id.to_string(),
+            url: String::new(),
+            title: String::new(),
+            zoom: 1.0,
+            pinned: false,
+            incognito: false,
+            icon: None,
+            loading: false,
+            scroll: 0.0,
+            scroll_url: String::new(),
+            alive: true,
+            last_active: 0,
+        };
+        let mut tabs = vec![
+            tab("w1-tab-1"),
+            tab("w1-tab-gecko"),
+            tab("w1-tab-2"),
+            tab("w1-tab-gecko-2"),
+        ];
+        let order = vec!["w1-tab-gecko-2".to_string(), "w1-tab-gecko".to_string()];
+        assert!(reorder_gecko_tabs(&mut tabs, &order));
+        let ids = |tabs: &[Tab]| -> Vec<String> { tabs.iter().map(|tab| tab.id.clone()).collect() };
+        assert_eq!(
+            ids(&tabs),
+            ["w1-tab-1", "w1-tab-gecko-2", "w1-tab-2", "w1-tab-gecko"]
+        );
+        // A Gecko tab the order leaves out keeps its place after the named ones.
+        assert!(reorder_gecko_tabs(&mut tabs, &["w1-tab-gecko".to_string()]));
+        assert_eq!(
+            ids(&tabs),
+            ["w1-tab-1", "w1-tab-gecko", "w1-tab-2", "w1-tab-gecko-2"]
+        );
+        // The order the strip already has moves nothing, and neither does an unknown id.
+        assert!(!reorder_gecko_tabs(
+            &mut tabs,
+            &["w1-tab-gecko".to_string(), "w1-tab-gecko-2".to_string()]
+        ));
+        assert!(!reorder_gecko_tabs(
+            &mut tabs,
+            &["w9-tab-gecko".to_string()]
+        ));
     }
 
     #[test]
